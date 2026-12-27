@@ -293,6 +293,7 @@
   # am_product_plan) throws or reads NaN.
   if (inherits(x, "adgeMatrix")) {
     fenv <- x@finalizer_env
+    if (isTRUE(fenv$host_view)) .amatrix_force_host_view(x)
     if (isTRUE(fenv$host_deferred) && is.null(fenv$host_x)) {
       tryCatch(amatrix_materialize_dense(x), error = function(e) NULL)
     }
@@ -498,7 +499,7 @@ amatrix_residency_info <- function(x) {
 
 # ── Residency tripwire ──────────────────────────────────────────────────────
 #
-# Track 3 mechanism: every real GPU-to-host copy is routed through
+# Track 3 mechanism: transfers requested by the host materializer use
 # `.amatrix_tripwire_record()`. Tests that enable the tripwire (via the
 # `amatrix.residency.tripwire` option or the `AMATRIX_RESIDENCY_TRIPWIRE=1`
 # env var) assert that the counter is 0 after an op, which would mean S4
@@ -506,8 +507,8 @@ amatrix_residency_info <- function(x) {
 # resident tensor home. See planning_docs/quality-tracking.md §7 rule 6.
 #
 # The tripwire does NOT fire on host-only reads (e.g. an adgeMatrix that
-# was never pushed to GPU) — only on actual backend$resident_materialize()
-# calls.
+# was never pushed to GPU). Direct native reads of a Matrix slot bypass the
+# R materializer and are tested separately with R memory profiling.
 
 .amatrix_tripwire_enabled <- function() {
   opt <- getOption("amatrix.residency.tripwire")
@@ -547,6 +548,15 @@ amatrix_residency_info <- function(x) {
   .amatrix_state$tripwire_count <- 0L
   .amatrix_state$tripwire_events <- list()
   invisible()
+}
+
+.amatrix_force_host_view <- function(x) {
+  if (.Call(am_force_host, x@x) && .amatrix_tripwire_enabled()) {
+    entry <- .amatrix_resident_entry(x)
+    .amatrix_tripwire_record("materialize_dense.view", entry$backend,
+                             entry$resident_key, x@Dim)
+  }
+  invisible(NULL)
 }
 
 amatrix_materialize_dense <- function(x) {
@@ -592,6 +602,7 @@ amatrix_materialize_dense <- function(x) {
   }
 
   if (isTRUE(fenv$cache_state$host_cache_valid)) {
+    if (isTRUE(fenv$host_view)) .amatrix_force_host_view(x)
     return(.amatrix_plain_dge(x@x, x@Dim, x@Dimnames, x@factors))
   }
 

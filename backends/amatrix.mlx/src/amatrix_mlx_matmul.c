@@ -1,6 +1,9 @@
 #include <R.h>
 #include <Rinternals.h>
+#include <R_ext/Altrep.h>
+#include <R_ext/Rdynload.h>
 #include <stdbool.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
@@ -53,21 +56,27 @@ static amatrix_mlx_resident_entry* amatrix_mlx_registry_reserve(const char* key)
     return existing;
   }
 
-  amatrix_mlx_registry_init();
-  for (size_t idx = 0; idx < amatrix_mlx_registry_capacity; ++idx) {
-    if (!amatrix_mlx_registry[idx].in_use) {
-      amatrix_mlx_registry[idx].in_use = true;
-      amatrix_mlx_registry[idx].key = strdup(key);
-      amatrix_mlx_registry[idx].array = mlx_array_new();
-      if (amatrix_mlx_registry[idx].key == NULL) {
-        error("failed to allocate mlx resident key");
-      }
-      return &amatrix_mlx_registry[idx];
-    }
+  size_t idx = 0;
+  while (idx < amatrix_mlx_registry_capacity && amatrix_mlx_registry[idx].in_use)
+    ++idx;
+  if (idx == amatrix_mlx_registry_capacity) {
+    /* Operations hold MLX handles by value. No entry pointer survives a
+     * subsequent reserve, so the table itself can grow without copying data. */
+    if (idx > SIZE_MAX / (2 * sizeof(*amatrix_mlx_registry)))
+      error("mlx residency registry is too large");
+    amatrix_mlx_resident_entry* table =
+      realloc(amatrix_mlx_registry, 2 * idx * sizeof(*table));
+    if (!table) error("failed to grow mlx residency registry");
+    memset(table + idx, 0, idx * sizeof(*table));
+    amatrix_mlx_registry = table;
+    amatrix_mlx_registry_capacity = 2 * idx;
   }
-
-  error("mlx residency registry is full");
-  return NULL;
+  amatrix_mlx_resident_entry* slot = &amatrix_mlx_registry[idx];
+  slot->key = strdup(key);
+  if (!slot->key) error("failed to allocate mlx resident key");
+  slot->array = mlx_array_new();
+  slot->in_use = true;
+  return slot;
 }
 
 static void amatrix_mlx_registry_drop(const char* key) {
@@ -2019,6 +2028,63 @@ static SEXP amatrix_mlx_resident_materialize_real(SEXP key) {
   return amatrix_mlx_result_to_r_matrix(arr);
 }
 
+/* An ordinary Matrix slot can outlive the wrapper and its registry entry.
+ * Retain a separate MLX array handle until first access or garbage collection.
+ * No R callbacks, pointers into the registry or serialized keys are needed. */
+static R_altrep_class_t mlx_result_class;
+
+static void mlx_view_release(SEXP ref) {
+  mlx_array* held = R_ExternalPtrAddr(ref);
+  if (held) {
+    R_ClearExternalPtr(ref);
+    amatrix_mlx_free_array_if_needed(*held);
+    free(held);
+  }
+}
+
+static R_xlen_t mlx_view_length(SEXP x) {
+  return (R_xlen_t) REAL_ELT(R_ExternalPtrProtected(R_altrep_data1(x)), 0);
+}
+
+static SEXP mlx_view_data(SEXP x) {
+  SEXP data = R_altrep_data2(x);
+  if (data != R_NilValue) return data;
+  SEXP ref = R_altrep_data1(x);
+  mlx_array* held = R_ExternalPtrAddr(ref);
+  if (!held) error("MLX result is no longer available");
+  const int* shape = mlx_array_shape(*held);
+  const size_t* strides = mlx_array_strides(*held);
+  const float* in = mlx_array_data_float32(*held);
+  if (in == NULL && mlx_view_length(x)) error("MLX result data is unavailable");
+  data = PROTECT(allocVector(REALSXP, mlx_view_length(x)));
+  copy_mlx_to_r(REAL(data), in, shape[0], shape[1], strides[0], strides[1]);
+  R_set_altrep_data2(x, data);
+  mlx_view_release(ref);
+  UNPROTECT(1);
+  return data;
+}
+
+static double mlx_view_element(SEXP x, R_xlen_t i) {
+  return REAL_ELT(mlx_view_data(x), i);
+}
+
+static R_xlen_t mlx_view_region(SEXP x, R_xlen_t i, R_xlen_t n, double* buf) {
+  R_xlen_t len = mlx_view_length(x);
+  if (i < 0 || i >= len || n <= 0) return 0;
+  if (n > len - i) n = len - i;
+  memcpy(buf, REAL(mlx_view_data(x)) + i, (size_t)n * sizeof(double));
+  return n;
+}
+
+static void* mlx_view_pointer(SEXP x, Rboolean writable) {
+  return REAL(mlx_view_data(x));
+}
+
+static const void* mlx_view_pointer_or_null(SEXP x) {
+  SEXP data = R_altrep_data2(x);
+  return data == R_NilValue ? NULL : REAL(data);
+}
+
 static SEXP amatrix_mlx_transpose_resident_real(SEXP x_key, SEXP out_key) {
   mlx_stream stream;
   mlx_array ax = amatrix_mlx_array_from_resident_key(x_key);
@@ -2383,6 +2449,48 @@ SEXP amatrix_mlx_resident_drop_bridge(SEXP key) {
 SEXP amatrix_mlx_resident_materialize_bridge(SEXP key) {
 #ifdef HAVE_MLXC
   return amatrix_mlx_resident_materialize_real(key);
+#else
+  error("mlx residency requires mlx-c");
+#endif
+}
+
+void amatrix_mlx_init_views(DllInfo* dll) {
+#ifdef HAVE_MLXC
+  mlx_result_class = R_make_altreal_class("resident_result", "amatrix.mlx", dll);
+  R_set_altrep_Length_method(mlx_result_class, mlx_view_length);
+  R_set_altreal_Elt_method(mlx_result_class, mlx_view_element);
+  R_set_altreal_Get_region_method(mlx_result_class, mlx_view_region);
+  R_set_altvec_Dataptr_method(mlx_result_class, mlx_view_pointer);
+  R_set_altvec_Dataptr_or_null_method(mlx_result_class, mlx_view_pointer_or_null);
+  /* Default serialization writes an ordinary, self-contained double vector. */
+#endif
+}
+
+SEXP amatrix_mlx_resident_view_bridge(SEXP key, SEXP dim) {
+#ifdef HAVE_MLXC
+  if (TYPEOF(dim) != INTSXP || XLENGTH(dim) != 2 ||
+      INTEGER(dim)[0] < 0 || INTEGER(dim)[1] < 0 ||
+      (double) INTEGER(dim)[0] * INTEGER(dim)[1] > R_XLEN_T_MAX)
+    error("invalid MLX view dimensions");
+  SEXP len = PROTECT(ScalarReal((double) INTEGER(dim)[0] * INTEGER(dim)[1]));
+  SEXP ref = PROTECT(R_MakeExternalPtr(NULL, R_NilValue, len));
+  R_RegisterCFinalizerEx(ref, mlx_view_release, TRUE);
+  mlx_array arr = amatrix_mlx_array_from_resident_key(key);
+  if (mlx_array_dtype(arr) != MLX_FLOAT32 || mlx_array_ndim(arr) != 2 ||
+      mlx_array_dim(arr, 0) != INTEGER(dim)[0] ||
+      mlx_array_dim(arr, 1) != INTEGER(dim)[1])
+    error("unexpected MLX result shape or type");
+  mlx_array* held = malloc(sizeof(*held));
+  if (!held) error("failed to allocate MLX result handle");
+  *held = mlx_array_new();
+  R_SetExternalPtrAddr(ref, held);
+  if (mlx_array_set(held, arr) != 0 || mlx_array_eval(*held) != 0) {
+    mlx_view_release(ref);
+    error("failed to retain MLX result");
+  }
+  SEXP view = R_new_altrep(mlx_result_class, ref, R_NilValue);
+  UNPROTECT(2);
+  return view;
 #else
   error("mlx residency requires mlx-c");
 #endif

@@ -1,0 +1,106 @@
+# Mote bd-01MAW7H3M2ZE9KKV3MJFPNA13A
+# R 4.5.1 aarch64-apple-darwin20, native MLX, fast, resident.
+# Deterministic 2 x 2 registry entries and 257 x 257 products, no RNG.
+test_that("independent live MLX outputs do not run out of registry slots", {
+  skip_if_not(amatrix_mlx_is_available(), "MLX GPU unavailable")
+  b <- amatrix_mlx_backend()
+  keys <- paste0("live-matrix-", seq_len(141L))
+  on.exit(for (key in keys) b$resident_drop(key), add = TRUE)
+  for (i in seq_along(keys)) b$resident_store(keys[i], diag(i + 0, 2L))
+  expect_equal(b$resident_materialize(keys[1L]), diag(2L))
+  expect_equal(b$resident_materialize(keys[140L]), diag(140, 2L))
+})
+
+test_that("automatic resident matmul chains copy only the requested host output", {
+  skip_if_not(amatrix_mlx_is_available(), "MLX GPU unavailable")
+  skip_if_not(capabilities("profmem"), "R memory profiling unavailable")
+  opt <- options(amatrix.defer_host = NULL, amatrix.uncalibrated_min_elements = 0)
+  on.exit(options(opt), add = TRUE)
+  n <- 257L
+  h <- diag(seq_len(n) / 256)
+  h[1L, n] <- 1
+  x <- amatrix::adgeMatrix(h, backend = "mlx", precision = "fast")
+  on.exit(amatrix::amatrix_release_resident(x), add = TRUE)
+  # Take the resident path even below the cold upload crossover.
+  x <- amatrix::amatrix_bind_resident(x, "mlx")
+  warm <- x %*% x
+  expect_true(amatrix::amatrix_residency_info(warm)$live)
+  amatrix::amatrix_release_resident(warm)
+  log <- tempfile()
+  on.exit(unlink(log), add = TRUE)
+  utils::Rprofmem(log, threshold = 8 * n * n - 1L)
+  z <- tryCatch((x %*% x) %*% x, finally = utils::Rprofmem(NULL))
+  on.exit(amatrix::amatrix_release_resident(z), add = TRUE)
+  allocations <- readLines(log, warn = FALSE)
+  expect_length(grep("^[0-9]+ ", allocations), 0L)
+  expect_true(validObject(z))
+  expect_equal(z@x, as.vector(h %*% h %*% h), tolerance = 1e-4)
+  expect_equal(as.matrix(z), h %*% h %*% h, tolerance = 1e-4)
+})
+
+test_that("an MLX view owns its values independently of its registry key", {
+  skip_if_not(amatrix_mlx_is_available(), "MLX GPU unavailable")
+  b <- amatrix_mlx_backend()
+  x <- matrix(as.double(1:15), 3L, 5L)
+  b$resident_store("view-a", x)
+  on.exit(b$resident_drop("view-a"), add = TRUE)
+  on.exit(b$resident_drop("view-t"), add = TRUE)
+  b$transpose_resident("view-a", "view-t")
+  expect_error(b$resident_view("view-a", c(5L, 3L)), "shape")
+  expect_error(b$resident_view("view-a", c(NA_integer_, 3L)), "dimensions")
+  a <- b$resident_view("view-a", dim(x))
+  v <- b$resident_view("view-t", rev(dim(x)))
+  z <- b$resident_view("view-t", rev(dim(x)))
+  b$resident_drop("view-a")
+  b$resident_store("view-t", 2 * t(x))
+  gc()
+  expect_identical(length(v), 15L)
+  expect_identical(v[3L], 7)
+  expect_identical(v, as.vector(t(x)))
+  expect_identical(unserialize(serialize(a, NULL)), as.vector(x))
+  w <- z
+  w[3L] <- -1
+  expect_identical(z, as.vector(t(x)))
+  expect_identical(w, replace(as.vector(t(x)), 3L, -1))
+  expect_identical(unserialize(serialize(w, NULL)), w)
+})
+
+test_that("MLX outputs expose Matrix data and survive release or persistence", {
+  skip_if_not(amatrix_mlx_is_available(), "MLX GPU unavailable")
+  opt <- options(amatrix.defer_host = NULL, amatrix.residency.tripwire = TRUE)
+  on.exit(options(opt), add = TRUE)
+  amatrix:::.amatrix_tripwire_reset()
+  on.exit(amatrix:::.amatrix_tripwire_reset(), add = TRUE)
+  h <- matrix(as.double(1:15), 3L, 5L, dimnames = list(letters[1:3], LETTERS[1:5]))
+  x <- amatrix::amatrix_bind_resident(amatrix::adgeMatrix(h, precision = "fast"), "mlx")
+  on.exit(amatrix::amatrix_release_resident(x), add = TRUE)
+  a <- crossprod(x)
+  expect_true(isTRUE(a@finalizer_env$host_view))
+  expect_identical(amatrix:::.amatrix_tripwire_count(), 0L)
+  expect_identical(as.matrix(amatrix::amatrix_materialize_host(a)), crossprod(h))
+  expect_identical(amatrix:::.amatrix_tripwire_count(), 1L)
+  expect_identical(as.matrix(amatrix::amatrix_materialize_host(a)), crossprod(h))
+  expect_identical(amatrix:::.amatrix_tripwire_count(), 1L)
+  b <- tcrossprod(x)
+  expect_true(isTRUE(b@finalizer_env$host_view))
+  expect_true(amatrix::amatrix_release_resident(b))
+  expect_identical(amatrix:::.amatrix_tripwire_count(), 2L)
+  expect_identical(as.matrix(b), tcrossprod(h))
+  amatrix::amatrix_release_resident(a)
+  c <- crossprod(x)
+  archived <- serialize(c, NULL)
+  amatrix::amatrix_release_resident(c)
+  restored <- unserialize(archived)
+  expect_true(validObject(restored))
+  expect_identical(restored@x, as.vector(crossprod(h)))
+  expect_identical(as.matrix(restored), crossprod(h))
+  raw <- tcrossprod(x)@x
+  gc()
+  gc()
+  expect_identical(raw, as.vector(tcrossprod(h)))
+  if (isTRUE(amatrix::amatrix_residency_info(x)$live)) {
+    z <- x * 2
+    expect_identical(as.matrix(z), h * 2)
+    amatrix::amatrix_release_resident(z)
+  }
+})

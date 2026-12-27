@@ -21,6 +21,8 @@ extern SEXP amatrix_mlx_resident_has_bridge(SEXP key);
 extern SEXP amatrix_mlx_resident_store_bridge(SEXP key, SEXP x);
 extern SEXP amatrix_mlx_resident_drop_bridge(SEXP key);
 extern SEXP amatrix_mlx_resident_materialize_bridge(SEXP key);
+extern SEXP amatrix_mlx_resident_view_bridge(SEXP key, SEXP dim);
+extern void amatrix_mlx_init_views(DllInfo* dll);
 extern SEXP amatrix_mlx_transpose_resident_bridge(SEXP x_key, SEXP out_key);
 extern SEXP amatrix_mlx_matmul_resident_bridge(SEXP x_key, SEXP y_key, SEXP out_key, SEXP defer);
 extern SEXP amatrix_mlx_matmul_resident_host_bridge(SEXP x_key, SEXP y);
@@ -69,6 +71,7 @@ static const R_CallMethodDef call_methods[] = {
     {"amatrix_mlx_resident_store_bridge", (DL_FUNC) &amatrix_mlx_resident_store_bridge, 2},
     {"amatrix_mlx_resident_drop_bridge", (DL_FUNC) &amatrix_mlx_resident_drop_bridge, 1},
     {"amatrix_mlx_resident_materialize_bridge", (DL_FUNC) &amatrix_mlx_resident_materialize_bridge, 1},
+    {"amatrix_mlx_resident_view_bridge", (DL_FUNC) &amatrix_mlx_resident_view_bridge, 2},
     {"amatrix_mlx_transpose_resident_bridge", (DL_FUNC) &amatrix_mlx_transpose_resident_bridge, 2},
     {"amatrix_mlx_matmul_resident_bridge", (DL_FUNC) &amatrix_mlx_matmul_resident_bridge, 4},
     {"amatrix_mlx_matmul_resident_host_bridge", (DL_FUNC) &amatrix_mlx_matmul_resident_host_bridge, 2},
@@ -100,6 +103,7 @@ static const R_CallMethodDef call_methods[] = {
 };
 
 void R_init_amatrix_mlx(DllInfo *dll) {
+  amatrix_mlx_init_views(dll);
   R_registerRoutines(dll, NULL, call_methods, NULL, NULL);
   R_useDynamicSymbols(dll, FALSE);
 }

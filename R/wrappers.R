@@ -544,16 +544,12 @@
 }
 
 # ── Deferred host materialization helpers ──────────────────────────────────
-# When active, resident ops skip the GPU→CPU download.  The result is wrapped
-# in a deferred adgeMatrix whose @x holds NaN until the first host access
-# triggers a transparent download via amatrix_materialize_dense().
-
-# Returns TRUE when the caller should skip host materialization.
-# Default remains FALSE for the public adgeMatrix path. Backends can opt into
-# the deferred resident result path by setting the global option during
-# benchmarks or fused pipelines.
-.amatrix_defer_host_active <- function() {
-  isTRUE(getOption("amatrix.defer_host", FALSE))
+# Automatic deferral requires a real, independently owned double vector
+# that Matrix methods can read and serialize. The explicit TRUE option
+# retains the older device-only contract for controlled pipelines.
+.amatrix_defer_host_active <- function(backend = NULL) {
+  setting <- getOption("amatrix.defer_host")
+  if (is.null(setting)) is.function(backend$resident_view) else isTRUE(setting)
 }
 
 # Wrap a resident op result as either a deferred or eager adgeMatrix.
@@ -576,13 +572,26 @@
     # Dims may have changed (e.g., crossprod changes shape) — only reuse
     # dimnames if they match the output shape.
     if (!identical(as.integer(out_dim), template@Dim)) dn <- list(NULL, NULL)
-    obj <- new_adgeMatrix_deferred(
-      dim      = out_dim,
-      dimnames = dn,
-      preferred_backend = template@preferred_backend,
-      policy    = template@policy,
-      precision = template@precision
-    )
+    if (is.null(getOption("amatrix.defer_host"))) {
+      view <- .amatrix_get_backend(resident$backend)$resident_view
+    } else {
+      view <- NULL
+    }
+    if (is.function(view)) {
+      data <- view(resident$resident_key, out_dim)
+      if (!is.double(data) || !is.null(dim(data)) || length(data) != prod(out_dim))
+        stop("invalid resident host view", call. = FALSE)
+      obj <- .amatrix_new_dense(data, out_dim, dn,
+                                preferred_backend = template@preferred_backend,
+                                policy = template@policy, precision = template@precision)
+      obj@finalizer_env$host_view <- TRUE
+    } else {
+      obj <- new_adgeMatrix_deferred(
+        dim = out_dim, dimnames = dn,
+        preferred_backend = template@preferred_backend,
+        policy = template@policy, precision = template@precision
+      )
+    }
     bound <- .amatrix_bind_resident(obj, resident$backend, resident$resident_key)
     release_output <- FALSE
     return(bound)
@@ -649,7 +658,7 @@
     return(NULL)
   }
 
-  defer <- .amatrix_defer_host_active()
+  defer <- .amatrix_defer_host_active(backend)
   out_key <- .amatrix_next_resident_key(backend_name)
   release_output <- TRUE
   on.exit({
@@ -770,7 +779,7 @@
     return(NULL)
   }
 
-  defer <- .amatrix_defer_host_active()
+  defer <- .amatrix_defer_host_active(backend)
   out_key <- .amatrix_next_resident_key(backend_name)
   rhs_key <- if (is.null(rhs)) NULL else rhs$key
   release_output <- TRUE
@@ -854,7 +863,7 @@
     return(NULL)
   }
 
-  defer <- .amatrix_defer_host_active()
+  defer <- .amatrix_defer_host_active(backend)
   out_key <- .amatrix_next_resident_key(backend_name)
   rhs_key <- if (is.null(rhs)) NULL else rhs$key
   release_output <- TRUE
@@ -917,7 +926,7 @@
     return(NULL)
   }
 
-  defer <- .amatrix_defer_host_active()
+  defer <- .amatrix_defer_host_active(backend)
   out_key <- .amatrix_next_resident_key(backend_name)
   release_output <- TRUE
   on.exit({
@@ -2741,7 +2750,7 @@ am_scatter_mean <- function(x, labels, K) {
   if (!.amatrix_backend_supports_resident_op(backend, "broadcast_ewise", x = x)) return(NULL)
   lhs <- .amatrix_prepare_resident_arg(x, backend_name)
   if (is.null(lhs)) return(NULL)
-  defer <- .amatrix_defer_host_active()
+  defer <- .amatrix_defer_host_active(backend)
   out_key <- .amatrix_next_resident_key(backend_name)
   value <- backend$broadcast_ewise_resident(lhs$key, v, margin, op, out_key,
                                              defer = defer)

@@ -5,6 +5,7 @@
 
 extern void am_deferred_init(DllInfo *dll);
 extern SEXP am_deferred_placeholder(SEXP length);
+extern SEXP am_force_host(SEXP data);
 extern SEXP amatrix_block_reorth_bridge(SEXP z, SEXP basis, SEXP return_projection);
 extern SEXP amatrix_block_reorth_prefix_bridge(SEXP z, SEXP basis, SEXP basis_cols, SEXP return_projection);
 extern SEXP amatrix_block_thin_qr_bridge(SEXP z);
@@ -16,6 +17,7 @@ static const R_CallMethodDef call_methods[] = {
   {"amatrix_block_thin_qr_bridge", (DL_FUNC) &amatrix_block_thin_qr_bridge, 1},
   {"am_dense_gram", (DL_FUNC) &am_dense_gram, 3},
   {"am_deferred_placeholder", (DL_FUNC) &am_deferred_placeholder, 1},
+  {"am_force_host", (DL_FUNC) &am_force_host, 1},
   {"am_sparse_segment_sum_c", (DL_FUNC) &am_sparse_segment_sum_c, 6},
   {"am_object_id", (DL_FUNC) &am_object_id, 1},
   {"am_cpu_product", (DL_FUNC) &am_cpu_product, 4},

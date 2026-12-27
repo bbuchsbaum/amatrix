@@ -10,6 +10,16 @@
  * The class has no device state and never performs a download. */
 static R_altrep_class_t placeholder;
 
+/* A backend may supply an independently owned ALTREP result. An explicit
+ * host materialization or device release must finish the transfer even if
+ * the caller never indexes the returned vector. Report a first read only. */
+SEXP am_force_host(SEXP data) {
+    if (TYPEOF(data) != REALSXP) Rf_error("invalid resident host vector");
+    if (DATAPTR_OR_NULL(data) != NULL) return Rf_ScalarLogical(FALSE);
+    (void) REAL(data);
+    return Rf_ScalarLogical(TRUE);
+}
+
 SEXP am_deferred_placeholder(SEXP length) {
     if (TYPEOF(length) != REALSXP || XLENGTH(length) != 1)
         Rf_error("invalid deferred length");

@@ -970,8 +970,11 @@ amatrix_mlx_ewise_resident <- function(lhs_key, rhs, op, out_key, defer = FALSE)
 .amatrix_mlx_product_thresholds <- function() {
   list(
     matmul_min_dim = getOption("amatrix.mlx.matmul_min_dim", 512L),
-    crossprod_min_dim = getOption("amatrix.mlx.crossprod_min_dim", 2048L),
-    tcrossprod_min_dim = getOption("amatrix.mlx.tcrossprod_min_dim", 2048L),
+    # A square self-product needs one upload. With layout-preserving
+    # products and one download the measured crossover moved to 1536.
+    # The core still applies calibration and rejects narrow cold shapes.
+    crossprod_min_dim = getOption("amatrix.mlx.crossprod_min_dim", 1536L),
+    tcrossprod_min_dim = getOption("amatrix.mlx.tcrossprod_min_dim", 1536L),
     qr_min_dim = getOption("amatrix.mlx.qr_min_dim", 256L),
     svd_min_dim = getOption("amatrix.mlx.svd_min_dim", 512L),
     rsvd_min_dim = getOption("amatrix.mlx.rsvd_min_dim", 512L),
@@ -1291,6 +1294,9 @@ amatrix_mlx_backend <- function() {
     },
     resident_materialize = function(key) {
       amatrix_mlx_resident_materialize(key)
+    },
+    resident_view = function(key, dim) {
+      .Call("amatrix_mlx_resident_view_bridge", as.character(key), as.integer(dim))
     },
     transpose_resident = function(x_key, out_key) {
       amatrix_mlx_transpose_resident(x_key, out_key)

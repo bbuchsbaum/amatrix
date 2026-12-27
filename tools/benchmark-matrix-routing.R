@@ -7,8 +7,6 @@ suppressPackageStartupMessages(library(amatrix))
 if (!requireNamespace("bench", quietly = TRUE)) stop("Install bench to run this script")
 
 measure_route <- function(n, scenario, repetitions, width = n) {
-  old <- options(amatrix.defer_host = scenario == "chain")
-  on.exit(options(old))
   a <- Matrix(matrix(rnorm(n * n), n), sparse = FALSE)
   b <- Matrix(matrix(rnorm(n * width), n), sparse = FALSE)
   inputs <- with_amatrix(wrap = TRUE, code = {
@@ -23,30 +21,36 @@ measure_route <- function(n, scenario, repetitions, width = n) {
   }
   on.exit(release(), add = TRUE)
   chain <- scenario == "chain"
-  cold <- scenario == "cold"
+  gram <- scenario == "gram"
+  cold <- scenario %in% c("cold", "gram")
+  plan_product <- function() {
+    if (gram) amatrix_backend_plan(x, "crossprod") else amatrix_backend_plan(x, "matmul", y)
+  }
   reference <- function() {
-    z <- a %*% b
+    z <- if (gram) crossprod(a) else a %*% b
     if (chain) z <- z %*% a
     list(result = z, data = z@x)
   }
   run <- function() {
-    z <- x %*% y
+    z <- if (gram) crossprod(x) else x %*% y
     if (chain) z <- z %*% x
-    # Eager results already carry their host values. Reading @x on a
-    # deferred result alone would measure queue submission instead.
-    data <- if (chain) amatrix_materialize_host(z)@x else z@x
+    # A raw slot may itself be lazy. Always pay for the final download.
+    data <- if (isTRUE(z@finalizer_env$host_view) || isTRUE(z@finalizer_env$host_deferred)) {
+      amatrix_materialize_host(z)@x
+    } else z@x
     list(result = z, data = data)
   }
   amatrix_fallback_log_reset()
-  initial <- amatrix_backend_plan(x, "matmul", y)
-  ref <- reference()$data
+  initial <- plan_product()
+  # Matrix need only fill one triangle of a symmetric self-product.
+  ref <- if (gram) as.vector(as.matrix(reference()$result)) else reference()$data
   warm <- run()
   relative_error <- sqrt(sum((warm$data - ref)^2) / sum(ref^2))
   stopifnot(is.finite(relative_error), relative_error < 1e-4)
   device <- amatrix_residency_info(warm$result)$pinned_backend
   amatrix_release_resident(warm$result)
   if (cold) release()
-  plan <- amatrix_backend_plan(x, "matmul", y)
+  plan <- plan_product()
   native <- auto <- numeric(repetitions)
   for (i in seq_len(repetitions)) {
     if (i %% 2L) native[i] <- bench::bench_time(reference())[["real"]]
@@ -75,7 +79,7 @@ benchmark_routing <- function() {
   stopifnot(all(sizes > 1L), all(widths > 0L))
   results <- lapply(sizes, function(n) {
     message("Measuring ", n, " x ", n)
-    square <- lapply(c("cold", "reuse", "chain"), function(scenario) {
+    square <- lapply(c("cold", "reuse", "chain", "gram"), function(scenario) {
       measure_route(n, scenario, if (n < 512) 101L else 9L)
     })
     extra <- lapply(setdiff(widths, n), function(w) measure_route(n, "cold", 9L, w))
