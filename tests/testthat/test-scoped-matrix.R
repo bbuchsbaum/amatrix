@@ -116,3 +116,43 @@ test_that("scoped Matrix inputs preserve structural and numerical storage choice
                      Matrix::Matrix(named, dimnames = list(NULL, NULL)))
   })
 })
+
+test_that("repeated scopes resolve the current caller and isolate assignments", {
+  make <- function() with_amatrix(wrap = TRUE, code = {
+    x <- Matrix(matrix(1:6, 2), sparse = FALSE)
+    list(x, rowSums(x))
+  })
+  ordinary <- make()
+  expect_s4_class(ordinary[[1]], "adgeMatrix")
+  rowSums <- function(x) "masked"
+  expect_identical(make()[[2]], "masked")
+  rowSums <- 42
+  expect_identical(make()[[2]], ordinary[[2]])
+  outer <- with_amatrix(wrap = TRUE, code = {
+    Matrix <- function(...) "outer"
+    with_amatrix(wrap = TRUE, code = Matrix(1))
+  })
+  expect_identical(outer, "outer")
+  expect_s4_class(make()[[1]], "adgeMatrix")
+})
+
+test_that("scope exit restores changes made by the expression and partial setup", {
+  before <- c(amatrix_default_policy(), amatrix_default_precision())
+  with_amatrix(wrap = TRUE, code = {
+    amatrix_set_default_policy("cpu")
+    amatrix_set_default_precision("fast")
+    expect_error(with_amatrix(policy = "auto", precision = "invalid", code = NULL),
+                 class = "amatrix_bad_arg")
+    expect_identical(c(amatrix_default_policy(), amatrix_default_precision()), c("cpu", "fast"))
+  })
+  expect_identical(c(amatrix_default_policy(), amatrix_default_precision()), before)
+})
+
+test_that("invalid defaults cannot change a scope or the surrounding session", {
+  before <- c(amatrix_default_policy(), amatrix_default_precision())
+  for (bad in list(1L, character(), NA_character_, "", c("auto", "cpu"), c("strict", "fast"))) {
+    expect_error(with_amatrix(policy = bad, code = NULL), class = "amatrix_bad_arg")
+    expect_error(with_amatrix(precision = bad, code = NULL), class = "amatrix_bad_arg")
+  }
+  expect_identical(c(amatrix_default_policy(), amatrix_default_precision()), before)
+})

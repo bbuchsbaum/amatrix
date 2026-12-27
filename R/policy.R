@@ -157,8 +157,7 @@ amatrix_default_policy <- function() {
 #'   \code{\link{amatrix_set_default_precision}}
 #' @export
 amatrix_set_default_policy <- function(policy) {
-  stopifnot(is.character(policy), length(policy) == 1L, nzchar(policy))
-  if (!(policy %in% .amatrix_valid_policies)) {
+  if (!is.character(policy) || length(policy) != 1L || !(policy %in% .amatrix_valid_policies)) {
     stop(errorCondition(
       sprintf("policy must be one of: %s", paste(.amatrix_valid_policies, collapse = ", ")),
       class = "amatrix_bad_arg",
@@ -255,8 +254,8 @@ amatrix_default_precision <- function() {
 #'   \code{\link{amatrix_set_default_policy}}
 #' @export
 amatrix_set_default_precision <- function(precision) {
-  stopifnot(is.character(precision), length(precision) == 1L, nzchar(precision))
-  if (!(precision %in% .amatrix_valid_precisions)) {
+  if (!is.character(precision) || length(precision) != 1L ||
+      !(precision %in% .amatrix_valid_precisions)) {
     stop(errorCondition(
       sprintf("precision must be one of: %s", paste(.amatrix_valid_precisions, collapse = ", ")),
       class = "amatrix_bad_arg",
@@ -306,12 +305,13 @@ with_amatrix <- function(policy = NULL, precision = NULL, code, wrap = FALSE) {
   if (!is.logical(wrap) || length(wrap) != 1L || is.na(wrap)) {
     stop("wrap must be TRUE or FALSE", call. = FALSE)
   }
-  old_policy <- amatrix_default_policy()
-  old_precision <- amatrix_default_precision()
+  old_policy <- .amatrix_state$default_policy
+  old_precision <- .amatrix_state$default_precision
 
+  # Restore the already validated values, even if code changed the defaults.
   on.exit({
-    amatrix_set_default_policy(old_policy)
-    amatrix_set_default_precision(old_precision)
+    .amatrix_state$default_policy <- old_policy
+    .amatrix_state$default_precision <- old_precision
   }, add = TRUE)
 
   if (!is.null(policy)) {
@@ -323,30 +323,38 @@ with_amatrix <- function(policy = NULL, precision = NULL, code, wrap = FALSE) {
 
   if (!wrap) return(force(code))
 
-  # Only the expression's lexical scope sees these functions. Leave
-  # package bindings, the search path and all global S4 methods alone.
-  constructors <- list(Matrix = Matrix::Matrix, sparseMatrix = Matrix::sparseMatrix,
-                       rsparsematrix = Matrix::rsparsematrix, bandSparse = Matrix::bandSparse,
-                       bdiag = Matrix::bdiag)
-  caller <- parent.frame()
-  scope <- list()
-  for (name in names(constructors)) {
-    fn <- get0(name, envir = caller, mode = "function")
-    make <- constructors[[name]]
-    if (is.null(fn) || identical(fn, make)) {
-      scope[[name]] <- if (name == "Matrix") .amatrix_scoped_matrix else .amatrix_scoped_constructor(make)
-    }
+  # Cache only the package functions. Look up the caller's functions every
+  # time, including in nested blocks and after another package is attached.
+  bindings <- .amatrix_state$scope_bindings
+  if (is.null(bindings)) {
+    bindings <- .amatrix_scope_bindings()
+    .amatrix_state$scope_bindings <- bindings
   }
-  ops <- .amatrix_scoped_ops()
-  for (name in names(ops)) {
-    # Respect a caller's own function, including a local operator.
-    fn <- get0(name, envir = caller, mode = "function")
-    op <- ops[[name]]
-    if (identical(fn, op$generic) || identical(fn, baseenv()[[name]])) {
-      scope[[name]] <- op$run
+  caller <- parent.frame()
+  scope <- bindings$local
+  visible <- mget(names(scope), envir = caller, mode = "function",
+                  ifnotfound = list(NULL), inherits = TRUE)
+  if (!identical(visible, bindings$original)) {
+    for (name in names(visible)) {
+      fn <- visible[[name]]
+      # Constructors can be absent in a namespace-only call. The operators
+      # and margin functions may resolve to base instead of Matrix.
+      if (!identical(fn, bindings$original[[name]]) && !identical(fn, baseenv()[[name]]))
+        scope[[name]] <- NULL
     }
   }
   eval(substitute(code), envir = scope, enclos = caller)
+}
+
+.amatrix_scope_bindings <- function() {
+  constructors <- list(Matrix = Matrix::Matrix, sparseMatrix = Matrix::sparseMatrix,
+                       rsparsematrix = Matrix::rsparsematrix, bandSparse = Matrix::bandSparse,
+                       bdiag = Matrix::bdiag)
+  local <- lapply(constructors, .amatrix_scoped_constructor)
+  local$Matrix <- .amatrix_scoped_matrix
+  ops <- .amatrix_scoped_ops()
+  list(original = c(constructors, lapply(ops, "[[", "generic")),
+       local = c(local, lapply(ops, "[[", "run")))
 }
 
 .amatrix_wrap_general <- function(value) {

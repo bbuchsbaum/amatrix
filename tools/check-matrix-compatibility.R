@@ -19,6 +19,19 @@ if (!length(args)) {
 options(amatrix.quiet_startup = TRUE, warn = 2)
 reference <- args[[1L]]
 packages <- args[-1L]
+if (identical(packages, "amatrix")) {
+  # Construct the scope once before attaching either package. Later calls
+  # must still account for functions made visible by library() or the user.
+  local({
+    a <- amatrix::with_amatrix(policy = "cpu", wrap = TRUE, code = {
+      x <- Matrix(matrix(1:6, 2), sparse = FALSE)
+      list(x, rowSums(x), crossprod(x))
+    })
+    stopifnot(inherits(a[[1]], "adgeMatrix"), identical(a[[2]], c(9, 12)),
+              inherits(a[[3]], "adgeMatrix"),
+              !any(c("package:Matrix", "package:amatrix") %in% search()))
+  })
+}
 for (pkg in packages) library(pkg, character.only = TRUE)
 stopifnot(("package:Matrix" %in% search()) == ("Matrix" %in% packages),
           ("package:amatrix" %in% search()) == ("amatrix" %in% packages))
