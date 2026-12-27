@@ -1235,6 +1235,16 @@ amatrix_arrayfire_backend <- function() {
       amatrix_arrayfire_spmm_resident(sp_key, B, trans_lhs = trans_lhs)
     }
   )
+  # Publish the same lower bounds used by supports. A positive match
+  # still requires full planning, including availability and calibration.
+  attr(backend$supports, "amatrix.dense_min_dim") <- list(
+    override = quote(amatrix.arrayfire.available),
+    matmul = min(thresholds$matmul_min_dim, thresholds$gemv_min_dim),
+    crossprod = thresholds$crossprod_min_dim,
+    tcrossprod = thresholds$tcrossprod_min_dim,
+    ewise = thresholds$ewise_min_dim,
+    rowSums = thresholds$sum_min_dim, colSums = thresholds$sum_min_dim
+  )
   # Cold sparse support is limited to binary products above these bounds.
   attr(backend$supports, "amatrix.sparse_min_nnz") <- sparse_min_nnz
   backend

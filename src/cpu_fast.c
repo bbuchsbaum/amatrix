@@ -23,7 +23,7 @@
 #define DECLARE(name) static SEXP s_##name;
 AM_SYMBOLS(DECLARE)
 
-static SEXP opt_min_elements, opt_blas, sparse_min_nnz;
+static SEXP opt_min_elements, opt_blas, sparse_min_nnz, dense_min_dim;
 
 void am_cpu_init(void) {
 #define INSTALL(name) s_##name = Rf_install(#name);
@@ -31,6 +31,7 @@ void am_cpu_init(void) {
 #undef INSTALL
     opt_min_elements = Rf_install("amatrix.uncalibrated_min_elements");
     opt_blas = Rf_install("amatrix.host_blas");
+    dense_min_dim = Rf_install("amatrix.dense_min_dim");
     sparse_min_nnz = Rf_install("amatrix.sparse_min_nnz");
 }
 
@@ -61,26 +62,44 @@ static int single_preference(SEXP state, SEXP obj, SEXP preferred) {
             R_compute_identical(session, preferred, 0));
 }
 
-/* A backend can declare that it handles only binary sparse products and
- * give the two minimum cold nnz counts. The declaration lives on supports
- * itself, so replacing the predicate removes the shortcut. Leave overrides,
- * uncertain shapes and all possible device wins to the regular planner. */
-static int sparse_cpu(SEXP state, SEXP obj, SEXP op, SEXP y) {
+static SEXP named_item(SEXP list, const char *name) {
+    if (TYPEOF(list) != VECSXP) return R_NilValue;
+    SEXP names = Rf_getAttrib(list, R_NamesSymbol);
+    if (TYPEOF(names) != STRSXP || XLENGTH(names) != XLENGTH(list)) return R_NilValue;
+    for (R_xlen_t j = 0; j < XLENGTH(names); ++j)
+        if (!strcmp(CHAR(STRING_ELT(names, j)), name)) return VECTOR_ELT(list, j);
+    return R_NilValue;
+}
+
+/* A cold size declaration lives on the active supports function. Replacing
+ * the predicate removes the shortcut. Never infer capabilities from a name. */
+static SEXP cold_support(SEXP state, SEXP obj) {
     SEXP preferred = Rf_getAttrib(obj, s_preferred_backend);
     if (TYPEOF(preferred) != STRSXP || XLENGTH(preferred) != 1 ||
         STRING_ELT(preferred, 0) == NA_STRING || !CHAR(STRING_ELT(preferred, 0))[0] ||
-        !single_preference(state, obj, preferred)) return 0;
+        !single_preference(state, obj, preferred)) return R_NilValue;
     SEXP backend = binding(binding(state, s_backends), Rf_installTrChar(STRING_ELT(preferred, 0)));
-    SEXP names = Rf_getAttrib(backend, R_NamesSymbol);
-    if (TYPEOF(backend) != VECSXP || TYPEOF(names) != STRSXP ||
-        XLENGTH(names) != XLENGTH(backend)) return 0;
-    SEXP limits = R_NilValue;
-    for (R_xlen_t j = 0; j < XLENGTH(names); ++j) {
-        if (!strcmp(CHAR(STRING_ELT(names, j)), "supports")) {
-            limits = Rf_getAttrib(VECTOR_ELT(backend, j), sparse_min_nnz);
-            break;
-        }
-    }
+    return named_item(backend, "supports");
+}
+
+/* Calibration cannot enable a shape that the backend rejects. Respect
+ * the backend's explicit override even when the operand is tiny. */
+static int dense_cpu(SEXP state, SEXP obj, SEXP op, SEXP dim) {
+    SEXP limits = Rf_getAttrib(cold_support(state, obj), dense_min_dim);
+    if (TYPEOF(limits) != VECSXP) return 0;
+    SEXP limit = named_item(limits, CHAR(PRINTNAME(op)));
+    if ((TYPEOF(limit) != REALSXP && TYPEOF(limit) != INTSXP) || XLENGTH(limit) != 1)
+        return 0;
+    double floor = Rf_asReal(limit);
+    if (!(INTEGER(dim)[0] < floor && INTEGER(dim)[1] < floor)) return 0;
+    SEXP flag = named_item(limits, "override");
+    return TYPEOF(flag) == SYMSXP && Rf_GetOption1(flag) == R_NilValue;
+}
+
+/* Sparse declarations cover only binary products with minimum SpMV and
+ * SpMM counts. Leave option overrides and possible GPU wins to the planner. */
+static int sparse_cpu(SEXP state, SEXP obj, SEXP op, SEXP y) {
+    SEXP limits = Rf_getAttrib(cold_support(state, obj), sparse_min_nnz);
     if (TYPEOF(limits) != REALSXP || XLENGTH(limits) != 2) return 0;
     SEXP opts = Rf_getAttrib(limits, R_NamesSymbol);
     if (TYPEOF(opts) != STRSXP || XLENGTH(opts) != 2) return 0;
@@ -162,7 +181,7 @@ static int host_only(SEXP x, SEXP generation) {
 
 /* The two CPU references are identical pointers only until the registry is
  * changed. Even a copied list is conservatively sent to the R planner. */
-static int builtin_cpu(SEXP state, SEXP obj, SEXP op, SEXP y, int sparse) {
+static int builtin_cpu(SEXP state, SEXP obj, SEXP op, SEXP y, const am_view *a) {
     if (!Rf_isS4(obj)) return 0;
     SEXP cpu = binding(state, s_builtin_cpu);
     if (cpu == R_NilValue || cpu != binding(binding(state, s_backends), s_cpu)) return 0;
@@ -177,10 +196,10 @@ static int builtin_cpu(SEXP state, SEXP obj, SEXP op, SEXP y, int sparse) {
             (obj != y && Rf_isS4(y) && !host_only(y, generation))) return 0;
     }
     /* Host reads and column extraction have no device implementation. */
-    if (op == R_NilValue || cpu_first(obj)) return 1;
-    if (sparse) return sparse_cpu(state, obj, op, y);
+    if (a == NULL || cpu_first(obj)) return 1;
+    if (a->p != R_NilValue) return sparse_cpu(state, obj, op, y);
     if (y != R_NilValue && Rf_inherits(y, "adgCMatrix")) return sparse_cpu(state, y, op, obj);
-    return below_limit(state, obj, op, y);
+    return dense_cpu(state, obj, op, a->dim) || below_limit(state, obj, op, y);
 }
 
 /* Do not trust slot lengths, even on S4 objects. All compressed indices
@@ -312,7 +331,7 @@ SEXP am_cpu_product(SEXP state, SEXP x, SEXP y, SEXP op) {
     int kind = INTEGER(op)[0];
     SEXP ops[] = {s_matmul, s_crossprod, s_tcrossprod};
     if (kind < 0 || kind > 2 || !view(x, &a) ||
-        !builtin_cpu(state, x, ops[kind], y, a.p != R_NilValue)) return R_NilValue;
+        !builtin_cpu(state, x, ops[kind], y, &a)) return R_NilValue;
     int ta = kind == 1, tb = kind == 2;
     int m = ta ? a.nc : a.nr, k = ta ? a.nr : a.nc;
     int self = y == R_NilValue;
@@ -392,7 +411,7 @@ SEXP am_cpu_arith(SEXP state, SEXP x, SEXP y, SEXP op) {
     SEXP obj = reverse ? y : x;
     SEXP rhs = reverse ? x : y;
     am_view a, b;
-    if (!view(obj, &a) || !builtin_cpu(state, obj, s_ewise, rhs, a.p != R_NilValue) ||
+    if (!view(obj, &a) || !builtin_cpu(state, obj, s_ewise, rhs, &a) ||
         !valid_csc(&a)) return R_NilValue;
     const double *u = REAL(a.data), *v = NULL;
     double s = 0;
@@ -467,8 +486,7 @@ SEXP am_cpu_reduce(SEXP state, SEXP x, SEXP op) {
     if (TYPEOF(op) != INTSXP || XLENGTH(op) != 1) return R_NilValue;
     int kind = INTEGER(op)[0];
     if (kind < 0 || kind > 3 || !view(x, &a) || !a.nr || !a.nc ||
-        !builtin_cpu(state, x, (kind & 1) ? s_colSums : s_rowSums, R_NilValue,
-                     a.p != R_NilValue)) return R_NilValue;
+        !builtin_cpu(state, x, (kind & 1) ? s_colSums : s_rowSums, R_NilValue, &a)) return R_NilValue;
     int cols = kind & 1, len = cols ? a.nc : a.nr, count = cols ? a.nr : a.nc;
     SEXP ans = PROTECT(Rf_allocVector(REALSXP, len));
     double *restrict out = REAL(ans);
@@ -550,7 +568,7 @@ SEXP am_cpu_reduce(SEXP state, SEXP x, SEXP op) {
  * with or without names. Leave ambiguous partial labels to Matrix. */
 SEXP am_cpu_read(SEXP state, SEXP x, SEXP diagonal) {
     am_view a;
-    if (!builtin_cpu(state, x, R_NilValue, R_NilValue, 0) ||
+    if (!builtin_cpu(state, x, R_NilValue, R_NilValue, NULL) ||
         !view(x, &a) || a.p != R_NilValue) return R_NilValue;
     SEXP rows = VECTOR_ELT(a.names, 0), cols = VECTOR_ELT(a.names, 1);
     if (diagonal == R_NilValue) {
@@ -586,7 +604,7 @@ SEXP am_cpu_columns(SEXP state, SEXP x, SEXP j, SEXP drop) {
     if (TYPEOF(j) != INTSXP || Rf_isObject(j) || XLENGTH(j) > INT_MAX ||
         Rf_getAttrib(j, R_DimSymbol) != R_NilValue ||
         TYPEOF(drop) != LGLSXP || XLENGTH(drop) != 1 || LOGICAL(drop)[0] == NA_LOGICAL ||
-        !builtin_cpu(state, x, R_NilValue, R_NilValue, 0) || !view(x, &a) || a.p != R_NilValue ||
+        !builtin_cpu(state, x, R_NilValue, R_NilValue, NULL) || !view(x, &a) || a.p != R_NilValue ||
         VECTOR_ELT(a.names, 1) != R_NilValue || Rf_getAttrib(a.names, R_NamesSymbol) != R_NilValue)
         return R_NilValue;
     int n = (int) XLENGTH(j);

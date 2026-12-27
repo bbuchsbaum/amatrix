@@ -63,6 +63,8 @@ test_that("a warm CPU threshold cannot displace a resident operand", {
   local_cold_routing()
   calls <- new.env(parent = emptyenv())
   b <- make_recording_backend(calls, supported_ops = "matmul", precision_modes = "fast")
+  attr(b$supports, "amatrix.dense_min_dim") <- list(
+    override = quote(amatrix.test.force), matmul = 512)
   amatrix_with_test_backend({
     h <- matrix(1:9 + 0, 3)
     x <- adgeMatrix(h, preferred_backend = "mlx", precision = "fast")
@@ -148,5 +150,39 @@ test_that("an unrelated device buffer does not disable CPU kernels for the sessi
     expect_identical(calls$matmul_resident, 1L)
     expect_equal(as.matrix(z), h %*% h)
     for (obj in list(z, y, alias, other)) amatrix_release_resident(obj)
+  }, backend = b, name = "mlx")
+})
+
+test_that("per-operation device floors apply only to unsupported cold shapes", {
+  local_cold_routing()
+  withr::local_options(list(amatrix.test.force = NULL, amatrix.uncalibrated_min_elements = 0))
+  b <- amatrix_test_backend(precision_modes = "fast")
+  count <- b$calls
+  b$supports <- function(op, x, y = NULL) {
+    count$probed <- TRUE
+    isTRUE(getOption("amatrix.test.force")) || max(dim(x)) >= if (op == "rowSums") 8 else 4
+  }
+  attr(b$supports, "amatrix.dense_min_dim") <- list(
+    override = quote(amatrix.test.force), matmul = 4, rowSums = 8L)
+  amatrix_with_test_backend({
+    h <- matrix(as.double(1:6), 2)
+    a <- adgeMatrix(h, precision = "fast", backend = "mlx")
+    rhs <- adgeMatrix(t(h), precision = "fast", backend = "mlx")
+    expect_equal(as.matrix(a %*% rhs), h %*% t(h))
+    expect_equal(rowSums(a), rowSums(h))
+    expect_null(count$probed)
+    withr::with_options(list(amatrix.test.force = TRUE), {
+      expect_equal(rowSums(a), rowSums(h))
+      expect_identical(count$rowSums, 1L)
+      z <- a %*% rhs
+      expect_identical(count$matmul, 1L)
+    })
+    wide <- adgeMatrix(matrix(1:8, 2), precision = "fast", backend = "mlx")
+    z <- wide %*% rep(1, 4)
+    expect_identical(count$matmul, 2L)
+    expect_equal(rowSums(wide), c(16, 20))
+    expect_identical(count$rowSums, 1L)
+    expect_equal(colSums(wide), c(3, 7, 11, 15))
+    expect_identical(count$colSums, 1L)
   }, backend = b, name = "mlx")
 })

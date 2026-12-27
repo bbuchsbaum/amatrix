@@ -1401,6 +1401,16 @@ amatrix_mlx_backend <- function() {
       amatrix_mlx_spmm_resident_key(sp_key, y_key, out_key, trans_lhs = trans_lhs)
     }
   )
+  # Publish the same lower bounds used by supports. A positive match
+  # still requires full planning, including availability and calibration.
+  attr(backend$supports, "amatrix.dense_min_dim") <- list(
+    override = quote(amatrix.mlx.available),
+    matmul = thresholds$matmul_min_dim,
+    crossprod = thresholds$crossprod_min_dim,
+    tcrossprod = thresholds$tcrossprod_min_dim,
+    ewise = thresholds$ewise_min_dim,
+    rowSums = thresholds$ewise_min_dim, colSums = thresholds$ewise_min_dim
+  )
   # Cold sparse support is limited to binary products above these bounds.
   attr(backend$supports, "amatrix.sparse_min_nnz") <- sparse_min_nnz
   backend
