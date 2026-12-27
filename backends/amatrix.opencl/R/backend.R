@@ -185,6 +185,9 @@
   min(as.integer(dims)) >= threshold
 }
 
+.amatrix_opencl_sparse_min_nnz <- c(amatrix.opencl.spmv_min_nnz = Inf,
+                                    amatrix.opencl.spmm_min_nnz = Inf)
+
 .amatrix_opencl_sparse_product_supported <- function(op, x, y = NULL) {
   if (!inherits(x, "adgCMatrix")) {
     return(FALSE)
@@ -199,11 +202,8 @@
   }
 
   rhs_width <- .amatrix_opencl_rhs_width(y)
-  min_nnz <- if (!is.na(rhs_width) && rhs_width <= 1L) {
-    getOption("amatrix.opencl.spmv_min_nnz", Inf)
-  } else {
-    getOption("amatrix.opencl.spmm_min_nnz", Inf)
-  }
+  idx <- if (!is.na(rhs_width) && rhs_width <= 1L) 1L else 2L
+  min_nnz <- getOption(names(.amatrix_opencl_sparse_min_nnz)[idx], .amatrix_opencl_sparse_min_nnz[[idx]])
 
   if (!is.finite(min_nnz)) {
     return(FALSE)
@@ -1338,7 +1338,7 @@ amatrix_opencl_colSums_resident <- function(x_key, na.rm = FALSE, dims = 1L) {
 
 amatrix_opencl_backend <- function() {
   caps <- amatrix_opencl_capabilities()
-  list(
+  backend <- list(
     capabilities = function() caps,
     features = function() amatrix_opencl_features(),
     precision_modes = function() amatrix_opencl_precision_modes(),
@@ -1530,9 +1530,7 @@ amatrix_opencl_backend <- function() {
     colSums_resident_key = function(x_key, out_key, na.rm = FALSE, dims = 1L) {
       amatrix_opencl_colSums_resident_key(x_key, out_key, na.rm = na.rm, dims = dims)
     },
-    solve_resident = function(a_key, b_key = NULL, out_key) {
-      amatrix_opencl_solve_resident(a_key, b_key = b_key, out_key = out_key)
-    },
+    solve_resident = amatrix_opencl_solve_resident,
     solve_triangular_resident = function(factor_key, rhs_key, out_key, lower = FALSE, transpose = FALSE, defer = FALSE) {
       amatrix_opencl_solve_triangular_resident(
         factor_key,
@@ -1546,9 +1544,7 @@ amatrix_opencl_backend <- function() {
     chol_solve_resident = function(factor_key, rhs_key, out_key, defer = FALSE) {
       amatrix_opencl_chol_solve_resident(factor_key, rhs_key, out_key, defer = defer)
     },
-    chol_resident = function(x_key, out_key) {
-      amatrix_opencl_chol_resident(x_key, out_key = out_key)
-    },
+    chol_resident = amatrix_opencl_chol_resident,
     qr_Q_resident = function(x_key, q_out_key) {
       amatrix_opencl_qr_Q_resident(x_key, q_out_key = q_out_key)
     },
@@ -1565,6 +1561,9 @@ amatrix_opencl_backend <- function() {
       .amatrix_opencl_device_triangular_preferred(nrow(factor), .amatrix_opencl_rhs_ncol(rhs))
     }
   )
+  # Cold sparse support is limited to binary products above these bounds.
+  attr(backend$supports, "amatrix.sparse_min_nnz") <- .amatrix_opencl_sparse_min_nnz
+  backend
 }
 
 amatrix_opencl_register <- function(overwrite = TRUE) {

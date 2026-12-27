@@ -1125,7 +1125,9 @@ amatrix_mlx_backend <- function() {
   features <- amatrix_mlx_features()
   precision_modes <- amatrix_mlx_precision_modes()
   thresholds <- .amatrix_mlx_product_thresholds()
-  list(
+  sparse_min_nnz <- c(amatrix.mlx.spmv_min_nnz = Inf,
+                      amatrix.mlx.spmm_min_nnz = Inf)
+  backend <- list(
     capabilities = function() {
       capabilities
     },
@@ -1145,11 +1147,8 @@ amatrix_mlx_backend <- function() {
         if (op %in% c("crossprod", "tcrossprod") && is.null(y)) return(FALSE)
         nnz <- length(x@x)
         rhs_width <- .amatrix_mlx_rhs_width(y)
-        min_nnz <- if (!is.na(rhs_width) && rhs_width <= 1L) {
-          getOption("amatrix.mlx.spmv_min_nnz", Inf)
-        } else {
-          getOption("amatrix.mlx.spmm_min_nnz", Inf)
-        }
+        idx <- if (!is.na(rhs_width) && rhs_width <= 1L) 1L else 2L
+        min_nnz <- getOption(names(sparse_min_nnz)[idx], sparse_min_nnz[[idx]])
         return(nnz >= min_nnz)
       }
 
@@ -1402,6 +1401,9 @@ amatrix_mlx_backend <- function() {
       amatrix_mlx_spmm_resident_key(sp_key, y_key, out_key, trans_lhs = trans_lhs)
     }
   )
+  # Cold sparse support is limited to binary products above these bounds.
+  attr(backend$supports, "amatrix.sparse_min_nnz") <- sparse_min_nnz
+  backend
 }
 
 amatrix_mlx_register <- function(overwrite = TRUE) {

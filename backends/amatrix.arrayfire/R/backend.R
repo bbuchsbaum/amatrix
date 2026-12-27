@@ -970,7 +970,9 @@ amatrix_arrayfire_backend <- function() {
   precision_modes <- amatrix_arrayfire_precision_modes()
   thresholds <- .amatrix_arrayfire_product_thresholds()
 
-  list(
+  sparse_min_nnz <- c(amatrix.arrayfire.spmv_min_nnz = Inf,
+                      amatrix.arrayfire.spmm_min_nnz = Inf)
+  backend <- list(
     capabilities = function() {
       capabilities
     },
@@ -995,11 +997,8 @@ amatrix_arrayfire_backend <- function() {
         # shape-aware thresholds.
         nnz <- length(x@x)
         rhs_width <- .amatrix_arrayfire_rhs_width(y)
-        min_nnz <- if (!is.na(rhs_width) && rhs_width <= 1L) {
-          getOption("amatrix.arrayfire.spmv_min_nnz", Inf)
-        } else {
-          getOption("amatrix.arrayfire.spmm_min_nnz", Inf)
-        }
+        idx <- if (!is.na(rhs_width) && rhs_width <= 1L) 1L else 2L
+        min_nnz <- getOption(names(sparse_min_nnz)[idx], sparse_min_nnz[[idx]])
         return(nnz >= min_nnz)
       }
 
@@ -1236,6 +1235,9 @@ amatrix_arrayfire_backend <- function() {
       amatrix_arrayfire_spmm_resident(sp_key, B, trans_lhs = trans_lhs)
     }
   )
+  # Cold sparse support is limited to binary products above these bounds.
+  attr(backend$supports, "amatrix.sparse_min_nnz") <- sparse_min_nnz
+  backend
 }
 
 amatrix_arrayfire_register <- function(overwrite = TRUE) {

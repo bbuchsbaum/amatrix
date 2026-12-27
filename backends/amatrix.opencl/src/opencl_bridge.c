@@ -190,11 +190,23 @@ static int amatrix_opencl_find_free_entry(void) {
   return -1;
 }
 
+#ifdef HAVE_OPENCL
+static void amatrix_opencl_validate_entry_ready(amatrix_opencl_entry *entry);
+#endif
+
 static amatrix_opencl_entry *amatrix_opencl_lookup_entry(const char *key) {
   int idx = amatrix_opencl_find_entry(key);
   if (idx < 0) {
     Rf_error("resident key '%s' not found", key);
   }
+#ifdef HAVE_OPENCL
+  /* A dependent operation can be the first reader of a deferred factor.
+   * Only a pending validation needs a host status read. Ordinary products
+   * can still enqueue directly on the in-order command queue. */
+  if (g_entries[idx].status_buffer != NULL) {
+    amatrix_opencl_validate_entry_ready(&g_entries[idx]);
+  }
+#endif
   return &g_entries[idx];
 }
 
@@ -746,12 +758,12 @@ static void amatrix_opencl_validate_entry_ready(amatrix_opencl_entry *entry) {
       Rf_error("failed to validate OpenCL deferred factorization (OpenCL error %d)", (int)err);
     }
 
-    clReleaseMemObject(entry->status_buffer);
-    entry->status_buffer = NULL;
-
+    /* Retain failed status until the key is dropped or replaced. */
     if (status_value != 1) {
       Rf_error("OpenCL Cholesky factorization failed validation");
     }
+    clReleaseMemObject(entry->status_buffer);
+    entry->status_buffer = NULL;
   } else if (entry->ready_event != NULL) {
     cl_int err = clWaitForEvents(1, &entry->ready_event);
     if (err != CL_SUCCESS) {
@@ -1301,6 +1313,8 @@ static cl_mem amatrix_opencl_identity_buffer(int n) {
 static int amatrix_opencl_run_chol_upper_inplace_event(cl_mem buffer, int n, cl_event *ready_event, cl_mem *status_out) {
   int block_size = amatrix_opencl_chol_block_size();
   cl_mem status_buffer = NULL;
+  /* The nonblocking write can outlive this call. */
+  static const cl_int initial_status = 1;
   cl_int status_value = 1;
   cl_event last_event = NULL;
   int defer_status = ready_event != NULL && status_out != NULL;
@@ -1331,7 +1345,7 @@ static int amatrix_opencl_run_chol_upper_inplace_event(cl_mem buffer, int n, cl_
     }
 
     if (status_buffer == NULL ||
-        clEnqueueWriteBuffer(g_queue, status_buffer, CL_FALSE, 0, sizeof(cl_int), &status_value, 0, NULL, NULL) != CL_SUCCESS) {
+        clEnqueueWriteBuffer(g_queue, status_buffer, CL_FALSE, 0, sizeof(cl_int), &initial_status, 0, NULL, NULL) != CL_SUCCESS) {
       if (defer_status && status_buffer != NULL) {
         clReleaseMemObject(status_buffer);
       }

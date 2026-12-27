@@ -23,7 +23,7 @@
 #define DECLARE(name) static SEXP s_##name;
 AM_SYMBOLS(DECLARE)
 
-static SEXP opt_min_elements, opt_blas;
+static SEXP opt_min_elements, opt_blas, sparse_min_nnz;
 
 void am_cpu_init(void) {
 #define INSTALL(name) s_##name = Rf_install(#name);
@@ -31,6 +31,7 @@ void am_cpu_init(void) {
 #undef INSTALL
     opt_min_elements = Rf_install("amatrix.uncalibrated_min_elements");
     opt_blas = Rf_install("amatrix.host_blas");
+    sparse_min_nnz = Rf_install("amatrix.sparse_min_nnz");
 }
 
 static inline SEXP binding(SEXP env, SEXP sym) {
@@ -50,6 +51,48 @@ static inline int string_is(SEXP value, const char *s) {
 static inline int cpu_first(SEXP obj) {
     return string_is(Rf_getAttrib(obj, s_preferred_backend), "cpu") ||
            string_is(Rf_getAttrib(obj, s_policy), "cpu");
+}
+
+/* Only the preferred accelerator and the built-in CPU can be candidates. */
+static int single_preference(SEXP state, SEXP obj, SEXP preferred) {
+    SEXP policy = Rf_getAttrib(obj, s_policy), session = binding(state, s_default_policy);
+    return (string_is(policy, "auto") || R_compute_identical(policy, preferred, 0)) &&
+           (string_is(session, "auto") || string_is(session, "cpu") ||
+            R_compute_identical(session, preferred, 0));
+}
+
+/* A backend can declare that it handles only binary sparse products and
+ * give the two minimum cold nnz counts. The declaration lives on supports
+ * itself, so replacing the predicate removes the shortcut. Leave overrides,
+ * uncertain shapes and all possible device wins to the regular planner. */
+static int sparse_cpu(SEXP state, SEXP obj, SEXP op, SEXP y) {
+    SEXP preferred = Rf_getAttrib(obj, s_preferred_backend);
+    if (TYPEOF(preferred) != STRSXP || XLENGTH(preferred) != 1 ||
+        STRING_ELT(preferred, 0) == NA_STRING || !CHAR(STRING_ELT(preferred, 0))[0] ||
+        !single_preference(state, obj, preferred)) return 0;
+    SEXP backend = binding(binding(state, s_backends), Rf_installTrChar(STRING_ELT(preferred, 0)));
+    SEXP names = Rf_getAttrib(backend, R_NamesSymbol);
+    if (TYPEOF(backend) != VECSXP || TYPEOF(names) != STRSXP ||
+        XLENGTH(names) != XLENGTH(backend)) return 0;
+    SEXP limits = R_NilValue;
+    for (R_xlen_t j = 0; j < XLENGTH(names); ++j) {
+        if (!strcmp(CHAR(STRING_ELT(names, j)), "supports")) {
+            limits = Rf_getAttrib(VECTOR_ELT(backend, j), sparse_min_nnz);
+            break;
+        }
+    }
+    if (TYPEOF(limits) != REALSXP || XLENGTH(limits) != 2) return 0;
+    SEXP opts = Rf_getAttrib(limits, R_NamesSymbol);
+    if (TYPEOF(opts) != STRSXP || XLENGTH(opts) != 2) return 0;
+    if (op == s_ewise || op == s_rowSums || op == s_colSums || y == R_NilValue) return 1;
+    SEXP data = Rf_getAttrib(obj, s_x);
+    if (TYPEOF(data) != REALSXP) return 0;
+    for (int j = 0; j < 2; ++j) {
+        SEXP key = STRING_ELT(opts, j);
+        if (key == NA_STRING || !CHAR(key)[0] || !(XLENGTH(data) < REAL(limits)[j]) ||
+            Rf_GetOption1(Rf_installTrChar(key)) != R_NilValue) return 0;
+    }
+    return 1;
 }
 
 static int same_cold_shape(SEXP shape, SEXP x, SEXP y) {
@@ -74,17 +117,13 @@ static int same_cold_shape(SEXP shape, SEXP x, SEXP y) {
  * dependencies are unchanged. A possible GPU win always goes through the
  * planner, including its availability, health and precision checks. */
 static int below_limit(SEXP state, SEXP obj, SEXP op, SEXP y) {
-    if (op == R_NilValue || !Rf_inherits(obj, "adgeMatrix") ||
-        Rf_inherits(y, "adgCMatrix") || binding(state, s_calibration) != R_NilValue)
+    if (!Rf_inherits(obj, "adgeMatrix") || binding(state, s_calibration) != R_NilValue)
         return 0;
     SEXP rule = binding(binding(state, s_cold_limits), op);
     if (TYPEOF(rule) != VECSXP || XLENGTH(rule) != 6) return 0;
     SEXP preferred = Rf_getAttrib(obj, s_preferred_backend);
-    SEXP policy = Rf_getAttrib(obj, s_policy), session = binding(state, s_default_policy);
     if (!R_compute_identical(preferred, VECTOR_ELT(rule, 0), 0) ||
-        !(string_is(policy, "auto") || R_compute_identical(policy, preferred, 0)) ||
-        !(string_is(session, "auto") || string_is(session, "cpu") ||
-          R_compute_identical(session, preferred, 0))) return 0;
+        !single_preference(state, obj, preferred)) return 0;
     SEXP data = Rf_getAttrib(obj, s_x), threshold = VECTOR_ELT(rule, 4);
     if (TYPEOF(data) != REALSXP || TYPEOF(threshold) != REALSXP || XLENGTH(threshold) != 1 ||
         !(XLENGTH(data) < REAL(threshold)[0] || same_cold_shape(VECTOR_ELT(rule, 5), obj, y)))
@@ -131,7 +170,11 @@ static int builtin_cpu(SEXP state, SEXP obj, SEXP op, SEXP y) {
         if (TYPEOF(generation) != ENVSXP || !host_only(obj, generation) ||
             (obj != y && Rf_isS4(y) && !host_only(y, generation))) return 0;
     }
-    return cpu_first(obj) || below_limit(state, obj, op, y);
+    /* Host reads and column extraction have no device implementation. */
+    if (op == R_NilValue || cpu_first(obj)) return 1;
+    if (Rf_inherits(obj, "adgCMatrix")) return sparse_cpu(state, obj, op, y);
+    if (Rf_inherits(y, "adgCMatrix")) return sparse_cpu(state, y, op, obj);
+    return below_limit(state, obj, op, y);
 }
 
 /* Do not trust slot lengths, even on S4 objects. All compressed indices
@@ -267,8 +310,14 @@ SEXP am_cpu_product(SEXP state, SEXP x, SEXP y, SEXP op) {
         b = (am_view) {k, 1, y, R_NilValue, R_NilValue, R_NilValue, R_NilValue};
     } else {
         if (x == y) b = a;
-        else if (!Rf_isS4(y) || !view(y, &b) ||
-                 (b.p != R_NilValue && !cpu_first(y))) return R_NilValue;
+        else if (!Rf_isS4(y) || !view(y, &b)) return R_NilValue;
+        /* Dense x sparse is normally lowered using the RHS policy. Do
+         * not silently retarget it or inherit different precision. */
+        if (a.p == R_NilValue && b.p != R_NilValue && !(cpu_first(x) && cpu_first(y)) &&
+            (!R_compute_identical(Rf_getAttrib(x, s_preferred_backend), Rf_getAttrib(y, s_preferred_backend), 0) ||
+             !R_compute_identical(Rf_getAttrib(x, s_policy), Rf_getAttrib(y, s_policy), 0) ||
+             !R_compute_identical(Rf_getAttrib(x, s_precision), Rf_getAttrib(y, s_precision), 0)))
+            return R_NilValue;
         if (k != (tb ? b.nc : b.nr)) return R_NilValue;
     }
     int n = self ? m : (tb ? b.nr : b.nc);

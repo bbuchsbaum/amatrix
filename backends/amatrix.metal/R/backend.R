@@ -297,7 +297,11 @@ amatrix_metal_transpose_resident <- function(x_key, out_key) {
 amatrix_metal_backend <- function() {
   cpu <- amatrix:::.amatrix_cpu_backend()
 
-  list(
+  # Cold uploads are expensive. Resident sparse products have separate
+  # thresholds and do not pay for a second upload.
+  sparse_min_nnz <- c(amatrix.metal.spmv_min_nnz = 2000000,
+                      amatrix.metal.spmm_min_nnz = 1000000)
+  backend <- list(
     capabilities = function() {
       amatrix_metal_capabilities()
     },
@@ -333,16 +337,8 @@ amatrix_metal_backend <- function() {
 
       nnz <- length(x@x)
       rhs_width <- .amatrix_metal_rhs_width(y)
-      min_nnz <- if (!is.na(rhs_width) && rhs_width <= 1L) {
-        # Cold sparse MV is rarely worthwhile on Apple GPUs; keep the default
-        # threshold high and rely on explicit resident prebinding for hot loops.
-        getOption("amatrix.metal.spmv_min_nnz", 2000000L)
-      } else {
-        # Warm resident SpMM is fast, but first-call upload cost is still high.
-        # Default to a conservative cold threshold and let resident reuse bypass
-        # this gate once the sparse operand is pinned on device.
-        getOption("amatrix.metal.spmm_min_nnz", 1000000L)
-      }
+      idx <- if (!is.na(rhs_width) && rhs_width <= 1L) 1L else 2L
+      min_nnz <- getOption(names(sparse_min_nnz)[idx], sparse_min_nnz[[idx]])
 
       nnz >= as.integer(min_nnz)
     },
@@ -450,6 +446,9 @@ amatrix_metal_backend <- function() {
       )
     }
   )
+  # Cold sparse support is limited to binary products above these bounds.
+  attr(backend$supports, "amatrix.sparse_min_nnz") <- sparse_min_nnz
+  backend
 }
 
 amatrix_metal_register <- function(overwrite = TRUE) {
