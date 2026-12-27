@@ -2988,7 +2988,8 @@ am_set_dimnames <- function(x, value) {
 
 .am_af_ok <- function() {
   tryCatch(
-    requireNamespace("amatrix.arrayfire", quietly = TRUE) &&
+    .amatrix_arrayfire_loadable() &&
+      requireNamespace("amatrix.arrayfire", quietly = TRUE) &&
       amatrix.arrayfire::amatrix_arrayfire_is_available(),
     error = function(e) FALSE
   )

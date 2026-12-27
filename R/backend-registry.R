@@ -101,6 +101,52 @@
 
 .amatrix_contained_probe_cache <- new.env(parent = emptyenv())
 
+# Keep the same installed packages, but skip startup profiles in the child.
+.amatrix_probe_process <- function(expr) {
+  rscript <- file.path(R.home("bin"), "Rscript")
+  # Set R_LIBS in the parent rather than via system2(env = ...): on Windows,
+  # system2 pastes env strings into the command line as literal arguments
+  # (there is no shell to interpret VAR=value prefixes), so the child would
+  # receive "R_LIBS=..." as its script filename and fail to launch.
+  old_rlibs <- Sys.getenv("R_LIBS", unset = NA)
+  Sys.setenv(R_LIBS = paste(.libPaths(), collapse = .Platform$path.sep))
+  on.exit({
+    if (is.na(old_rlibs)) Sys.unsetenv("R_LIBS") else Sys.setenv(R_LIBS = old_rlibs)
+  }, add = TRUE)
+  tryCatch(
+    suppressWarnings(system2(
+      rscript,
+      c("--vanilla", "-e", shQuote(expr)),
+      stdout = TRUE, stderr = TRUE, timeout = 60
+    )),
+    error = function(e) structure(character(), status = -1L)
+  )
+}
+
+# ArrayFire can enumerate OpenCL devices while the dynamic loader resolves
+# libaf, before the package's C++ exception handlers are active. Check the
+# installed package once without enabling its optional GPU probe. Do not
+# load it in this process if the child failed, even for an explicit request.
+.amatrix_arrayfire_loadable <- function() {
+  if (isNamespaceLoaded("amatrix.arrayfire")) return(TRUE)
+  cache <- .amatrix_contained_probe_cache
+  if (!is.null(cache$arrayfire_load)) return(cache$arrayfire_load)
+  if (!nzchar(system.file(package = "amatrix.arrayfire"))) return(FALSE)
+  out <- .amatrix_probe_process(
+    'loadNamespace("amatrix.arrayfire"); cat("AMATRIX-LOAD-OK")'
+  )
+  ok <- is.null(attr(out, "status")) && any(out == "AMATRIX-LOAD-OK")
+  if (!ok) {
+    .amatrix_backend_health_mark(
+      "arrayfire", "unprobed",
+      sprintf("isolated ArrayFire library load failed (exit status %s)",
+              attr(out, "status") %||% 0L)
+    )
+  }
+  cache$arrayfire_load <- ok
+  ok
+}
+
 # Run a backend's first GPU probe of the session in a disposable child
 # process. A Metal/driver crash then kills the child, not the user's
 # session; the backend is marked unavailable with an actionable reason
@@ -133,24 +179,7 @@
     'Sys.setenv(%s = "1"); ok <- tryCatch({ loadNamespace("%s"); isTRUE(.Call("%s", PACKAGE = "%s")) }, error = function(e) FALSE); cat(if (ok) "AMATRIX-PROBE-OK" else "AMATRIX-PROBE-NO")',
     probe_env, spec$package, bridge, spec$package
   )
-  rscript <- file.path(R.home("bin"), "Rscript")
-  # Set R_LIBS in the parent rather than via system2(env = ...): on Windows,
-  # system2 pastes env strings into the command line as literal arguments
-  # (there is no shell to interpret VAR=value prefixes), so the child would
-  # receive "R_LIBS=..." as its script filename and fail to launch.
-  old_rlibs <- Sys.getenv("R_LIBS", unset = NA)
-  Sys.setenv(R_LIBS = paste(.libPaths(), collapse = .Platform$path.sep))
-  on.exit({
-    if (is.na(old_rlibs)) Sys.unsetenv("R_LIBS") else Sys.setenv(R_LIBS = old_rlibs)
-  }, add = TRUE)
-  out <- tryCatch(
-    suppressWarnings(system2(
-      rscript,
-      c("--no-save", "--no-restore", "-e", shQuote(expr)),
-      stdout = TRUE, stderr = TRUE, timeout = 60
-    )),
-    error = function(e) structure(character(), status = -1L)
-  )
+  out <- .amatrix_probe_process(expr)
   status <- attr(out, "status") %||% 0L
 
   set_probe_env <- function(value) {
@@ -243,6 +272,13 @@
     return(FALSE)
   }
 
+  if (identical(name, "arrayfire") && !.amatrix_arrayfire_loadable()) {
+    if (is.null(.amatrix_contained_probe_cache$arrayfire_load)) {
+      .amatrix_state$backend_pkg_missing[[spec$package]] <- TRUE
+      .amatrix_backend_health_mark(name, "unprobed", "package amatrix.arrayfire not installed")
+    }
+    return(FALSE)
+  }
   lib_locs <- unique(c(.libPaths(), .Library, .Library.site))
   ns <- tryCatch(
     loadNamespace(spec$package, lib.loc = lib_locs),

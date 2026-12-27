@@ -112,6 +112,10 @@ amatrix_use_gpu <- function(backend = NULL, quiet = FALSE) {
       next
     }
 
+    if (identical(name, "arrayfire") && !.amatrix_arrayfire_loadable()) {
+      failures[name] <- .amatrix_backend_health_get(name)$reason
+      next
+    }
     ns <- tryCatch(loadNamespace(spec$package), error = function(e) NULL)
     if (is.null(ns)) {
       failures[name] <- sprintf("package %s failed to load", spec$package)

@@ -469,7 +469,9 @@ am_qr_info <- function(qr) {
     arrayfire = c("amatrix.arrayfire", "amatrix_arrayfire_resident_materialize"),
     NULL
   )
-  if (is.null(fallback) || !requireNamespace(fallback[[1L]], quietly = TRUE)) {
+  if (is.null(fallback) ||
+      (identical(backend_name, "arrayfire") && !.amatrix_arrayfire_loadable()) ||
+      !requireNamespace(fallback[[1L]], quietly = TRUE)) {
     return(NULL)
   }
 

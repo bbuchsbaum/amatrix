@@ -167,10 +167,7 @@ am_irlba_native <- function(A,
     A <- adgeMatrix(A, mode = mode, backend = backend)
   }
 
-  af_ok <- tryCatch({
-    requireNamespace("amatrix.arrayfire", quietly = TRUE) &&
-      amatrix.arrayfire::amatrix_arrayfire_is_available()
-  }, error = function(e) FALSE)
+  af_ok <- .am_af_ok()
 
   if (!af_ok) {
     if (!isTRUE(.amatrix_state$irlba_native_fallback_noted)) {
