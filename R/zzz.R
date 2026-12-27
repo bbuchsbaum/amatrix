@@ -3,6 +3,7 @@
 .amatrix_state$default_policy <- "auto"
 .amatrix_state$default_precision <- "strict"
 .amatrix_state$residency <- new.env(parent = emptyenv())
+.amatrix_state$resident_owners <- new.env(parent = emptyenv())
 .amatrix_state$model_cache <- new.env(parent = emptyenv())
 .amatrix_state$resident_counter <- 0
 .amatrix_state$object_counter <- 0

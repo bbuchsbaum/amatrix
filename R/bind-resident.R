@@ -81,18 +81,8 @@ amatrix_bind_resident <- function(x, backend = NULL, op = NULL, y = NULL) {
     return(obj)
   }
 
-  if (!is.null(existing)) {
-    old_backend <- tryCatch(.amatrix_get_backend(existing$backend), error = function(e) NULL)
-    if (!is.null(old_backend) && .amatrix_backend_residency_capable(old_backend)) {
-      if (isTRUE(existing$sparse) && is.function(old_backend$sparse_resident_drop)) {
-        try(old_backend$sparse_resident_drop(existing$resident_key), silent = TRUE)
-      } else if (is.function(old_backend$resident_drop)) {
-        try(old_backend$resident_drop(existing$resident_key), silent = TRUE)
-      }
-    }
-    .amatrix_drop_resident_binding(obj)
-  }
-
+  # The old binding may hold the only current copy or have live aliases.
+  # Keep it until upload succeeds. The binder releases it if unshared.
   resident_key <- .amatrix_next_resident_key(backend_name)
 
   if (inherits(obj, "adgCMatrix")) {

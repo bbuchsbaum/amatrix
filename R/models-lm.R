@@ -49,7 +49,7 @@
 
 .amatrix_model_all_finite <- function(x) {
   if (inherits(x, "adgeMatrix")) {
-    if (isTRUE(x@finalizer_env$host_deferred)) {
+    if (.amatrix_host_slot_stale(x)) {
       return(all(is.finite(as.matrix(amatrix_materialize_host(x)))))
     }
     return(all(is.finite(x@x)))
@@ -168,8 +168,8 @@
   }
 
   fenv <- X_arg@finalizer_env
-  if (isTRUE(fenv$host_deferred)) {
-    if (!is.null(fenv$host_x)) {
+  if (.amatrix_host_slot_stale(X_arg)) {
+    if (!isTRUE(fenv$cache_state$modified) && !is.null(fenv$host_x)) {
       return(as.matrix(fenv$host_x)[, 1L, drop = TRUE])
     }
   } else {

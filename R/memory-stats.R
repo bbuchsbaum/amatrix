@@ -141,10 +141,10 @@ amatrix_gc <- function(cache = FALSE) {
     be_obj <- tryCatch(.amatrix_get_backend(entry$backend), error = function(e) NULL)
     alive  <- !is.null(be_obj) &&
               .amatrix_backend_residency_capable(be_obj) &&
-              isTRUE(be_obj$resident_has(entry$resident_key))
+              .amatrix_backend_has_resident_key(be_obj, entry$resident_key, isTRUE(entry$sparse))
 
     if (!alive) {
-      rm(list = k, envir = res_env)
+      .amatrix_forget_binding(k, entry)
       dead <- dead + 1L
     }
   }

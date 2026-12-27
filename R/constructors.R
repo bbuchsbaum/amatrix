@@ -36,12 +36,13 @@
   # directly would leak that sentinel, which is indistinguishable from genuine
   # user NaN. Route through materialization (flag-gated, never value-sniffed) so
   # the @x read below sees authoritative data.
-  if (inherits(x, "adgeMatrix") && isTRUE(x@finalizer_env$host_deferred)) {
+  if (inherits(x, "adgeMatrix") && .amatrix_host_slot_stale(x)) {
     x <- amatrix_materialize_dense(x)
   }
   out <- x@x
   dim(out) <- as.integer(x@Dim)
-  dimnames(out) <- x@Dimnames
+  # Matrix omits dimnames for two unlabelled NULL margins.
+  if (!identical(x@Dimnames, list(NULL, NULL))) dimnames(out) <- x@Dimnames
   storage.mode(out) <- "double"
   out
 }

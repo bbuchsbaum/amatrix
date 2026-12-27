@@ -158,7 +158,7 @@ am_chol_factor <- function(X) {
   # and NaN but FALSE for +/-Inf, so genuine Inf factorizations still flow
   # through and return a non-finite factor as before. Skip the check for
   # deferred objects, whose @x is a placeholder until first host access.
-  if (!isTRUE(X@finalizer_env$host_deferred) && anyNA(X@x)) {
+  if (!.amatrix_host_slot_stale(X) && anyNA(X@x)) {
     .amatrix_abort_bad_arg(
       "X contains NA/NaN values; am_chol_factor() requires a finite symmetric positive-definite matrix"
     )

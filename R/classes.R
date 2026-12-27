@@ -164,7 +164,7 @@ setMethod("show", "adgeMatrix", function(object) {
     object@precision
   ))
   # Deferred objects: materialize before callNextMethod() reads @x
-  if (isTRUE(object@finalizer_env$host_deferred)) {
+  if (.amatrix_host_slot_stale(object)) {
     mat <- amatrix_materialize_dense(object)
     show(mat)
   } else {
