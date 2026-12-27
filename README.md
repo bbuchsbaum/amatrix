@@ -44,6 +44,38 @@ X_fast <- adgeMatrix(X, mode = "fast")
 fit_fast <- am_many_lm(X_fast, Y, method = "qr", cache = TRUE)
 ```
 
+## Using existing Matrix code
+
+For common dense and sparse workflows, replace `library(Matrix)` with
+`library(amatrix)`. The constructors use Matrix's own storage rules. A
+script can keep its existing constructors, indexing and factorization calls.
+
+```r
+library(amatrix)
+X <- sparseMatrix(i = c(1, 2, 3, 3), j = c(1, 2, 1, 2), x = c(1, 2, 3, 4))
+A <- crossprod(X) + Diagonal(ncol(X))
+solve(A, c(1, 2))
+rowSums(X, sparseResult = TRUE)
+```
+
+For backend dispatch, wrap the input once with `as_adgCMatrix(X)` for
+sparse data or `as_adgeMatrix(X)` for dense data. The default uses double
+precision. On CPU, self cross-products of sparse inputs stay sparse.
+Dense transposes are lazy, so `rowSums(t(X_dense))` can sum the original
+columns without building a transposed copy.
+
+The package still depends on Matrix. See `help("matrix-exports")` for the
+re-exported functions. Use `Matrix::` for other Matrix helpers. Code that
+checks exact classes should keep the original constructors. For example,
+a wrapped dense cross-product returns an `adgeMatrix`, while Matrix can
+return a symmetric `dpoMatrix`. For small one-off products, Matrix often
+runs faster because it has less dispatch and object management work.
+
+To compare preconstructed inputs on your machine, install the package and
+run `Rscript tools/benchmark-matrix-core.R` with the optional `bench`
+package installed. The script reports median microseconds and R allocation
+bytes for each operation at two sizes.
+
 ## How does backend selection work?
 
 `amatrix` separates the matrix object from the execution backend. You can inspect what is available and what will be chosen for a specific operation.

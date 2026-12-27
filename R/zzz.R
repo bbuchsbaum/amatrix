@@ -40,10 +40,10 @@
 
 .amatrix_register_cpu_backend_on_load <- function() {
   existing <- get0("cpu", envir = .amatrix_state$backends, inherits = FALSE)
-  if (is.null(existing)) {
-    amatrix_register_backend("cpu", .amatrix_cpu_backend(), overwrite = FALSE)
-  } else if (!isTRUE(.amatrix_backend_registration_valid(existing))) {
-    amatrix_register_backend("cpu", .amatrix_cpu_backend(), overwrite = TRUE)
+  if (is.null(existing) || !isTRUE(.amatrix_backend_registration_valid(existing))) {
+    cpu <- .amatrix_cpu_backend()
+    amatrix_register_backend("cpu", cpu, overwrite = !is.null(existing))
+    .amatrix_state$builtin_cpu <- cpu
   }
   invisible(NULL)
 }

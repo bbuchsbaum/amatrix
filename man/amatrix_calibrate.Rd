@@ -61,9 +61,10 @@ reliably outperforms CPU. Results are stored in the current session
 and optionally persisted to disk for reuse in future sessions.
 }
 \examples{
-# Benchmarks every registered non-CPU backend. With only the CPU backend
-# registered there is nothing to measure and this returns immediately.
-cal <- amatrix_calibrate(quiet = TRUE)
+# Time one small product on available accelerators for illustration.
+# Use the default grid for a full calibration.
+cal <- amatrix_calibrate(ops = "matmul", sizes = list(c(64L, 32L)),
+                         n_reps = 3L, quiet = TRUE)
 names(cal)
 
 }

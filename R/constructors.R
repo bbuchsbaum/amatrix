@@ -76,21 +76,8 @@
   # through to new(), which validates and reports errors exactly as before.
   if (.amatrix_dense_slots_wellformed(x_data, dim, dimnames, factors,
                                       preferred_backend, policy, precision, src_id)) {
-    obj <- .amatrix_state$dense_prototype
-    if (is.null(obj)) {
-      obj <- new("adgeMatrix")
-      .amatrix_state$dense_prototype <- obj
-    }
-    attr(obj, "x") <- x_data
-    attr(obj, "Dim") <- dim
-    attr(obj, "Dimnames") <- dimnames
-    attr(obj, "preferred_backend") <- preferred_backend
-    attr(obj, "policy") <- policy
-    attr(obj, "precision") <- precision
-    attr(obj, "object_id") <- object_id
-    attr(obj, "src_id") <- src_id
-    attr(obj, "finalizer_env") <- .amatrix_make_finalizer_env(object_id)
-    return(obj)
+    return(.amatrix_adopt_dense(x_data, dim, dimnames, preferred_backend,
+                                policy, precision, object_id, src_id))
   }
 
   new(
@@ -106,6 +93,26 @@
     src_id = src_id,
     finalizer_env = .amatrix_make_finalizer_env(object_id)
   )
+}
+
+# Shared by the validated constructor and trusted Matrix kernel results.
+.amatrix_adopt_dense <- function(x_data, dim, dimnames, preferred_backend,
+                                 policy, precision, object_id, src_id) {
+  obj <- .amatrix_state$dense_prototype
+  if (is.null(obj)) {
+    obj <- new("adgeMatrix")
+    .amatrix_state$dense_prototype <- obj
+  }
+  attr(obj, "x") <- x_data
+  attr(obj, "Dim") <- dim
+  attr(obj, "Dimnames") <- dimnames
+  attr(obj, "preferred_backend") <- preferred_backend
+  attr(obj, "policy") <- policy
+  attr(obj, "precision") <- precision
+  attr(obj, "object_id") <- object_id
+  attr(obj, "src_id") <- src_id
+  attr(obj, "finalizer_env") <- .amatrix_make_finalizer_env(object_id)
+  obj
 }
 
 # TRUE when the proposed adgeMatrix slot values satisfy everything
@@ -180,6 +187,28 @@
     return(.amatrix_build_lgeMatrix(x))
   }
   stop("x must be a base matrix or lgeMatrix")
+}
+
+# Adopt validated dgCMatrix slots with a fresh identity and finalizer.
+.amatrix_adopt_sparse <- function(value, preferred_backend, policy, precision) {
+  obj <- .amatrix_state$sparse_prototype
+  if (is.null(obj)) {
+    obj <- new("adgCMatrix")
+    .amatrix_state$sparse_prototype <- obj
+  }
+  id <- .amatrix_next_object_id()
+  attr(obj, "i") <- value@i
+  attr(obj, "p") <- value@p
+  attr(obj, "x") <- value@x
+  attr(obj, "Dim") <- value@Dim
+  attr(obj, "Dimnames") <- value@Dimnames
+  attr(obj, "factors") <- value@factors
+  attr(obj, "preferred_backend") <- preferred_backend
+  attr(obj, "policy") <- policy
+  attr(obj, "precision") <- precision
+  attr(obj, "object_id") <- id
+  attr(obj, "finalizer_env") <- .amatrix_make_finalizer_env(id)
+  obj
 }
 
 .amatrix_sparse_base <- function(x) {
@@ -373,6 +402,15 @@ new_adgCMatrix <- function(
   precision = amatrix_default_precision()
 ) {
   base <- .amatrix_sparse_base(x)
+  # Validate external CSC arrays with Matrix itself. Leave unusual metadata
+  # and subclasses to the full S4 constructor for its normal diagnostics.
+  if (identical(class(base), structure("dgCMatrix", package = "Matrix")) &&
+      is.character(preferred_backend) && length(preferred_backend) == 1L && !is.na(preferred_backend) &&
+      is.character(policy) && length(policy) == 1L && policy %in% .amatrix_valid_policies &&
+      is.character(precision) && length(precision) == 1L && precision %in% .amatrix_valid_precisions) {
+    methods::validObject(base)
+    return(.amatrix_adopt_sparse(base, preferred_backend, policy, precision))
+  }
   object_id <- .amatrix_next_object_id()
   new(
     "adgCMatrix",

@@ -12,13 +12,12 @@ am_matmul(x, y)
 \item{y}{A matrix, \code{aMatrix} object, or numeric vector.}
 }
 \value{
-A matrix (or numeric vector when \code{y} was a vector) of
-  dimensions \code{nrow(x)} by \code{ncol(y)}.
+A matrix, including when one operand is a vector.
 }
 \description{
 Multiplies two matrices, routing to an accelerated backend when available.
-Plain numeric vectors supplied as \code{y} are promoted to a column matrix
-and the result is dropped back to a vector.
+A vector supplied as \code{y} becomes a column, or a row for the
+outer product with a one-column matrix.
 }
 \examples{
 A <- adgeMatrix(matrix(1:6, 2, 3))

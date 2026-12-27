@@ -8,9 +8,8 @@
 #' @param y A matrix-like object: \code{matrix}, \code{Matrix},
 #'   \code{adgeMatrix}, \code{adgCMatrix}, or \code{ANY}.
 #'
-#' @return An \code{adgeMatrix} (or \code{numeric} vector when \code{y}
-#'   is a vector and \code{x} is \code{adgeMatrix}), with the same backend
-#'   metadata as \code{x}.
+#' @return A matrix with backend metadata. Vector operands follow
+#'   \pkg{Matrix} promotion rules and retain two-dimensional results.
 #'
 #' @examples
 #' A <- adgeMatrix(matrix(1:6, 2, 3))
@@ -199,10 +198,11 @@ setMethod("%*%", signature(x = "matrix",         y = "aTransposeView"),
     policy            = y@source@policy,
     precision         = y@source@precision), y@source))
 
-# t(A) %*% t(B) = tcrossprod(B, A)
+# Lower the left transpose to crossprod, preserving its dispatch policy.
+# The right view can still be transposed on device by resident backends.
 #' @noRd
 setMethod("%*%", signature(x = "aTransposeView", y = "aTransposeView"),
-  function(x, y) am_tcrossprod(y@source, x@source))
+  function(x, y) am_crossprod(x@source, y))
 
 # Arithmetic: materialize to adgeMatrix then delegate
 #' @noRd
@@ -257,19 +257,19 @@ setMethod("as.numeric", "aTransposeView", function(x, ...) as.numeric(as.matrix(
 setMethod("mean", "aTransposeView", function(x, ...) mean(as.matrix(x), ...))
 #' @noRd
 setMethod("rowSums", "aTransposeView", function(x, na.rm = FALSE, dims = 1L, ...) {
-  rowSums(.amatrix_view_concrete(x), na.rm = na.rm, dims = dims, ...)
+  colSums(x@source, na.rm = na.rm, dims = dims, ...)
 })
 #' @noRd
 setMethod("colSums", "aTransposeView", function(x, na.rm = FALSE, dims = 1L, ...) {
-  colSums(.amatrix_view_concrete(x), na.rm = na.rm, dims = dims, ...)
+  rowSums(x@source, na.rm = na.rm, dims = dims, ...)
 })
 #' @noRd
 setMethod("rowMeans", "aTransposeView", function(x, na.rm = FALSE, dims = 1L, ...) {
-  rowMeans(.amatrix_view_concrete(x), na.rm = na.rm, dims = dims, ...)
+  colMeans(x@source, na.rm = na.rm, dims = dims, ...)
 })
 #' @noRd
 setMethod("colMeans", "aTransposeView", function(x, na.rm = FALSE, dims = 1L, ...) {
-  colMeans(.amatrix_view_concrete(x), na.rm = na.rm, dims = dims, ...)
+  rowMeans(x@source, na.rm = na.rm, dims = dims, ...)
 })
 #' @noRd
 setMethod("diag", "aTransposeView", function(x = 1, nrow, ncol, names = TRUE) {
@@ -363,6 +363,7 @@ setMethod("tcrossprod", signature(x = "adgeMatrix", y = "missing"), function(x, 
 #' @param x An \code{adgeMatrix}.
 #' @param na.rm Logical; if \code{TRUE}, \code{NA} values are ignored.
 #' @param dims Integer; dimensions to sum over (passed to the backend).
+#' @param ... Additional \pkg{Matrix} arguments, including \code{sparseResult}.
 #'
 #' @return A numeric vector of length equal to the number of rows or columns.
 #'
@@ -373,16 +374,36 @@ setMethod("tcrossprod", signature(x = "adgeMatrix", y = "missing"), function(x, 
 #'
 #' @rdname rowcol-summary-methods
 #' @aliases rowSums,adgeMatrix-method
-setMethod("rowSums", "adgeMatrix", function(x, na.rm = FALSE, dims = 1L) am_rowsums(x, na.rm = na.rm, dims = dims))
+setMethod("rowSums", "adgeMatrix", function(x, na.rm = FALSE, dims = 1L, ...) {
+  if (...length()) {
+    return(Matrix::rowSums(amatrix_materialize_host(x), na.rm = na.rm, dims = dims, ...))
+  }
+  am_rowsums(x, na.rm = na.rm, dims = dims)
+})
 #' @rdname rowcol-summary-methods
 #' @aliases colSums,adgeMatrix-method
-setMethod("colSums", "adgeMatrix", function(x, na.rm = FALSE, dims = 1L) am_colsums(x, na.rm = na.rm, dims = dims))
+setMethod("colSums", "adgeMatrix", function(x, na.rm = FALSE, dims = 1L, ...) {
+  if (...length()) {
+    return(Matrix::colSums(amatrix_materialize_host(x), na.rm = na.rm, dims = dims, ...))
+  }
+  am_colsums(x, na.rm = na.rm, dims = dims)
+})
 #' @rdname rowcol-summary-methods
 #' @aliases rowMeans,adgeMatrix-method
-setMethod("rowMeans", "adgeMatrix", function(x, na.rm = FALSE, dims = 1L) am_rowmeans(x, na.rm = na.rm))
+setMethod("rowMeans", "adgeMatrix", function(x, na.rm = FALSE, dims = 1L, ...) {
+  if (...length()) {
+    return(Matrix::rowMeans(amatrix_materialize_host(x), na.rm = na.rm, dims = dims, ...))
+  }
+  am_rowmeans(x, na.rm = na.rm)
+})
 #' @rdname rowcol-summary-methods
 #' @aliases colMeans,adgeMatrix-method
-setMethod("colMeans", "adgeMatrix", function(x, na.rm = FALSE, dims = 1L) am_colmeans(x, na.rm = na.rm))
+setMethod("colMeans", "adgeMatrix", function(x, na.rm = FALSE, dims = 1L, ...) {
+  if (...length()) {
+    return(Matrix::colMeans(amatrix_materialize_host(x), na.rm = na.rm, dims = dims, ...))
+  }
+  am_colmeans(x, na.rm = na.rm)
+})
 
 #' @noRd
 setMethod("cbind2", signature(x = "aMatrix", y = "aMatrix"), function(x, y, ...) {

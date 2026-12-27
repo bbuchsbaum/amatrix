@@ -58,3 +58,7 @@ amatrix.models_*.tar.gz
 Rplots.pdf
 /docs/
 amatrix.demo_*.tar.gz
+
+# Local Mote replica state
+.mote/authority/
+.mote/local/

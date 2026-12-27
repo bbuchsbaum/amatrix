@@ -50,9 +50,10 @@
 #'   benchmark measurements).
 #'
 #' @examples
-#' # Benchmarks every registered non-CPU backend. With only the CPU backend
-#' # registered there is nothing to measure and this returns immediately.
-#' cal <- amatrix_calibrate(quiet = TRUE)
+#' # Time one small product on available accelerators for illustration.
+#' # Use the default grid for a full calibration.
+#' cal <- amatrix_calibrate(ops = "matmul", sizes = list(c(64L, 32L)),
+#'                          n_reps = 3L, quiet = TRUE)
 #' names(cal)
 #'
 #' @seealso \code{\link{amatrix_calibration_info}},
@@ -407,14 +408,16 @@ amatrix_benchmark_report <- function(baseline_path = file.path("tools", "baselin
 
 # Lazy-load calibration from disk on first use. Invalidates the cached file
 # when the sys_hash changes (hardware or R version).
-.amatrix_load_calibration <- function() {
+.amatrix_load_calibration <- function(use_negative_cache = FALSE) {
   if (!is.null(.amatrix_state$calibration)) return(invisible(NULL))
   # This runs on every dispatch. Resolving the cache path (tools::R_user_dir)
   # and probing the file cost ~10% of a small operation, and a stale or
   # malformed file was re-read each time. Remember, per cache location, that
   # there is nothing usable to load.
   location_key <- paste(Sys.getenv(c("R_USER_CACHE_DIR", "XDG_CACHE_HOME", "HOME")), collapse = "\r")
-  if (identical(.amatrix_state$calibration_absent_key, location_key)) {
+  # Explicit queries must see a cache written or replaced since the last
+  # miss. Only automatic dispatch can reuse the negative lookup.
+  if (use_negative_cache && identical(.amatrix_state$calibration_absent_key, location_key)) {
     return(invisible(NULL))
   }
   .amatrix_state$calibration_absent_key <- location_key
@@ -448,7 +451,7 @@ amatrix_benchmark_report <- function(baseline_path = file.path("tools", "baselin
 # (backward compatible) or for the CPU backend.
 .amatrix_calibration_ok <- function(x, op, backend_name, y = NULL) {
   if (backend_name == "cpu") return(TRUE)
-  .amatrix_load_calibration()
+  .amatrix_load_calibration(use_negative_cache = TRUE)
   cal <- .amatrix_state$calibration
   if (is.null(cal)) return(.amatrix_uncalibrated_ok(x, op, backend_name))
 

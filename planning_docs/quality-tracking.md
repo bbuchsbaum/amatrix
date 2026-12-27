@@ -196,6 +196,37 @@ the crossover point.
 
 ---
 
+### 3.6 CPU comparison with Matrix
+
+Run `Rscript tools/benchmark-matrix-core.R` in a fresh process for each
+installed version. Set `R_LIBS` to the library under test. This measures
+preconstructed operands with strict CPU dispatch. The canonical regression
+harness above also measures construction and backend selection.
+
+On 2026-12-27, with R 4.5.1, Matrix 1.7-3 and Apple Accelerate, the following
+were the median times in microseconds for 512 × 512 inputs at seed 42.
+Sparse inputs had 1% density. Each amatrix column summarizes three fresh
+processes, with 40 iterations per process after first dispatch. The Matrix
+column summarizes the reference runs in all six processes. These are local
+observations, sensitive to machine load, with no new routing thresholds.
+
+| Operation | Before (6d2fa89) | Revised | Matrix |
+|---|---:|---:|---:|
+| Dense product | 585 | 553 | 523 |
+| Dense crossprod | 933 | 595 | 447 |
+| Dense by sparse | 2341 | 1234 | 1063 |
+| Sparse by dense | 1056 | 572 | 563 |
+| Sparse product | 1931 | 143 | 104 |
+| Sparse crossprod | 571 | 223 | 153 |
+| Sparse scaling | 833 | 42 | 15 |
+
+R allocation for dense by sparse fell from 20,977,400 to 2,097,760 bytes.
+Sparse crossprod fell from 4,281,856 to 249,784 bytes. Matrix uses symmetric
+storage for self products. The wrapped result stores both triangles so
+subsequent operations can use general matrix methods. At 32 × 32 the fixed
+dispatch cost remains visible. For example, sparse multiplication took
+33 microseconds compared with Matrix's 3.5 microseconds.
+
 ## 4. Coverage Matrix
 
 Every exported *operation* (excluding management / introspection APIs listed
@@ -241,6 +272,22 @@ matching these patterns are exempt by the coverage-table test:
 - `kron_matrix`, `as.matrix.KronMatrix` — KronMatrix wrappers (the op `kron` is covered below)
 
 ### 4.2 Operations matrix
+
+#### Matrix re-exports
+
+These bindings use Matrix's own implementations. The regression test in
+`test-regression-matrix-core.R` verifies binding identity. Backend tiers
+and kernel benchmarks do not apply to these exports.
+
+| Export | Oracle | Metamorphic | Adversarial | Regression | Benchmark | Tiers |
+|---|---|---|---|---|---|---|
+| `Matrix`, `sparseMatrix`, `Diagonal`, `bdiag`, `rsparsematrix`, `sparseVector`, `bandSparse`, `sparse.model.matrix` | ○ | — | — | ✓ | n/a | Matrix |
+| `band`, `isDiagonal`, `isTriangular`, `pack`, `unpack`, `symmpart`, `skewpart` | ○ | — | — | ○ | n/a | Matrix |
+| `expand`, `expm`, `Schur`, `BunchKaufman`, `KhatriRao`, `fac2sparse`, `spMatrix` | ○ | — | — | ○ | n/a | Matrix |
+| `condest`, `qrR`, `updown`, `readHB`, `dmperm`, `diagN2U`, `diagU2N`, `isLDL`, `onenormest`, `Hilbert` | ○ | — | — | ○ | n/a | Matrix |
+| `drop`, `"%&%"` | ○ | — | — | ○ | n/a | Matrix |
+| `summary`, `diff`, `rcond`, `chol2inv`, `det`, `determinant` | ○ | — | — | ✓ | n/a | Matrix |
+| `drop0`, `nnzero`, `forceSymmetric`, `tril`, `triu`, `rankMatrix`, `Cholesky`, `lu`, `nearPD`, `readMM`, `writeMM` | ○ | — | — | ✓ | n/a | Matrix |
 
 #### 4.2.1 Dense products and GEMM family
 

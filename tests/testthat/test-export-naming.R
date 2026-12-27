@@ -8,6 +8,10 @@
 # The point is twofold: users can discover the API by completing two prefixes,
 # and attaching amatrix can never mask a function from another package.
 
+# Re-exported S4 generics are defined in Matrix, so getGenerics() in
+# amatrix does not enumerate them. Require those exact bindings.
+.matrix_generics <- c("summary", "rcond", "diff", "chol2inv", "drop")
+
 test_that("every exported function follows the naming policy", {
   exports <- getNamespaceExports("amatrix")
   # S4 generics exported for method dispatch on base/Matrix functions.
@@ -16,6 +20,16 @@ test_that("every exported function follows the naming policy", {
   exports <- exports[!grepl("^\\.__", exports)]
 
   allowed_fixed <- c(
+    .matrix_generics,
+    # Exact Matrix re-exports, verified by identity below.
+    "Matrix", "sparseMatrix", "Diagonal", "bdiag", "drop0", "nnzero",
+    "rsparsematrix", "sparseVector", "bandSparse", "sparse.model.matrix",
+    "forceSymmetric", "tril", "triu", "rankMatrix", "Cholesky", "lu",
+    "nearPD", "readMM", "writeMM",
+    "band", "isDiagonal", "isTriangular", "pack", "unpack", "symmpart", "skewpart",
+    "expand", "expm", "Schur", "BunchKaufman", "KhatriRao", "fac2sparse", "spMatrix",
+    "condest", "qrR", "updown", "readHB", "dmperm", "diagN2U", "diagU2N", "isLDL", "onenormest", "Hilbert",
+    "%&%",
     # classes, constructors and coercions
     "adgeMatrix", "adgCMatrix", "as_adgeMatrix", "as_adgCMatrix",
     "as_adgeMatrix.resident_handle", "kron_matrix", "resident_handle",
@@ -38,8 +52,20 @@ test_that("attaching amatrix masks nothing from base or the recommended packages
   generics <- methods::getGenerics(asNamespace("amatrix"))@.Data
   plain <- setdiff(exports, generics)
   plain <- plain[!grepl("^\\.", plain)]   # S4 method/class tables
+  for (name in .matrix_generics) {
+    binding <- getExportedValue("amatrix", name)
+    expect_s4_class(binding, "standardGeneric")
+    expect_identical(binding, getExportedValue("Matrix", name))
+  }
+  plain <- setdiff(plain, .matrix_generics)
   for (pkg in c("base", "stats", "utils", "methods", "graphics", "grDevices", "Matrix")) {
     clash <- intersect(plain, getNamespaceExports(pkg))
+    if (pkg == "Matrix") {
+      for (name in clash) {
+        expect_identical(getExportedValue("amatrix", name), getExportedValue(pkg, name))
+      }
+      next
+    }
     expect_identical(clash, character(0), info = sprintf("masks %s::%s", pkg, paste(clash, collapse = ", ")))
   }
 })

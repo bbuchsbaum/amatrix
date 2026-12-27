@@ -8,6 +8,22 @@
   is.matrix(value) && is.logical(value)
 }
 
+# Adopt a computed Matrix result. Both its CSC slots and the template's
+# dispatch metadata have already been validated. Never inherit an object's
+# identity, residency, cached factors or user attributes from the template.
+.amatrix_wrap_computed <- function(template, value) {
+  if (inherits(value, "dgeMatrix") && !length(value@factors) &&
+      inherits(template, c("adgeMatrix", "adgCMatrix"))) {
+    return(.amatrix_adopt_dense(value@x, value@Dim, value@Dimnames,
+      template@preferred_backend, template@policy, template@precision,
+      .amatrix_next_object_id(), ""))
+  }
+  if (inherits(template, "adgCMatrix") && inherits(value, "dgCMatrix")) {
+    return(.amatrix_adopt_sparse(value, template@preferred_backend, template@policy, template@precision))
+  }
+  .amatrix_rewrap_like(template, value)
+}
+
 .amatrix_rewrap_like <- function(template, value) {
   if (inherits(template, "adlgeMatrix")) {
     if (inherits(value, "sparseMatrix") && inherits(value, "lsparseMatrix")) {
@@ -115,7 +131,7 @@
       ))
     }
     return(new_adgeMatrix(
-      as.matrix(value),
+      if (inherits(value, "dgeMatrix")) value else as.matrix(value),
       preferred_backend = template@preferred_backend,
       policy = template@policy,
       precision = template@precision
@@ -146,7 +162,7 @@
 }
 
 .amatrix_host_arg <- function(value) {
-  if (inherits(value, "aMatrix")) {
+  if (inherits(value, c("aMatrix", "aTransposeView"))) {
     return(amatrix_materialize_host(value))
   }
   value
@@ -264,7 +280,14 @@
 }
 
 .amatrix_sparse_rhs_lowerable <- function(x, y) {
-  inherits(y, "adgCMatrix") && (
+  # On CPU, Matrix handles dense by sparse directly. Lowering through
+  # transposes would allocate two extra dense matrices and a temporary id.
+  if (!inherits(y, "adgCMatrix")) return(FALSE)
+  if (inherits(x, "adgeMatrix") && .amatrix_cpu_first(x) && .amatrix_cpu_first(y) &&
+      is.null(.amatrix_resident_entry(x)) && is.null(.amatrix_resident_entry(y))) {
+    return(FALSE)
+  }
+  (
     inherits(x, "adgeMatrix") ||
       inherits(x, "aTransposeView") ||
       inherits(x, "denseMatrix") ||
@@ -1018,10 +1041,15 @@
   # resident path silently fails: _try_resident_matmul returns NULL,
   # amatrix_dispatch_op drops the resident binding, and A is re-uploaded on
   # every Lanczos step.  Promoting to a column matrix fixes that.
-  y_vec <- is.numeric(y) && is.null(dim(y))
-  y_eff <- if (y_vec) matrix(y, ncol = 1L) else y
+  y_eff <- y
+  if ((is.numeric(y) || is.logical(y)) && is.null(dim(y))) {
+    y_eff <- if (ncol(x) == 1L && length(y) != 1L) matrix(y, nrow = 1L) else matrix(y, ncol = 1L)
+  }
 
   choice <- .amatrix_backend_for(x, "matmul", y = y_eff)
+  if (identical(choice$backend, .amatrix_state$builtin_cpu)) {
+    return(.amatrix_wrap_computed(x, choice$backend$matmul(x, y_eff)))
+  }
   resident <- .amatrix_try_resident_matmul(x, y_eff, choice$name)
   if (!is.null(resident)) {
     if (isTRUE(resident$host_only)) {
@@ -1042,9 +1070,9 @@
       x = x,
       op = "matmul",
       method = "matmul",
-      y = y,
-      args = list(y = .amatrix_host_arg(y)),
-      fallback = function() amatrix_materialize_host(x) %*% .amatrix_host_arg(y)
+      y = y_eff,
+      args = list(y = .amatrix_host_arg(y_eff)),
+      fallback = function() amatrix_materialize_host(x) %*% .amatrix_host_arg(y_eff)
     )
   )
 }
@@ -1059,6 +1087,9 @@
     return(base::crossprod(x, y = y, ...))
   }
   choice <- .amatrix_backend_for(x, "crossprod", y = y)
+  if (identical(choice$backend, .amatrix_state$builtin_cpu)) {
+    return(.amatrix_wrap_computed(x, choice$backend$crossprod(x, y = y, ...)))
+  }
   resident <- .amatrix_try_resident_crossprod(x, y, choice$name)
   if (!is.null(resident)) {
     if (isTRUE(resident$host_only)) {
@@ -1100,6 +1131,9 @@
     return(base::tcrossprod(x, y = y, ...))
   }
   choice <- .amatrix_backend_for(x, "tcrossprod", y = y)
+  if (identical(choice$backend, .amatrix_state$builtin_cpu)) {
+    return(.amatrix_wrap_computed(x, choice$backend$tcrossprod(x, y = y, ...)))
+  }
   resident <- .amatrix_try_resident_tcrossprod(x, y, choice$name)
   if (!is.null(resident)) {
     if (isTRUE(resident$host_only)) {
@@ -1208,6 +1242,9 @@ am_gemm <- function(A, B, C = NULL, alpha = 1.0, beta = 1.0,
 am_rowsums <- function(x, na.rm = FALSE, dims = 1L) {
   x <- .amatrix_promote_arg(x)
   choice <- .amatrix_backend_for(x, "rowSums")
+  if (identical(choice$backend, .amatrix_state$builtin_cpu)) {
+    return(Matrix::rowSums(amatrix_materialize_host(x), na.rm = na.rm, dims = dims))
+  }
   resident <- .amatrix_try_resident_rowSums(x, na.rm, dims, choice$name)
   if (!is.null(resident)) return(resident)
   amatrix_dispatch_op(
@@ -1224,6 +1261,9 @@ am_rowsums <- function(x, na.rm = FALSE, dims = 1L) {
 am_colsums <- function(x, na.rm = FALSE, dims = 1L) {
   x <- .amatrix_promote_arg(x)
   choice <- .amatrix_backend_for(x, "colSums")
+  if (identical(choice$backend, .amatrix_state$builtin_cpu)) {
+    return(Matrix::colSums(amatrix_materialize_host(x), na.rm = na.rm, dims = dims))
+  }
   resident <- .amatrix_try_resident_colSums(x, na.rm, dims, choice$name)
   if (!is.null(resident)) return(resident)
   amatrix_dispatch_op(
@@ -1241,8 +1281,7 @@ am_transpose <- function(x) {
   }
   if (inherits(x, "adgCMatrix")) {
     host <- amatrix_materialize_host(x)   # dgCMatrix
-    return(new_adgCMatrix(t(host), preferred_backend = x@preferred_backend,
-                          precision = x@precision, policy = x@policy))
+    return(.amatrix_wrap_computed(x, t(host)))
   }
   .amatrix_rewrap_like(x, t(as.matrix(amatrix_materialize_host(x))))
 }
@@ -1267,6 +1306,7 @@ am_subset <- function(x, i, j, ..., drop = TRUE, .linear = FALSE) {
   } else {
     host_x[i_arg, j_arg, ..., drop = drop]
   }
+  if (inherits(value, c("dgeMatrix", "dgCMatrix"))) return(.amatrix_wrap_computed(x, value))
   .amatrix_rewrap_value(x, value)
 }
 
@@ -2829,6 +2869,13 @@ am_ewise <- function(op, e1, e2 = NULL) {
   # Try GPU resident path FIRST — no host materialization needed
   if (!is.null(template)) {
     choice <- .amatrix_backend_for(template, "ewise", y = e2)
+    if (identical(choice$backend, .amatrix_state$builtin_cpu)) {
+      value <- choice$backend$ewise(template, .amatrix_host_arg(e1), .amatrix_host_arg(e2), op)
+      if (inherits(value, c("dgeMatrix", "dgCMatrix"))) {
+        return(.amatrix_wrap_computed(template, value))
+      }
+      return(.amatrix_rewrap_value(template, value))
+    }
     resident <- .amatrix_try_resident_ewise(op, e1, e2, choice$name)
     if (!is.null(resident)) {
       return(.amatrix_resident_wrap(template, resident, out_dim = dim(template)))
@@ -2940,15 +2987,20 @@ am_set_dimnames <- function(x, value) {
   }
 
   if (is.null(template)) {
+    precision <- amatrix_default_precision()
+    policy <- amatrix_default_policy()
+    # The direct accelerator bridges use float32 and bypass the planner.
     return(list(
-      name = "auto",
-      precision = amatrix_default_precision(),
-      policy = amatrix_default_policy()
+      name = if (identical(precision, "strict")) "cpu" else policy,
+      precision = precision,
+      policy = policy
     ))
   }
 
   list(
-    name = template@preferred_backend,
+    name = if (identical(template@precision, "strict") || identical(template@policy, "cpu")) {
+      "cpu"
+    } else template@preferred_backend,
     precision = template@precision,
     policy = template@policy
   )
@@ -3315,7 +3367,9 @@ am_kernel_matrix <- function(X, Y = NULL,
   if (!nzchar(key) || !key %in% c("O", "1", "I", "F", "E", "M", "2")) {
     stop(sprintf("invalid 'type' for norm(): \"%s\"", type), call. = FALSE)
   }
-  switch(key, "1" = "O", "E" = "F", key)
+  if (key == "1") return("O")
+  if (key == "E") return("F")
+  key
 }
 
 .amatrix_dense_norm <- function(x, type) {
@@ -3523,14 +3577,13 @@ am_batch_crossprod <- function(A) {
 #' Matrix multiplication
 #'
 #' Multiplies two matrices, routing to an accelerated backend when available.
-#' Plain numeric vectors supplied as \code{y} are promoted to a column matrix
-#' and the result is dropped back to a vector.
+#' A vector supplied as \code{y} becomes a column, or a row for the
+#' outer product with a one-column matrix.
 #'
 #' @param x A matrix or \code{aMatrix} object.
 #' @param y A matrix, \code{aMatrix} object, or numeric vector.
 #'
-#' @return A matrix (or numeric vector when \code{y} was a vector) of
-#'   dimensions \code{nrow(x)} by \code{ncol(y)}.
+#' @return A matrix, including when one operand is a vector.
 #'
 #' @examples
 #' A <- adgeMatrix(matrix(1:6, 2, 3))

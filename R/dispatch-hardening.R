@@ -99,7 +99,8 @@ setMethod("%*%", signature(x = "matrix",     y = "adgCMatrix"), function(x, y) {
 })
 #' @noRd
 setMethod("%*%", signature(x = "numeric",    y = "adgCMatrix"), function(x, y) {
-  am_matmul(.amatrix_wrap_for_sparse_rhs(x, y, vector_as = "row"), y)
+  orientation <- if (nrow(y) == 1L) "col" else "row"
+  am_matmul(.amatrix_wrap_for_sparse_rhs(x, y, vector_as = orientation), y)
 })
 #' @noRd
 setMethod("%*%", signature(x = "dgeMatrix",  y = "adgCMatrix"), function(x, y) {
@@ -131,7 +132,8 @@ setMethod("tcrossprod", signature(x = "matrix",  y = "adgCMatrix"), function(x, 
 })
 #' @noRd
 setMethod("tcrossprod", signature(x = "numeric", y = "adgCMatrix"), function(x, y, ...) {
-  am_tcrossprod(.amatrix_wrap_for_sparse_rhs(x, y, vector_as = "row"), y, ...)
+  orientation <- if (ncol(y) == 1L) "col" else "row"
+  am_tcrossprod(.amatrix_wrap_for_sparse_rhs(x, y, vector_as = orientation), y, ...)
 })
 #' @noRd
 setMethod("tcrossprod", signature(x = "dgeMatrix", y = "adgCMatrix"), function(x, y, ...) {
@@ -190,7 +192,8 @@ setMethod("crossprod", signature(x = "dgCMatrix", y = "adgeMatrix"), function(x,
 })
 #' @noRd
 setMethod("tcrossprod", signature(x = "numeric", y = "adgeMatrix"), function(x, y, ...) {
-  am_tcrossprod(.amatrix_wrap_for_dense_rhs(x, y, vector_as = "row"), y, ...)
+  orientation <- if (ncol(y) == 1L) "col" else "row"
+  am_tcrossprod(.amatrix_wrap_for_dense_rhs(x, y, vector_as = orientation), y, ...)
 })
 #' @noRd
 setMethod("tcrossprod", signature(x = "dgeMatrix", y = "adgeMatrix"), function(x, y, ...) {

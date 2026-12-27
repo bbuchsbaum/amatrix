@@ -61,6 +61,14 @@ amatrix_execution_info <- function(
   )
 }
 
+.amatrix_cpu_first <- function(x) {
+  inherits(x, "aMatrix") &&
+    (identical(x@policy, "cpu") || identical(x@preferred_backend, "cpu")) &&
+    !is.null(.amatrix_state$builtin_cpu) &&
+    identical(.amatrix_state$builtin_cpu, .amatrix_state$backends$cpu) &&
+    .amatrix_backend_health_eligible("cpu")
+}
+
 .amatrix_backend_for <- function(x, op, y = NULL) {
   resident_backend <- .amatrix_live_resident_backend(x)
   if (!is.null(resident_backend)) {
@@ -72,6 +80,13 @@ amatrix_execution_info <- function(
         .amatrix_backend_supports_resident_op(backend, op, x = x, y = y)) {
       return(list(name = resident_backend, backend = backend))
     }
+  }
+
+  # The built-in CPU accepts every operation and precision and has no
+  # calibration threshold. When first in line it wins without constructing
+  # diagnostic records or probing lower-priority optional backends.
+  if (is.null(resident_backend) && .amatrix_cpu_first(x)) {
+    return(list(name = "cpu", backend = .amatrix_state$builtin_cpu))
   }
 
   plan <- amatrix_backend_plan(x, op, y = y)

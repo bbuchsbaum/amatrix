@@ -118,9 +118,9 @@ setMethod("tcrossprod", signature(x = "adgCMatrix", y = "adgCMatrix"), function(
 #' @param x An \code{adgCMatrix}.
 #' @param na.rm Logical; if \code{TRUE}, \code{NA} values are ignored.
 #' @param dims Integer; dimensions to sum over (passed to the backend).
+#' @param ... Additional \pkg{Matrix} arguments, including \code{sparseResult}.
 #'
-#' @return A numeric vector of length equal to the number of rows or
-#'   columns.
+#' @return A numeric vector or, with \code{sparseResult = TRUE}, a sparse vector.
 #'
 #' @examples
 #' sp <- as(matrix(c(1, 0, 2, 0, 3, 0), 2, 3), "dgCMatrix")
@@ -130,16 +130,36 @@ setMethod("tcrossprod", signature(x = "adgCMatrix", y = "adgCMatrix"), function(
 #'
 #' @rdname rowcol-summary-sparse-methods
 #' @aliases rowSums,adgCMatrix-method
-setMethod("rowSums", "adgCMatrix", function(x, na.rm = FALSE, dims = 1L) am_rowsums(x, na.rm = na.rm, dims = dims))
+setMethod("rowSums", "adgCMatrix", function(x, na.rm = FALSE, dims = 1L, ...) {
+  if (...length()) {
+    return(Matrix::rowSums(amatrix_materialize_host(x), na.rm = na.rm, dims = dims, ...))
+  }
+  am_rowsums(x, na.rm = na.rm, dims = dims)
+})
 #' @rdname rowcol-summary-sparse-methods
 #' @aliases colSums,adgCMatrix-method
-setMethod("colSums", "adgCMatrix", function(x, na.rm = FALSE, dims = 1L) am_colsums(x, na.rm = na.rm, dims = dims))
+setMethod("colSums", "adgCMatrix", function(x, na.rm = FALSE, dims = 1L, ...) {
+  if (...length()) {
+    return(Matrix::colSums(amatrix_materialize_host(x), na.rm = na.rm, dims = dims, ...))
+  }
+  am_colsums(x, na.rm = na.rm, dims = dims)
+})
 #' @rdname rowcol-summary-sparse-methods
 #' @aliases rowMeans,adgCMatrix-method
-setMethod("rowMeans", "adgCMatrix", function(x, na.rm = FALSE, dims = 1L) am_rowmeans(x, na.rm = na.rm))
+setMethod("rowMeans", "adgCMatrix", function(x, na.rm = FALSE, dims = 1L, ...) {
+  if (...length()) {
+    return(Matrix::rowMeans(amatrix_materialize_host(x), na.rm = na.rm, dims = dims, ...))
+  }
+  am_rowmeans(x, na.rm = na.rm)
+})
 #' @rdname rowcol-summary-sparse-methods
 #' @aliases colMeans,adgCMatrix-method
-setMethod("colMeans", "adgCMatrix", function(x, na.rm = FALSE, dims = 1L) am_colmeans(x, na.rm = na.rm))
+setMethod("colMeans", "adgCMatrix", function(x, na.rm = FALSE, dims = 1L, ...) {
+  if (...length()) {
+    return(Matrix::colMeans(amatrix_materialize_host(x), na.rm = na.rm, dims = dims, ...))
+  }
+  am_colmeans(x, na.rm = na.rm)
+})
 
 #' @noRd
 setMethod("[", signature(x = "adgCMatrix", i = "ANY", j = "ANY", drop = "ANY"), function(x, i, j, ..., drop = TRUE) {

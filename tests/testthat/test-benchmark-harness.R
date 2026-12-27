@@ -260,7 +260,7 @@ test_that("dense rsvd benchmark accuracy compares the same randomized sketch", {
   draws <- new.env(parent = emptyenv())
   old_sizes <- ctx$dense_sizes
   old_timer <- ctx$benchmark_time_ms
-  old_rsvd <- ctx$rsvd
+  old_rsvd <- ctx$am_rsvd
   ctx$dense_sizes <- function() {
     list(tiny = list(n = 8L, p = 3L, sink_n = 8L))
   }
@@ -276,7 +276,7 @@ test_that("dense rsvd benchmark accuracy compares the same randomized sketch", {
       samples = 1
     )
   }
-  ctx$rsvd <- function(x, k, n_oversamples = 10L, n_iter = 2L, ...) {
+  ctx$am_rsvd <- function(x, k, n_oversamples = 10L, n_iter = 2L, ...) {
     backend_name <- if (inherits(x, "adgeMatrix")) {
       methods::slot(x, "preferred_backend")
     } else {
@@ -293,7 +293,7 @@ test_that("dense rsvd benchmark accuracy compares the same randomized sketch", {
   on.exit({
     ctx$dense_sizes <- old_sizes
     ctx$benchmark_time_ms <- old_timer
-    ctx$rsvd <- old_rsvd
+    ctx$am_rsvd <- old_rsvd
   }, add = TRUE)
 
   with_registered_backend("accuracy_fake", backend, {

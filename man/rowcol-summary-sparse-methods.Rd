@@ -7,13 +7,13 @@
 \alias{colMeans,adgCMatrix-method}
 \title{Row and column summary methods for adgCMatrix}
 \usage{
-\S4method{rowSums}{adgCMatrix}(x, na.rm = FALSE, dims = 1L)
+\S4method{rowSums}{adgCMatrix}(x, na.rm = FALSE, dims = 1L, ...)
 
-\S4method{colSums}{adgCMatrix}(x, na.rm = FALSE, dims = 1L)
+\S4method{colSums}{adgCMatrix}(x, na.rm = FALSE, dims = 1L, ...)
 
-\S4method{rowMeans}{adgCMatrix}(x, na.rm = FALSE, dims = 1L)
+\S4method{rowMeans}{adgCMatrix}(x, na.rm = FALSE, dims = 1L, ...)
 
-\S4method{colMeans}{adgCMatrix}(x, na.rm = FALSE, dims = 1L)
+\S4method{colMeans}{adgCMatrix}(x, na.rm = FALSE, dims = 1L, ...)
 }
 \arguments{
 \item{x}{An \code{adgCMatrix}.}
@@ -21,10 +21,11 @@
 \item{na.rm}{Logical; if \code{TRUE}, \code{NA} values are ignored.}
 
 \item{dims}{Integer; dimensions to sum over (passed to the backend).}
+
+\item{...}{Additional \pkg{Matrix} arguments, including \code{sparseResult}.}
 }
 \value{
-A numeric vector of length equal to the number of rows or
-  columns.
+A numeric vector or, with \code{sparseResult = TRUE}, a sparse vector.
 }
 \description{
 Compute row or column sums and means for a sparse \code{adgCMatrix},
