@@ -206,7 +206,7 @@ SEXP am_sparse_product(SEXP state, SEXP x, const am_view *a, const am_view *b,
     if (a->p != R_NilValue && b->p != R_NilValue)
         return csc_product(state, x, a, b, kind, dim, names);
     int m = a->nr, n = b->nc;
-    SEXP data = PROTECT(Rf_allocVector(REALSXP, (R_xlen_t) m * n));
+    SEXP data = PROTECT(am_cpu_alloc(state, (R_xlen_t) m * n));
     if (m && n) {
         if (a->p == R_NilValue)
             dense_sparse(REAL(data), REAL(a->data), compressed(b), m, n);

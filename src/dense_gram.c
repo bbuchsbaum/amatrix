@@ -1,6 +1,5 @@
 #define USE_FC_LEN_T
-#include <R.h>
-#include <Rinternals.h>
+#include "cpu_fast.h"
 #include <R_ext/Altrep.h>
 #include <R_ext/BLAS.h>
 #include <R_ext/Rdynload.h>
@@ -103,7 +102,7 @@ void am_gram_init(DllInfo *dll) {
   R_set_altvec_Dataptr_or_null_method(gram, gram_pointer_or_null);
 }
 
-SEXP am_dense_gram(SEXP data, SEXP dim, SEXP transpose) {
+SEXP am_dense_gram(SEXP state, SEXP data, SEXP dim, SEXP transpose) {
   if (TYPEOF(data) != REALSXP || TYPEOF(dim) != INTSXP || XLENGTH(dim) != 2 ||
       TYPEOF(transpose) != LGLSXP || XLENGTH(transpose) != 1 ||
       LOGICAL(transpose)[0] == NA_LOGICAL)
@@ -117,7 +116,7 @@ SEXP am_dense_gram(SEXP data, SEXP dim, SEXP transpose) {
     error("invalid dense Gram dimensions");
 
   const R_xlen_t len = (R_xlen_t) n * n;
-  SEXP result = PROTECT(allocVector(REALSXP, len));
+  SEXP result = PROTECT(am_cpu_alloc(state, len));
   double *out = REAL(result);
   if (n && k) {
     const double one = 1.0, zero = 0.0;

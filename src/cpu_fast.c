@@ -16,7 +16,7 @@
     F(object_id) F(finalizer_env) F(host_deferred) F(object_counter) F(session_id) \
     F(backends) F(builtin_cpu) F(cpu) F(backend_health) F(residency) \
     F(residency_generation) F(host_only) F(src_id) F(cache_state) F(modified) \
-    F(dense_prototype) F(sparse_prototype) F(default_policy) F(cold_limits) \
+    F(dense_prototype) F(sparse_prototype) F(default_policy) F(cold_limits) F(cpu_buffers) \
     F(calibration) F(calibration_absent_key) F(host_blas_class) \
     F(product_labels) F(matmul) F(crossprod) F(tcrossprod) F(ewise) F(rowSums) F(colSums)
 
@@ -266,6 +266,13 @@ SEXP am_cpu_wrap(SEXP state, SEXP from, SEXP data, SEXP dim, SEXP names, SEXP i,
     return result;
 }
 
+/* Keep tiny results allocation-only. Large results cannot crowd out
+ * frequently reused workspaces or reserve more memory than the cap. */
+SEXP am_cpu_alloc(SEXP state, R_xlen_t n) {
+    if (n < 65536 || n > 1048576) return Rf_allocVector(REALSXP, n);
+    return am_buffer_acquire(binding(state, s_cpu_buffers), n);
+}
+
 static SEXP shape(int m, int n) {
     SEXP dims = Rf_allocVector(INTSXP, 2);
     INTEGER(dims)[0] = m;
@@ -334,9 +341,9 @@ SEXP am_cpu_product(SEXP state, SEXP x, SEXP y, SEXP op) {
     }
     SEXP data;
     if (self) {
-        data = PROTECT(am_dense_gram(a.data, a.dim, Rf_ScalarLogical(tb)));
+        data = PROTECT(am_dense_gram(state, a.data, a.dim, Rf_ScalarLogical(tb)));
     } else {
-        data = PROTECT(Rf_allocVector(REALSXP, (R_xlen_t) m * n));
+        data = PROTECT(am_cpu_alloc(state, (R_xlen_t) m * n));
         double *out = REAL(data);
         const double one = 1.0, zero = 0.0;
         const int inc = 1;
@@ -393,7 +400,7 @@ SEXP am_cpu_arith(SEXP state, SEXP x, SEXP y, SEXP op) {
         v = REAL(b.data);
     }
     R_xlen_t len = XLENGTH(a.data);
-    SEXP data = PROTECT(Rf_allocVector(REALSXP, len));
+    SEXP data = PROTECT(a.p == R_NilValue ? am_cpu_alloc(state, len) : Rf_allocVector(REALSXP, len));
     double *restrict out = REAL(data);
     if (v) {
         switch (name[0]) {

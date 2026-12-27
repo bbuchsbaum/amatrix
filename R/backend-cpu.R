@@ -51,7 +51,7 @@
   if (is.null(y) && kind != "matmul" && !...length() && inherits(x, "dgeMatrix")) {
     trans <- identical(kind, "tcrossprod")
     margin <- if (trans) 1L else 2L
-    data <- .Call(am_dense_gram, x@x, x@Dim, trans)
+    data <- .Call(am_dense_gram, .amatrix_state, x@x, x@Dim, trans)
     return(.amatrix_plain_dge(data, rep.int(x@Dim[margin], 2L),
                              x@Dimnames[c(margin, margin)]))
   }

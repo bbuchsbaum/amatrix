@@ -239,6 +239,32 @@ for (f in list(crossprod, tcrossprod, function(x) x %*% x, function(x) crossprod
 }
 message("Dense Gram and 100000-by-100000 compressed sparse checks passed")
 
+# Exercise workspace reuse even on platforms where it is opt-in. Holding
+# only a numeric slot must prevent the next operation from overwriting it.
+local({
+  old <- options(amatrix.cpu_workspace_mb = 2, amatrix.optional_backends = FALSE)
+  on.exit(options(old))
+  gc()
+  amatrix_gc()
+  h <- matrix(rnorm(256L^2), 256L)
+  x <- adgeMatrix(h, mode = "exact")
+  keep <- (x %*% x)@x
+  g <- crossprod(x)
+  saved <- serialize(g, NULL)
+  rm(g)
+  gc()
+  stats <- amatrix_memory_stats()$cpu_workspace
+  stopifnot(stats$buffers > 0L, stats$bytes <= stats$max_bytes)
+  z <- x * 3
+  stopifnot(amatrix_memory_stats()$cpu_workspace$reuses > stats$reuses)
+  compare(keep, as.vector(h %*% h))
+  compare(as.matrix(unserialize(saved)), crossprod(h))
+  amatrix_gc()
+  stopifnot(amatrix_memory_stats()$cpu_workspace$bytes == 0)
+  compare(as.matrix(z), h * 3)
+})
+message("CPU buffer reuse, aliases and serialization passed")
+
 for (make in list(adgeMatrix, adgCMatrix)) {
   a <- make(matrix(1:6 + 0, 2, dimnames = list(rows = letters[1:2], cols = LETTERS[1:3])),
             mode = "exact")
