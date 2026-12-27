@@ -71,7 +71,10 @@ amatrix_mlx_is_available <- function() {
 
 amatrix_mlx_bridge_info <- function() {
   info <- .Call("amatrix_mlx_bridge_info_bridge")
-  info$available <- amatrix_mlx_is_available()
+  # The engine describes the build. A linked mlx-c library alone does
+  # not establish that this process can actually create a device stream.
+  info$native <- isTRUE(info$native) && isTRUE(amatrix_mlx_native_available())
+  info$available <- isTRUE(getOption("amatrix.mlx.available", FALSE)) || info$native
   info$capabilities <- amatrix_mlx_capabilities()
   info
 }

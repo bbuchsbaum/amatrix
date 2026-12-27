@@ -13,6 +13,8 @@
 #include <mlx/c/mlx.h>
 #include <mlx/c/linalg.h>
 
+extern bool amatrix_mlx_has_device(void);
+
 typedef struct {
   char* key;
   mlx_array array;
@@ -849,7 +851,24 @@ static void amatrix_mlx_install_error_handler(void) {
   mlx_set_error_handler(amatrix_mlx_noop_error_handler, NULL, NULL);
 }
 
+static bool amatrix_mlx_visible(void) {
+  /* Avoid a device enumeration on every operation once MLX is running. */
+  static bool visible = false;
+  if (!visible) {
+    if (!amatrix_mlx_has_device()) return false;
+    visible = true;
+  }
+  return true;
+}
+
+/* Both stream constructors initialize the same Metal scheduler. */
+static mlx_stream amatrix_mlx_cpu_stream(void) {
+  if (!amatrix_mlx_visible()) error("mlx Metal device is unavailable");
+  return mlx_default_cpu_stream_new();
+}
+
 static bool amatrix_mlx_gpu_stream_ok(mlx_stream* stream) {
+  if (!amatrix_mlx_visible()) return false;
   *stream = mlx_default_gpu_stream_new();
   return stream->ctx != NULL;
 }
@@ -1120,7 +1139,7 @@ static SEXP amatrix_mlx_solve_triangular_real(SEXP a, SEXP b, SEXP upper) {
 
   amatrix_mlx_install_error_handler();
 
-  cpu_stream = mlx_default_cpu_stream_new();
+  cpu_stream = amatrix_mlx_cpu_stream();
   if (amatrix_mlx_gpu_stream_ok(&stream)) {
     used_gpu = true;
   } else {
@@ -1176,7 +1195,7 @@ static SEXP amatrix_mlx_qr_real(SEXP x, SEXP q_key) {
   /* CPU stream is intentional: mlx_linalg_qr is not yet GPU-accelerated in
    * MLX (as of 0.31.1 — raises "This op is not yet supported on the GPU").
    * Switch to mlx_default_gpu_stream_new() once MLX adds GPU QR support. */
-  mlx_stream stream = mlx_default_cpu_stream_new();
+  mlx_stream stream = amatrix_mlx_cpu_stream();
   mlx_array ax = mlx_array_new();
   mlx_array q = mlx_array_new();
   mlx_array r = mlx_array_new();
@@ -1226,7 +1245,7 @@ static SEXP amatrix_mlx_qr_real(SEXP x, SEXP q_key) {
 /* ── qr_Q_resident: input key → thin Q stored as new resident key ───────── */
 static SEXP amatrix_mlx_qr_Q_resident_real(SEXP x_key, SEXP q_out_key) {
   /* CPU stream is intentional: mlx_linalg_qr is not GPU-accelerated yet.    */
-  mlx_stream stream = mlx_default_cpu_stream_new();
+  mlx_stream stream = amatrix_mlx_cpu_stream();
   mlx_array ax = mlx_array_new();
   mlx_array q  = mlx_array_new();
   mlx_array r  = mlx_array_new();
@@ -1362,7 +1381,7 @@ static SEXP amatrix_mlx_qr_coef_key_real(SEXP q_key, SEXP r, SEXP y) {
   bool used_gpu = false;
 
   amatrix_mlx_install_error_handler();
-  cpu_stream = mlx_default_cpu_stream_new();
+  cpu_stream = amatrix_mlx_cpu_stream();
   if (amatrix_mlx_gpu_stream_ok(&stream)) {
     used_gpu = true;
   } else {
@@ -1471,7 +1490,7 @@ static SEXP amatrix_mlx_tsqr_coef_key_real(SEXP q_keys, SEXP block_rows, SEXP to
   SEXP result = R_NilValue;
 
   amatrix_mlx_install_error_handler();
-  cpu_stream = mlx_default_cpu_stream_new();
+  cpu_stream = amatrix_mlx_cpu_stream();
   if (amatrix_mlx_gpu_stream_ok(&stream)) {
     used_gpu = true;
   } else {
@@ -1699,7 +1718,7 @@ static SEXP amatrix_mlx_tsqr_build_real(SEXP x, SEXP block_rows, SEXP q_keys, SE
   const int top_nrow = nblocks * ncol;
   /* CPU stream intentional: mlx_linalg_qr is not yet GPU-accelerated (MLX ≤0.31.1).
    * See amatrix_mlx_qr_real comment. Switch when MLX adds GPU QR. */
-  mlx_stream stream = mlx_default_cpu_stream_new();
+  mlx_stream stream = amatrix_mlx_cpu_stream();
   float* block_buf = NULL;
   float* r_stack_buf = NULL;
   mlx_array* leaf_q = NULL;
@@ -3389,7 +3408,7 @@ SEXP amatrix_mlx_tsqr_coef_resident_bridge(SEXP q_keys, SEXP block_rows, SEXP to
     SEXP result = R_NilValue;
 
     amatrix_mlx_install_error_handler();
-    cpu_stream = mlx_default_cpu_stream_new();
+    cpu_stream = amatrix_mlx_cpu_stream();
     if (amatrix_mlx_gpu_stream_ok(&stream)) {
       used_gpu = true;
     } else {
@@ -3770,7 +3789,7 @@ static SEXP amatrix_mlx_rsvd_real(SEXP x_r, SEXP k_r, SEXP n_oversamples_r, SEXP
   if (!amatrix_mlx_gpu_stream_ok(&gpu_stream)) {
     error("rsvd: mlx GPU stream unavailable");
   }
-  cpu_stream = mlx_default_cpu_stream_new();
+  cpu_stream = amatrix_mlx_cpu_stream();
   if (cpu_stream.ctx == NULL) {
     mlx_stream_free(gpu_stream);
     error("rsvd: mlx CPU stream unavailable");
@@ -4143,7 +4162,7 @@ static SEXP amatrix_mlx_chol_solve_real(SEXP A_r, SEXP B_r) {
 
   amatrix_mlx_install_error_handler();
 
-  cpu_stream = mlx_default_cpu_stream_new();
+  cpu_stream = amatrix_mlx_cpu_stream();
   if (amatrix_mlx_gpu_stream_ok(&stream)) {
     used_gpu = true;
   } else {
@@ -4264,7 +4283,7 @@ static SEXP amatrix_mlx_chol_factor_real(SEXP X_r) {
 
   amatrix_mlx_install_error_handler();
 
-  cpu_stream = mlx_default_cpu_stream_new();
+  cpu_stream = amatrix_mlx_cpu_stream();
   if (amatrix_mlx_gpu_stream_ok(&stream)) {
     used_gpu = true;
   } else {
@@ -4333,7 +4352,7 @@ SEXP amatrix_mlx_chol_factor_bridge(SEXP X_r) {
 static SEXP amatrix_mlx_eigh_real(SEXP A_r) {
   int n = INTEGER(getAttrib(A_r, R_DimSymbol))[0];
   mlx_stream gpu_stream;
-  mlx_stream cpu_stream = mlx_default_cpu_stream_new();
+  mlx_stream cpu_stream = amatrix_mlx_cpu_stream();
   bool has_gpu = false;
   mlx_array A    = mlx_array_new();
   mlx_array vals = mlx_array_new();
@@ -4585,7 +4604,7 @@ static SEXP amatrix_mlx_svd_real(SEXP x_r, int nu, int nv) {
   int  k    = m < n ? m : n;               /* min(m, n) */
   int  compute_uv = (nu > 0 || nv > 0);
 
-  mlx_stream        cpu_stream = mlx_default_cpu_stream_new();
+  mlx_stream        cpu_stream = amatrix_mlx_cpu_stream();
   mlx_array         ax  = mlx_array_new();
   mlx_vector_array  res = mlx_vector_array_new();
   mlx_array         U_a = mlx_array_new();

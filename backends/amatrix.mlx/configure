@@ -35,17 +35,19 @@ if [ -n "${prefix}" ] && [ -f "${prefix}/include/mlx/c/mlx.h" ] && [ -f "${prefi
     core_escaped="$(printf '%s' "${mlx_core_prefix}" | sed 's/[\/&]/\\&/g')"
     mlx_libs="${mlx_libs} -L${core_escaped}/lib -Wl,-rpath,${core_escaped}/lib"
   fi
-  mlx_libs="${mlx_libs} -lmlxc"
+  mlx_libs="${mlx_libs} -lmlxc -framework Metal -framework Foundation"
 
   sed \
     -e "s|@MLX_CPPFLAGS@|-DHAVE_MLXC -I${mlx_prefix_escaped}/include|g" \
     -e "s|@MLX_LIBS@|${mlx_libs}|g" \
+    -e "s|@METAL_OBJECT@|metal_probe.o|g" \
     "${src_dir}/Makevars.in" > "${makevars}"
   echo "configure: using mlx-c from ${prefix}"
 else
   sed \
     -e "s|@MLX_CPPFLAGS@||g" \
     -e "s|@MLX_LIBS@||g" \
+    -e "s|@METAL_OBJECT@||g" \
     "${src_dir}/Makevars.in" > "${makevars}"
   echo "configure: mlx-c not found, building mock bridge only"
 fi
