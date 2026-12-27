@@ -766,6 +766,17 @@ run_dense_case <- function(requested_backend, op, size_label, variant) {
     stop(sprintf("unknown dense variant '%s'", variant), call. = FALSE)
   )
 
+  # Cold products include a readable host result even when a device offers
+  # lazy downloads. Warm timings keep the synchronized output on device.
+  if (identical(variant, "cold") && !identical(requested_backend, "cpu") &&
+      op %in% c("matmul", "crossprod")) {
+    product_runner <- runner
+    runner <- function() {
+      value <- product_runner()
+      if (inherits(value, "adgeMatrix")) amatrix::amatrix_materialize_host(value)
+      invisible(value)
+    }
+  }
   timing <- benchmark_time_ms(runner, reps = reps)
 
   rel_err <- NA_real_
@@ -1163,6 +1174,9 @@ safe_case <- function(fun, cell_info) {
 
 format_backend_diagnostics <- function(backend_name, include_arrayfire = .benchmark_arrayfire_requested()) {
   parts <- c(sprintf("requested_backend=%s", backend_name))
+  diagnostic_value <- function(x) {
+    if (!length(x)) "<unset>" else paste(as.character(x), collapse = "|")
+  }
 
   spec <- .benchmark_optional_backend_specs(include_arrayfire = include_arrayfire)[[backend_name]]
   if (!is.null(spec)) {
@@ -1177,7 +1191,7 @@ format_backend_diagnostics <- function(backend_name, include_arrayfire = .benchm
     if (!is.null(spec$options)) {
       option_parts <- vapply(
         names(spec$options),
-        function(name) sprintf("%s=%s", name, as.character(getOption(name))),
+        function(name) sprintf("%s=%s", name, diagnostic_value(getOption(name))),
         character(1)
       )
       parts <- c(parts, option_parts)
@@ -1202,7 +1216,7 @@ format_backend_diagnostics <- function(backend_name, include_arrayfire = .benchm
         bridge_keys <- intersect(c("compiled", "clblast", "native", "probe_enabled", "engine", "available"), names(info))
         bridge_parts <- vapply(
           bridge_keys,
-          function(name) sprintf("bridge_%s=%s", name, as.character(info[[name]])),
+          function(name) sprintf("bridge_%s=%s", name, diagnostic_value(info[[name]])),
           character(1)
         )
         parts <- c(parts, bridge_parts)
