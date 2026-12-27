@@ -17,6 +17,8 @@ SEXP am_cpu_wrap(SEXP state, SEXP from, SEXP data, SEXP dim, SEXP names, SEXP i,
 SEXP am_sparse_product(SEXP state, SEXP x, const am_view *a, const am_view *b,
                        int kind, SEXP dim, SEXP names);
 SEXP am_object_id(SEXP state);
+SEXP am_adopt_checked(SEXP state, SEXP data, SEXP dim, SEXP names, SEXP factors,
+                      SEXP i, SEXP p, SEXP preferred, SEXP policy, SEXP precision, SEXP src_id);
 SEXP am_cpu_product(SEXP state, SEXP x, SEXP y, SEXP op);
 SEXP am_cpu_arith(SEXP state, SEXP x, SEXP y, SEXP op);
 SEXP am_cpu_reduce(SEXP state, SEXP x, SEXP op);

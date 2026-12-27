@@ -66,21 +66,13 @@
   if (is.null(dimnames)) {
     dimnames <- vector("list", 2L)
   }
-  object_id <- .amatrix_next_object_id()
   x_data <- as.double(data)
   dim <- as.integer(dim)
+  obj <- .Call(am_adopt_checked, .amatrix_state, x_data, dim, dimnames, factors,
+               NULL, NULL, preferred_backend, policy, precision, src_id)
+  if (!is.null(obj)) return(obj)
 
-  # Fast path. new() + validObject() walks the whole Matrix class hierarchy and
-  # costs ~1 ms, which dominated every small operation (each result is a new
-  # object). When the slot values are already known to be well formed, copy a
-  # cached prototype and set the slots directly. Anything unusual falls
-  # through to new(), which validates and reports errors exactly as before.
-  if (.amatrix_dense_slots_wellformed(x_data, dim, dimnames, factors,
-                                      preferred_backend, policy, precision, src_id)) {
-    return(.amatrix_adopt_dense(x_data, dim, dimnames, preferred_backend,
-                                policy, precision, object_id, src_id))
-  }
-
+  object_id <- .amatrix_next_object_id()
   new(
     "adgeMatrix",
     x = x_data,
@@ -96,7 +88,7 @@
   )
 }
 
-# Shared by the validated constructor and trusted Matrix kernel results.
+# Adopt a trusted Matrix kernel result with an assigned identity.
 .amatrix_adopt_dense <- function(x_data, dim, dimnames, preferred_backend,
                                  policy, precision, object_id, src_id) {
   obj <- .amatrix_state$dense_prototype
@@ -114,24 +106,6 @@
   attr(obj, "src_id") <- src_id
   attr(obj, "finalizer_env") <- .amatrix_make_finalizer_env(object_id)
   obj
-}
-
-# TRUE when the proposed adgeMatrix slot values satisfy everything
-# validObject() would check, so the validated constructor can be skipped.
-.amatrix_dense_slots_wellformed <- function(x, dim, dimnames, factors,
-                                            preferred_backend, policy, precision, src_id) {
-  scalar_string <- function(v) is.character(v) && length(v) == 1L && !is.na(v)
-  if (!is.double(x) || length(dim) != 2L || anyNA(dim) || any(dim < 0L)) return(FALSE)
-  if (length(x) != as.double(dim[1L]) * as.double(dim[2L])) return(FALSE)
-  if (!is.list(dimnames) || length(dimnames) != 2L || !is.null(names(dimnames))) return(FALSE)
-  for (k in 1:2) {
-    dn <- dimnames[[k]]
-    if (!is.null(dn) && !(is.character(dn) && length(dn) == dim[k])) return(FALSE)
-  }
-  if (!is.list(factors) || length(factors) != 0L) return(FALSE)
-  scalar_string(preferred_backend) && scalar_string(src_id) &&
-    scalar_string(policy) && policy %in% .amatrix_valid_policies &&
-    scalar_string(precision) && precision %in% .amatrix_valid_precisions
 }
 
 .amatrix_new_dense_logical <- function(
@@ -401,14 +375,13 @@ new_adgCMatrix <- function(
   precision = amatrix_default_precision()
 ) {
   base <- .amatrix_sparse_base(x)
-  # Validate external CSC arrays with Matrix itself. Leave unusual metadata
-  # and subclasses to the full S4 constructor for its normal diagnostics.
-  if (identical(class(base), structure("dgCMatrix", package = "Matrix")) &&
-      is.character(preferred_backend) && length(preferred_backend) == 1L && !is.na(preferred_backend) &&
-      is.character(policy) && length(policy) == 1L && policy %in% .amatrix_valid_policies &&
-      is.character(precision) && length(precision) == 1L && precision %in% .amatrix_valid_precisions) {
+  # Verify column pointers and sorted row indices before borrowing slots.
+  # Leave unusual storage and metadata to the normal S4 constructor.
+  if (identical(class(base), structure("dgCMatrix", package = "Matrix"))) {
+    obj <- .Call(am_adopt_checked, .amatrix_state, base@x, base@Dim, base@Dimnames,
+                 base@factors, base@i, base@p, preferred_backend, policy, precision, "")
+    if (!is.null(obj)) return(obj)
     methods::validObject(base)
-    return(.amatrix_adopt_sparse(base, preferred_backend, policy, precision))
   }
   object_id <- .amatrix_next_object_id()
   new(

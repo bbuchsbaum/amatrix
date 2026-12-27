@@ -116,3 +116,41 @@ test_that("only the matrix owning a cached weighted QR is retained for cleanup",
   gc()
   expect_null(.amatrix_cache_get(key))
 })
+
+test_that("wrapping host storage preserves validation, metadata and copy safety", {
+  s <- sparseMatrix(i = c(1, 3, 2), j = c(1, 1, 3), x = c(1, 2, 3))
+  for (bad in list(c(2L, 0L, 1L), c(0L, 0L, 1L), c(0L, 3L, 1L),
+                   c(0L, NA_integer_, 1L))) {
+    tmp <- s
+    tmp@i <- bad
+    expect_error(adgCMatrix(tmp, mode = "exact"), "dgCMatrix")
+  }
+  for (bad in list(c(1L, 2L, 2L, 3L), c(0L, 2L, 1L, 3L),
+                   c(0L, 2L, 2L, 4L), c(0L, 2L, 2L))) {
+    tmp <- s
+    tmp@p <- bad
+    expect_error(adgCMatrix(tmp, mode = "exact"), "dgCMatrix")
+  }
+  h <- new("dgeMatrix", x = as.double(1:9), Dim = c(3L, 3L))
+  for (m in list(h, s)) {
+    make <- if (is(m, "dgCMatrix")) adgCMatrix else adgeMatrix
+    expect_error(make(m, precision = "unknown"))
+    expect_error(make(m, policy = "unknown"))
+    expect_error(make(m, preferred_backend = NA_character_))
+    a <- make(m, mode = "exact")
+    b <- make(m, mode = "exact")
+    expect_true(validObject(a))
+    expect_false(identical(a@object_id, b@object_id))
+    expect_false(identical(a@finalizer_env, b@finalizer_env))
+    a@x[1] <- 99
+    expect_identical(m@x, b@x)
+    expect_equal(b@x[1], 1)
+    m@Dimnames <- list(rows = letters[1:3], cols = LETTERS[1:3])
+    m@factors <- list(example = diag(3L))
+    named <- make(m)
+    expect_true(validObject(named))
+    expect_identical(named@Dimnames, m@Dimnames)
+    expect_identical(named@factors, m@factors)
+  }
+  expect_identical(new_adgeMatrix(h, src_id = "origin")@src_id, "origin")
+})

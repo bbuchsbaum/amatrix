@@ -70,6 +70,8 @@
   .amatrix_state$product_labels <- !is.null(names(Matrix::crossprod(probe)@Dimnames))
   .amatrix_state$cold_limits <- new.env(hash = FALSE, parent = emptyenv())
   .amatrix_state$cpu_buffers <- .Call(am_buffer_pool)
+  .amatrix_state$policies <- .amatrix_valid_policies
+  .amatrix_state$precisions <- .amatrix_valid_precisions
   .amatrix_state$dense_prototype <- new("adgeMatrix")
   .amatrix_state$sparse_prototype <- new("adgCMatrix")
   .amatrix_cache_init()

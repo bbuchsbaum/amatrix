@@ -14,7 +14,7 @@
 #define AM_SYMBOLS(F) \
     F(Dim) F(Dimnames) F(x) F(p) F(i) F(preferred_backend) F(policy) F(precision) \
     F(object_id) F(finalizer_env) F(host_deferred) F(object_counter) F(session_id) \
-    F(backends) F(builtin_cpu) F(cpu) F(backend_health) \
+    F(backends) F(builtin_cpu) F(cpu) F(backend_health) F(policies) F(precisions) \
     F(residency_generation) F(host_only) F(src_id) F(cache_state) F(modified) \
     F(dense_prototype) F(sparse_prototype) F(default_policy) F(cold_limits) F(cpu_buffers) \
     F(calibration) F(calibration_absent_key) F(host_blas_class) \
@@ -269,7 +269,8 @@ SEXP am_object_id(SEXP state) {
 
 /* Start from an empty prototype so factors, external attributes, authorship
  * and deferred state never leak from the input. Caller protects all slots. */
-SEXP am_cpu_wrap(SEXP state, SEXP from, SEXP data, SEXP dim, SEXP names, SEXP i, SEXP p) {
+static SEXP wrap(SEXP state, SEXP data, SEXP dim, SEXP names, SEXP i, SEXP p,
+                 SEXP preferred, SEXP policy, SEXP precision, SEXP src_id) {
     SEXP proto = binding(state, p == R_NilValue ? s_dense_prototype : s_sparse_prototype);
     if (!Rf_isS4(proto)) return R_NilValue;
     SEXP result = PROTECT(Rf_shallow_duplicate(proto));
@@ -278,9 +279,10 @@ SEXP am_cpu_wrap(SEXP state, SEXP from, SEXP data, SEXP dim, SEXP names, SEXP i,
     Rf_defineVar(s_object_id, id, env);
     Rf_setAttrib(result, s_object_id, id);
     Rf_setAttrib(result, s_finalizer_env, env);
-    Rf_setAttrib(result, s_preferred_backend, Rf_getAttrib(from, s_preferred_backend));
-    Rf_setAttrib(result, s_policy, Rf_getAttrib(from, s_policy));
-    Rf_setAttrib(result, s_precision, Rf_getAttrib(from, s_precision));
+    Rf_setAttrib(result, s_preferred_backend, preferred);
+    Rf_setAttrib(result, s_policy, policy);
+    Rf_setAttrib(result, s_precision, precision);
+    if (src_id != R_NilValue) Rf_setAttrib(result, s_src_id, src_id);
     Rf_setAttrib(result, s_Dim, dim);
     Rf_setAttrib(result, s_Dimnames, names);
     Rf_setAttrib(result, s_x, data);
@@ -290,6 +292,65 @@ SEXP am_cpu_wrap(SEXP state, SEXP from, SEXP data, SEXP dim, SEXP names, SEXP i,
     }
     UNPROTECT(3);
     return result;
+}
+
+SEXP am_cpu_wrap(SEXP state, SEXP from, SEXP data, SEXP dim, SEXP names, SEXP i, SEXP p) {
+    return wrap(state, data, dim, names, i, p, Rf_getAttrib(from, s_preferred_backend),
+                Rf_getAttrib(from, s_policy), Rf_getAttrib(from, s_precision), R_NilValue);
+}
+
+static int scalar_string(SEXP x) {
+    return TYPEOF(x) == STRSXP && XLENGTH(x) == 1 && !Rf_isObject(x) &&
+           STRING_ELT(x, 0) != NA_STRING;
+}
+
+static int allowed(SEXP x, SEXP choices) {
+    if (!scalar_string(x) || TYPEOF(choices) != STRSXP) return 0;
+    for (R_xlen_t i = 0; i < XLENGTH(choices); ++i)
+        if (STRING_ELT(x, 0) == STRING_ELT(choices, i)) return 1;
+    return 0;
+}
+
+/* External inputs require stricter checks than trusted kernel outputs.
+ * Accept only canonical, factor-free storage. For any unusual slots leave
+ * validity and diagnostics to the installed Matrix classes in R. */
+SEXP am_adopt_checked(SEXP state, SEXP data, SEXP dim, SEXP names, SEXP factors,
+                      SEXP i, SEXP p, SEXP preferred, SEXP policy, SEXP precision, SEXP src_id) {
+    if (TYPEOF(data) != REALSXP || Rf_isObject(data) ||
+        TYPEOF(dim) != INTSXP || XLENGTH(dim) != 2 || Rf_isObject(dim) ||
+        TYPEOF(names) != VECSXP || XLENGTH(names) != 2 || Rf_isObject(names) ||
+        Rf_getAttrib(names, R_NamesSymbol) != R_NilValue ||
+        TYPEOF(factors) != VECSXP || XLENGTH(factors) || Rf_isObject(factors) ||
+        Rf_getAttrib(factors, R_NamesSymbol) != R_NilValue ||
+        !scalar_string(preferred) || !scalar_string(src_id) ||
+        !allowed(policy, binding(state, s_policies)) ||
+        !allowed(precision, binding(state, s_precisions))) return R_NilValue;
+    int m = INTEGER(dim)[0], n = INTEGER(dim)[1];
+    if (m < 0 || n < 0) return R_NilValue;
+    for (int j = 0; j < 2; ++j) {
+        SEXP dn = VECTOR_ELT(names, j);
+        if (dn != R_NilValue && (TYPEOF(dn) != STRSXP || Rf_isObject(dn) ||
+                                 XLENGTH(dn) != INTEGER(dim)[j])) return R_NilValue;
+    }
+    if (p == R_NilValue) {
+        if (i != R_NilValue || XLENGTH(data) != (double) m * n) return R_NilValue;
+    } else {
+        if (TYPEOF(i) != INTSXP || TYPEOF(p) != INTSXP || Rf_isObject(i) || Rf_isObject(p) ||
+            XLENGTH(p) != (R_xlen_t) n + 1 || XLENGTH(i) != XLENGTH(data) ||
+            XLENGTH(i) > INT_MAX) return R_NilValue;
+        const int *col = INTEGER(p), *row = INTEGER(i);
+        int nnz = (int) XLENGTH(i);
+        if (col[0] != 0 || col[n] != nnz) return R_NilValue;
+        for (int j = 0; j < n; ++j) {
+            if (col[j+1] < col[j] || col[j+1] > nnz) return R_NilValue;
+            int last = -1;
+            for (int k = col[j]; k < col[j+1]; ++k) {
+                if (row[k] <= last || row[k] >= m) return R_NilValue;
+                last = row[k];
+            }
+        }
+    }
+    return wrap(state, data, dim, names, i, p, preferred, policy, precision, src_id);
 }
 
 /* Keep tiny results allocation-only. Large results cannot crowd out
