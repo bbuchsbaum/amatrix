@@ -2416,6 +2416,7 @@ write_outputs <- function(results, output_dir, baseline_path = "tools/baseline.c
   metadata <- list(
     created_at = Sys.time(),
     hostname = Sys.info()[["nodename"]],
+    amatrix_library = Sys.getenv("AMATRIX_BENCHMARK_LIBRARY", unset = NA_character_),
     r_version = paste(R.version$major, R.version$minor, sep = "."),
     platform = R.version$platform,
     sysname = Sys.info()[["sysname"]],

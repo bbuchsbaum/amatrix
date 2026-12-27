@@ -38,13 +38,41 @@ local_backend_libpaths <- function() {
   )
 }
 
+# pkgload normally requests -O0 for native code. Use release flags on clean
+# source builds, including optional backends. A pre-existing DLL may still be
+# reused, so pin an installed package for reproducible release measurements.
+.benchmark_load_source <- function(path, ...) {
+  if ("debug" %in% names(formals(pkgload::load_all))) {
+    pkgload::load_all(path, ..., debug = FALSE)
+  } else {
+    old <- options(pkg.build_extra_flags = FALSE)
+    on.exit(options(old))
+    pkgload::load_all(path, ...)
+  }
+}
+
 load_benchmark_amatrix <- function() {
   prepare_benchmark_libpaths()
+
+  lib <- Sys.getenv("AMATRIX_BENCHMARK_LIBRARY")
+  if (nzchar(lib)) {
+    pkg <- file.path(lib, "amatrix")
+    if (!file.exists(file.path(pkg, "Meta", "package.rds"))) {
+      stop("No installed amatrix in AMATRIX_BENCHMARK_LIBRARY: ", lib, call. = FALSE)
+    }
+    suppressPackageStartupMessages(library(amatrix, lib.loc = lib))
+    actual <- normalizePath(getNamespaceInfo("amatrix", "path"), winslash = "/")
+    if (!identical(actual, normalizePath(pkg, winslash = "/"))) {
+      stop("Loaded amatrix does not match AMATRIX_BENCHMARK_LIBRARY: ", actual, call. = FALSE)
+    }
+    .benchmark_debug("load_benchmark_amatrix installed path=", actual)
+    return(invisible(TRUE))
+  }
 
   if (requireNamespace("pkgload", quietly = TRUE) && file.exists("DESCRIPTION")) {
     suppressed_output <- utils::capture.output(
       withCallingHandlers(
-        pkgload::load_all(".", quiet = TRUE),
+        .benchmark_load_source(".", quiet = TRUE),
         message = function(m) invokeRestart("muffleMessage"),
         packageStartupMessage = function(m) invokeRestart("muffleMessage")
       ),
@@ -98,7 +126,7 @@ ensure_optional_backend_namespace <- function(package, repo_dir = NULL) {
     pkgload_error <- NULL
     source_ns <- tryCatch(
       {
-        pkgload::load_all(repo_dir, quiet = TRUE, helpers = FALSE, export_all = FALSE)
+        .benchmark_load_source(repo_dir, quiet = TRUE, helpers = FALSE, export_all = FALSE)
         if (package %in% loadedNamespaces()) {
           asNamespace(package)
         } else {
