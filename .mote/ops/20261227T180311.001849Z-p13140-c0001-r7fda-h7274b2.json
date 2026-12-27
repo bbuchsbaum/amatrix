@@ -1,0 +1,1 @@
+{"actor":"bbuchsbaum","entity":"bd-01MAWAD81ZYKCXDQD4VA14Y4HK","kind":"note","note_kind":"note","op":"20261227T180311.001849Z-p13140-c0001-r7fda-h7274b2","text":"Discovery stops at the first healthy device and honors explicit backends. Targeted tests passed, native first use 1.24s vs 2.64s previously.","ts":"2026-12-27T18:03:11.001849Z","v":1}

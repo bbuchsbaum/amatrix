@@ -22,14 +22,16 @@
 }
 
 .amatrix_default_fast_backend <- function() {
-  registered <- setdiff(amatrix_backend_names(), "cpu")
-  ordered <- unique(c(
-    intersect(.amatrix_auto_fast_backend_order(), registered),
-    setdiff(registered, .amatrix_auto_fast_backend_order())
-  ))
-
-  for (backend_name in ordered) {
-    backend <- tryCatch(.amatrix_get_backend(backend_name), error = function(e) NULL)
+  # Enumerating every installed backend can initialize multiple drivers
+  # just to construct one matrix. Discover them in order and stop as soon
+  # as one is usable. Already registered custom backends remain candidates.
+  registry <- .amatrix_state$backends
+  order <- .amatrix_auto_fast_backend_order()
+  extra <- setdiff(ls(registry), c("cpu", order))
+  for (backend_name in c(order, extra)) {
+    backend <- registry[[backend_name]]
+    if (is.null(backend) && .amatrix_try_register_optional_backend(backend_name))
+      backend <- registry[[backend_name]]
     if (is.null(backend) ||
         !isTRUE(.amatrix_backend_health_eligible(backend_name)) ||
         !.amatrix_backend_available_safe(backend)) {
@@ -97,11 +99,9 @@
       exact    = "strict",
       fast     = "fast"
     )
-    derived_backend <- switch(mode,
-      exact    = "cpu",             # hard-pinned: exact means CPU semantics
-      fast     = .amatrix_default_preferred_backend(pol, "fast")
-    )
-    pb  <- if (!is.null(preferred_backend)) preferred_backend else if (!is.null(backend)) backend else derived_backend
+    pb <- if (!is.null(preferred_backend)) preferred_backend else if (!is.null(backend)) {
+      backend
+    } else if (mode == "exact") "cpu" else .amatrix_default_preferred_backend(pol, "fast")
     pre <- if (!is.null(precision)) precision else derived_precision
     return(list(preferred_backend = pb, policy = pol, precision = pre))
   }
@@ -281,7 +281,8 @@ amatrix_set_default_precision <- function(precision) {
 #' @param wrap If \code{TRUE}, evaluate \code{code} in a local scope where
 #'   \code{Matrix()}, \code{sparseMatrix()}, \code{rsparsematrix()}, \code{bandSparse()} and
 #'   \code{bdiag()} automatically wrap general double dense and compressed-column
-#'   results. Other storage classes and explicitly qualified calls such as
+#'   results. Local product and margin summary functions avoid repeated
+#'   method lookup for these objects. Other storage classes and explicitly qualified calls such as
 #'   \code{Matrix::Matrix()} retain their Matrix behavior. Assignments in the
 #'   block stay local. Return the objects you want to keep from the block.
 #'
@@ -321,13 +322,23 @@ with_amatrix <- function(policy = NULL, precision = NULL, code, wrap = FALSE) {
 
   if (!wrap) return(force(code))
 
-  # Only the expression's lexical scope sees these constructors. Leave
+  # Only the expression's lexical scope sees these functions. Leave
   # package bindings, the search path and all global S4 methods alone.
   constructors <- list(Matrix = Matrix::Matrix, sparseMatrix = Matrix::sparseMatrix,
                        rsparsematrix = Matrix::rsparsematrix, bandSparse = Matrix::bandSparse,
                        bdiag = Matrix::bdiag)
-  eval(substitute(code), envir = lapply(constructors, .amatrix_scoped_constructor),
-       enclos = parent.frame())
+  scope <- lapply(constructors, .amatrix_scoped_constructor)
+  caller <- parent.frame()
+  ops <- .amatrix_scoped_ops()
+  for (name in names(ops)) {
+    # Respect a caller's own function, including a local operator.
+    fn <- get0(name, envir = caller, mode = "function")
+    op <- ops[[name]]
+    if (identical(fn, op$generic) || identical(fn, baseenv()[[name]])) {
+      scope[[name]] <- op$run
+    }
+  }
+  eval(substitute(code), envir = scope, enclos = caller)
 }
 
 .amatrix_scoped_constructor <- function(make) {
@@ -342,6 +353,47 @@ with_amatrix <- function(policy = NULL, precision = NULL, code, wrap = FALSE) {
            value)
   }
 }
+
+# These shortcuts use exactly the same policy, validity, and residency
+# checks as the S4 methods. A miss runs the original generic, preserving
+# dispatch for subclasses, extra arguments and device-backed objects.
+.amatrix_scoped_margin <- function(generic, kind) {
+  force(kind)
+  list(generic = generic, run = function(x, ...) {
+    if (nargs() == 1L) {
+      value <- .Call(am_cpu_reduce, .amatrix_state, x, kind)
+      if (!is.null(value)) return(value)
+    }
+    generic(x, ...)
+  })
+}
+
+.amatrix_scoped_cross <- function(generic, kind) {
+  force(kind)
+  list(generic = generic, run = function(x, ...) {
+    if (nargs() == 1L) {
+      value <- .Call(am_cpu_product, .amatrix_state, x, NULL, kind)
+      if (!is.null(value)) return(value)
+    }
+    generic(x, ...)
+  })
+}
+
+# Resolve the generics at block entry. An S4 method table serialized when
+# amatrix was installed can be different from the one in this R session.
+.amatrix_scoped_ops <- function() list(
+  rowSums = .amatrix_scoped_margin(Matrix::rowSums, 0L),
+  colSums = .amatrix_scoped_margin(Matrix::colSums, 1L),
+  rowMeans = .amatrix_scoped_margin(Matrix::rowMeans, 2L),
+  colMeans = .amatrix_scoped_margin(Matrix::colMeans, 3L),
+  crossprod = .amatrix_scoped_cross(Matrix::crossprod, 1L),
+  tcrossprod = .amatrix_scoped_cross(Matrix::tcrossprod, 2L),
+  `%*%` = list(generic = base::`%*%`, run = function(x, y) {
+    value <- .Call(am_cpu_product, .amatrix_state, x, y, 0L)
+    if (!is.null(value)) return(value)
+    base::`%*%`(x, y)
+  })
+)
 
 .amatrix_backend_preference <- function(x, op = NULL) {
   pinned_backend <- .amatrix_live_resident_backend(x)

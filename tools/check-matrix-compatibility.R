@@ -101,7 +101,12 @@ wrapped <- with_amatrix(policy = "cpu", precision = "strict", wrap = TRUE, code 
   y <- sparseMatrix(i = c(1, 2, 2, 3), j = c(1, 1, 2, 3), x = c(2, 4, 1, 3))
   stopifnot(is(x, "adgeMatrix"), is(y, "adgCMatrix"),
             identical(class(Diagonal(3)), class(Matrix::Diagonal(3))),
-            identical(class(Matrix::Matrix(as.matrix(M), sparse = FALSE)), class(M)))
+            identical(class(Matrix::Matrix(as.matrix(M), sparse = FALSE)), class(M)),
+            isTRUE(all.equal(rowSums(x), Matrix::rowSums(M), tolerance = 1e-10)),
+            isTRUE(all.equal(colMeans(y), Matrix::colMeans(amatrix_materialize_host(y)),
+                             tolerance = 1e-10)),
+            isTRUE(all.equal(as.matrix(crossprod(x)), as.matrix(Matrix::crossprod(M)),
+                             tolerance = 1e-10)))
   x %*% y
 })
 stopifnot(is(wrapped, "adgeMatrix"), validObject(wrapped),

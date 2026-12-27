@@ -40,10 +40,17 @@ measure <- function(n, kind, dense, sparse) {
 # --paired alternates the order within each operation and retains all
 # repetitions. Report the median paired ratio and the number of wins.
 # --tiny adds sizes 1 through 16. Keep the original inputs and timings
-# available with the original no-argument invocation.
-paired <- function(n, dense, sparse, rounds) {
+# available with the original no-argument invocation. --scoped defines the
+# same wrapped expressions inside a single with_amatrix(wrap = TRUE) block.
+paired <- function(n, dense, sparse, rounds, scoped = FALSE) {
   ref <- cases_for(n, "Matrix", dense, sparse)
-  wrapped <- cases_for(n, "amatrix", dense, sparse)
+  wrapped <- if (scoped) {
+    with_amatrix(policy = "cpu", precision = "strict", wrap = TRUE, code = {
+      make_cases <- cases_for
+      environment(make_cases) <- environment()
+      make_cases(n, "amatrix", dense, sparse)
+    })
+  } else cases_for(n, "amatrix", dense, sparse)
   do.call(rbind, lapply(names(ref), function(op) {
     a <- ref[[op]]
     b <- wrapped[[op]]
@@ -70,6 +77,8 @@ paired <- function(n, dense, sparse, rounds) {
 }
 
 args <- commandArgs(trailingOnly = TRUE)
+scoped <- "--scoped" %in% args
+if (scoped && !"--paired" %in% args) stop("--scoped requires --paired")
 sizes <- c(32L, 512L)
 if ("--tiny" %in% args) sizes <- c(sizes, 1L, 2L, 4L, 8L, 16L)
 rounds <- as.integer(Sys.getenv("AMATRIX_BENCH_ROUNDS", "6"))
@@ -83,7 +92,9 @@ results <- lapply(sizes, function(n) {
     dense <- new("dgeMatrix", x = as.double(as.matrix(dense)), Dim = c(n, n))
   }
   sparse <- Matrix::rsparsematrix(n, n, if (n < 32L) 1 / n else 0.01)
-  if ("--paired" %in% args) return(paired(n, dense, sparse, rounds))
+  if ("--paired" %in% args) return(paired(n, dense, sparse, rounds, scoped))
   rbind(measure(n, "Matrix", dense, sparse), measure(n, "amatrix", dense, sparse))
 })
-write.csv(do.call(rbind, results), row.names = FALSE)
+results <- do.call(rbind, results)
+if (scoped) results$scope <- "with_amatrix(wrap = TRUE)"
+write.csv(results, row.names = FALSE)

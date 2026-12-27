@@ -51,3 +51,37 @@ test_that("scoped constructors preserve special classes and restore defaults aft
   expect_identical(amatrix_default_precision(), old)
   expect_error(with_amatrix(wrap = NA, code = NULL), "wrap")
 })
+
+test_that("scoped products and margin shortcuts agree with ordinary dispatch", {
+  h <- matrix(c(1, 2, 0, 4, 5, 6), 2, dimnames = list(letters[1:2], NULL))
+  s <- Matrix::Matrix(h, sparse = TRUE)
+  d <- Matrix::Matrix(h, sparse = FALSE)
+  z <- with_amatrix(policy = "cpu", wrap = TRUE, code = {
+    a <- Matrix(h, sparse = FALSE)
+    b <- Matrix(h, sparse = TRUE)
+    missing_values <- Matrix(h + c(NA_real_, 1), sparse = FALSE)
+    list(rowSums(a), colSums(b), rowMeans(a), colMeans(b), rowSums(h),
+         rowSums(b, sparseResult = TRUE), colMeans(missing_values, na.rm = TRUE),
+         rowSums(d), h %*% t(h), a %*% rep(1, 3), b %*% t(a), crossprod(a),
+         tcrossprod(b), crossprod(a, a), tcrossprod(a, a), crossprod(h),
+         Matrix::rowSums(a), Matrix::crossprod(a))
+  })
+  ref <- list(rowSums(d), colSums(s), rowMeans(d), colMeans(s), rowSums(h),
+              rowSums(s, sparseResult = TRUE), colMeans(h + c(NA_real_, 1), na.rm = TRUE),
+              rowSums(d), h %*% t(h), d %*% rep(1, 3), s %*% t(d), crossprod(d),
+              tcrossprod(s), crossprod(d, d), tcrossprod(d, d), crossprod(h),
+              rowSums(d), crossprod(d))
+  ordinary <- function(x) if (is(x, "Matrix")) as.matrix(x) else x
+  expect_equal(lapply(z, ordinary), lapply(ref, ordinary), tolerance = 1e-10)
+  expect_error(with_amatrix(wrap = TRUE, code = h %*% h), "conform")
+})
+
+test_that("scoped products and summaries honor user-defined functions", {
+  rowSums <- function(x) "custom sums"
+  crossprod <- function(x) "custom product"
+  `%*%` <- function(x, y) "custom operator"
+  expect_identical(with_amatrix(wrap = TRUE, code = {
+    x <- Matrix(matrix(1:6, 2), sparse = FALSE)
+    c(rowSums(x), crossprod(x), x %*% x)
+  }), c("custom sums", "custom product", "custom operator"))
+})

@@ -1,0 +1,1 @@
+{"actor":"bbuchsbaum","entity":"bd-01MAWA8M76REVXNR283X8T2EV0","kind":"note","note_kind":"note","op":"20261227T180310.507644Z-p13139-c0001-r0533-h116001","text":"Resolved generics in the running process. Installed regression passed, 48 scripts matched in both attach orders and the scoped comparison covered 98 operation/size pairs.","ts":"2026-12-27T18:03:10.507644Z","v":1}
