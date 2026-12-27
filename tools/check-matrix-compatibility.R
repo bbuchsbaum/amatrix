@@ -85,6 +85,14 @@ stopifnot(is(wrapped, "adgeMatrix"), validObject(wrapped),
           identical(class(Matrix(as.matrix(M), sparse = FALSE)), class(M)))
 message("Scoped dense and sparse constructors matched Matrix")
 
+# The placeholder must stay compact through a version-3 RDS round-trip
+# even on hosts with no device backend installed.
+deferred <- getFromNamespace("new_adgeMatrix_deferred", "amatrix")
+slot_data <- deferred(c(257L, 129L), preferred_backend = "cpu")@x
+wire <- serialize(slot_data, NULL, version = 3L)
+stopifnot(length(wire) < 4096L, identical(unserialize(wire), rep(NaN, 257L * 129L)))
+message("Compact deferred storage survived serialization")
+
 # Wrapped results have distinct classes. Check validity, values, dimensions,
 # names and error behavior against the same Matrix installation.
 product <- function(f, x, y) {

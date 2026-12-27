@@ -571,16 +571,24 @@ amatrix_materialize_dense <- function(x) {
             entry$backend, entry$resident_key, x@Dim
           )
           mat <- backend$resident_materialize(entry$resident_key)
-          host_mat <- if (is.matrix(mat)) mat else as.matrix(mat)
-          base::dimnames(host_mat) <- x@Dimnames
-          fenv$host_x <- host_mat
+          # Convert a base matrix only once. Updating dimnames on a shared
+          # base matrix would also copy the entire downloaded payload.
+          if (!is.matrix(mat) && !inherits(mat, "dgeMatrix")) mat <- as.matrix(mat)
+          host <- .amatrix_dense_base(mat)
+          if (!identical(unname(host@Dim), unname(x@Dim))) {
+            stop("resident backend returned unexpected dimensions", call. = FALSE)
+          }
+          fenv$host_x <- .amatrix_plain_dge(host@x, x@Dim, x@Dimnames)
         }
       }
       if (is.null(fenv$host_x)) {
         stop("deferred adgeMatrix lost its GPU resident data", call. = FALSE)
       }
     }
-    return(.amatrix_dense_base(fenv$host_x))
+    # Earlier serialized objects may still have a base matrix here.
+    host <- .amatrix_dense_base(fenv$host_x)
+    if (identical(host@Dimnames, x@Dimnames)) return(host)
+    return(.amatrix_plain_dge(host@x, x@Dim, x@Dimnames))
   }
 
   if (isTRUE(fenv$cache_state$host_cache_valid)) {

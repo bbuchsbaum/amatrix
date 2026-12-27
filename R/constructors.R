@@ -3,7 +3,7 @@
   if (is.complex(x)) {
     stop("complex matrices are not supported", call. = FALSE)
   }
-  storage.mode(x) <- "double"
+  if (!is.double(x)) storage.mode(x) <- "double"
   if (is.null(dn)) {
     dn <- vector("list", 2L)
   }
@@ -358,25 +358,18 @@ new_adgeMatrix_deferred <- function(
   precision = amatrix_default_precision(),
   src_id = ""
 ) {
-  n <- as.integer(dim[1L]) * as.integer(dim[2L])
-  object_id <- .amatrix_next_object_id()
-  fenv <- .amatrix_make_finalizer_env(object_id)
+  dim <- as.integer(dim)
+  if (length(dim) != 2L || anyNA(dim) || any(dim < 0L)) {
+    stop("invalid deferred dimensions", call. = FALSE)
+  }
+  n <- as.double(dim[1L]) * dim[2L]
+  obj <- .amatrix_new_dense(.Call(am_deferred_placeholder, n), dim, dimnames,
+                             preferred_backend = preferred_backend,
+                             policy = policy, precision = precision, src_id = src_id)
+  fenv <- obj@finalizer_env
   fenv$host_deferred <- TRUE
   fenv$host_x <- NULL
-
-  new(
-    "adgeMatrix",
-    x = rep(NaN, n),
-    Dim = as.integer(dim),
-    Dimnames = if (is.null(dimnames)) list(NULL, NULL) else dimnames,
-    factors = list(),
-    preferred_backend = preferred_backend,
-    policy = policy,
-    precision = precision,
-    object_id = object_id,
-    src_id = src_id,
-    finalizer_env = fenv
-  )
+  obj
 }
 
 #' Construct an adgCMatrix from a sparse or dense matrix
