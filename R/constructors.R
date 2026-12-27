@@ -287,6 +287,11 @@ new_adgeMatrix <- function(
   src_id = ""
 ) {
   if (inherits(x, "dgeMatrix")) {
+    # A fresh identity does not inherit the source's device binding. Take
+    # a snapshot first if @x predates a write or is only a placeholder.
+    if (inherits(x, "adgeMatrix") && .amatrix_host_slot_stale(x)) {
+      x <- amatrix_materialize_dense(x)
+    }
     return(.amatrix_new_dense(
       data = x@x,
       dim = x@Dim,
