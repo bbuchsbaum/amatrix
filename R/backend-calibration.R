@@ -453,7 +453,7 @@ amatrix_benchmark_report <- function(baseline_path = file.path("tools", "baselin
   if (backend_name == "cpu") return(TRUE)
   .amatrix_load_calibration(use_negative_cache = TRUE)
   cal <- .amatrix_state$calibration
-  if (is.null(cal)) return(.amatrix_uncalibrated_ok(x, op, backend_name))
+  if (is.null(cal)) return(.amatrix_uncalibrated_ok(x, op, backend_name, y))
 
   op_key <- .amatrix_dispatch_signature(x, op, y = y)
   thresh <- cal$thresholds[[backend_name]][[op_key]]
@@ -513,7 +513,7 @@ amatrix_benchmark_report <- function(baseline_path = file.path("tools", "baselin
   out
 }
 
-.amatrix_uncalibrated_ok <- function(x, op, backend_name) {
+.amatrix_uncalibrated_ok <- function(x, op, backend_name, y = NULL) {
   if (!(backend_name %in% .amatrix_accelerator_backend_names)) {
     return(TRUE)
   }
@@ -525,6 +525,7 @@ amatrix_benchmark_report <- function(baseline_path = file.path("tools", "baselin
   }
   # Sparse products are gated by the backends' own nnz thresholds.
   if (!inherits(x, "adgeMatrix")) return(TRUE)
+  check_shape <- FALSE
   if (op %in% .amatrix_transfer_bound_ops) {
     min_elements <- Inf
   } else if (identical(.amatrix_host_blas_class(), "optimized")) {
@@ -533,6 +534,7 @@ amatrix_benchmark_report <- function(baseline_path = file.path("tools", "baselin
     if (op %in% c("svd", "chol")) min_elements <- Inf
     if (op %in% c("matmul", "crossprod", "tcrossprod", "solve")) {
       min_elements <- max(min_elements, 2097152)
+      check_shape <- op != "solve"
     }
   }
 
@@ -542,10 +544,33 @@ amatrix_benchmark_report <- function(baseline_path = file.path("tools", "baselin
   if (op %in% c("matmul", "crossprod", "tcrossprod", "ewise", "rowSums", "colSums")) {
     .amatrix_state$cold_limits[[op]] <- list(
       backend_name, setting, getOption("amatrix.host_blas"),
-      .amatrix_state$host_blas_class, as.double(min_elements)
+      .amatrix_state$host_blas_class, as.double(min_elements), NULL
     )
   }
-  as.double(nrow(x)) * ncol(x) >= min_elements
+  if (as.double(nrow(x)) * ncol(x) < min_elements) return(FALSE)
+  if (!check_shape || (is.null(y) && op == "matmul")) return(TRUE)
+
+  # Do this after saving the size rule. A narrow RHS must never disable
+  # a later wide product. A live LHS bypasses cold calibration entirely.
+  if (!is.null(y) && .amatrix_object_is_resident(y, backend_name)) return(TRUE)
+  m <- as.double(if (op == "crossprod") ncol(x) else nrow(x))
+  k <- as.double(if (op == "crossprod") nrow(x) else ncol(x))
+  rhs <- .amatrix_rhs_dims(y)
+  n <- if (is.null(y)) m else rhs[if (op == "tcrossprod") 1L else 2L]
+
+  # Compare multiply-adds with elements transferred. The M3 Max cold
+  # crossover was near 320 for an optimized host BLAS. A self product
+  # uploads only one matrix. Explicit calibration takes precedence.
+  self <- is.null(y) || (inherits(y, "aMatrix") && identical(x@object_id, y@object_id))
+  transferred <- m * k + m * n + if (self) 0 else k * n
+  worth_upload <- min(m, k, n) > 1 &&
+    (backend_name != "mlx" || m * k * n >= 320 * transferred)
+  if (!worth_upload && !self) {
+    # Remember one exact pair of shapes alongside the general size rule.
+    # Neither operand nor any computed data is retained.
+    .amatrix_state$cold_limits[[op]][[6L]] <- c(x@Dim, as.integer(rhs))
+  }
+  worth_upload
 }
 
 # Benchmark one (backend, op, size) cell. Returns a one-row list.

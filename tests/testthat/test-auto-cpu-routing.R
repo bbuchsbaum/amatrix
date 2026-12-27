@@ -81,6 +81,33 @@ test_that("a warm CPU threshold cannot displace a resident operand", {
   }, backend = b, name = "mlx")
 })
 
+test_that("cold product routing accounts for both operands and honors calibration", {
+  state <- local_cold_routing()
+  x <- adgeMatrix(matrix(0, 2048L, 1024L), preferred_backend = "mlx", precision = "fast")
+  ok <- .amatrix_calibration_ok
+  v <- rep(1, 1024L)
+  narrow <- matrix(0, 1024L, 8L)
+  wide <- matrix(0, 1024L, 1024L)
+  expect_false(ok(x, "matmul", "mlx", v))
+  expect_false(ok(x, "matmul", "mlx", narrow))
+  expect_equal(as.matrix(.Call(am_cpu_product, state, x, adgeMatrix(narrow), 0L)),
+               matrix(0, 2048L, 8L))
+  expect_null(.Call(am_cpu_product, state, x, adgeMatrix(wide), 0L))
+  expect_false(ok(x, "crossprod", "mlx", matrix(0, 2048L, 8L)))
+  expect_false(ok(x, "tcrossprod", "mlx", t(narrow)))
+  # A decision for a narrow operand must not suppress the next wide one.
+  expect_true(ok(x, "matmul", "mlx", wide))
+  expect_null(.Call(am_cpu_product, state, x, adgeMatrix(wide), 0L))
+  expect_true(ok(x, "crossprod", "mlx"))
+  expect_true(ok(x, "tcrossprod", "mlx"))
+  withr::with_options(list(amatrix.uncalibrated_min_elements = 0), {
+    expect_true(ok(x, "matmul", "mlx", v))
+  })
+  state$calibration <- list(version = "2", thresholds = list(mlx = list(gemv = 0, gemm = 0)))
+  expect_true(ok(x, "matmul", "mlx", v))
+  expect_true(ok(x, "matmul", "mlx", narrow))
+})
+
 test_that("replacing the CPU registration disables the native shortcut", {
   local_cold_routing()
   registry <- .amatrix_state$backends

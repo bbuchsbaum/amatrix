@@ -1,0 +1,23 @@
+test_that("rectangular MLX products survive chained views and input release", {
+  skip_if_not(amatrix_mlx_is_available(), "MLX GPU unavailable")
+  b <- amatrix_mlx_backend()
+  set.seed(572)
+  x <- matrix(rnorm(17 * 33), 17, 33)
+  y <- matrix(rnorm(33 * 9), 33, 9)
+  keys <- paste0("layout-", c("x", "y", "p", "q", "r", "s", "t"))
+  on.exit(for (key in keys) b$resident_drop(key), add = TRUE)
+  b$resident_store("layout-x", x)
+  b$resident_store("layout-y", y)
+  expect_equal(b$resident_materialize("layout-x"), x, tolerance = 1e-6)
+  p <- x %*% y
+  expect_equal(b$matmul_resident("layout-x", "layout-y", "layout-p"), p, tolerance = 1e-4)
+  expect_null(b$crossprod_resident("layout-x", "layout-p", "layout-q", defer = TRUE))
+  expect_equal(b$tcrossprod_resident("layout-p", "layout-y", "layout-r"),
+               tcrossprod(p, y), tolerance = 1e-4)
+  b$transpose_resident("layout-q", "layout-s")
+  expect_null(b$matmul_resident("layout-s", "layout-y", "layout-t", defer = TRUE))
+  for (key in keys[1:3]) b$resident_drop(key)
+  expect_equal(b$resident_materialize("layout-q"), crossprod(x, p), tolerance = 1e-4)
+  expect_equal(b$resident_materialize("layout-s"), crossprod(p, x), tolerance = 1e-4)
+  expect_equal(b$resident_materialize("layout-t"), crossprod(p, x) %*% y, tolerance = 1e-4)
+})

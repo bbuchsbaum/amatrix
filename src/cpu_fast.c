@@ -52,6 +52,24 @@ static inline int cpu_first(SEXP obj) {
            string_is(Rf_getAttrib(obj, s_policy), "cpu");
 }
 
+static int same_cold_shape(SEXP shape, SEXP x, SEXP y) {
+    if (TYPEOF(shape) != INTSXP || XLENGTH(shape) != 4 || y == R_NilValue) return 0;
+    SEXP lhs = Rf_getAttrib(x, s_Dim);
+    const int *d = INTEGER(shape);
+    if (TYPEOF(lhs) != INTSXP || XLENGTH(lhs) != 2 ||
+        INTEGER(lhs)[0] != d[0] || INTEGER(lhs)[1] != d[1]) return 0;
+    if (!Rf_isS4(y)) {
+        return TYPEOF(y) == REALSXP && Rf_getAttrib(y, R_DimSymbol) == R_NilValue &&
+               XLENGTH(y) == d[2] && d[3] == 1;
+    }
+    /* A single upload can make a self product profitable. */
+    if (R_compute_identical(Rf_getAttrib(x, s_object_id), Rf_getAttrib(y, s_object_id), 0))
+        return 0;
+    SEXP rhs = Rf_getAttrib(y, s_Dim);
+    return TYPEOF(rhs) == INTSXP && XLENGTH(rhs) == 2 &&
+           INTEGER(rhs)[0] == d[2] && INTEGER(rhs)[1] == d[3];
+}
+
 /* Reuse a threshold computed by the planner only while all of its
  * dependencies are unchanged. A possible GPU win always goes through the
  * planner, including its availability, health and precision checks. */
@@ -60,7 +78,7 @@ static int below_limit(SEXP state, SEXP obj, SEXP op, SEXP y) {
         Rf_inherits(y, "adgCMatrix") || binding(state, s_calibration) != R_NilValue)
         return 0;
     SEXP rule = binding(binding(state, s_cold_limits), op);
-    if (TYPEOF(rule) != VECSXP || XLENGTH(rule) != 5) return 0;
+    if (TYPEOF(rule) != VECSXP || XLENGTH(rule) != 6) return 0;
     SEXP preferred = Rf_getAttrib(obj, s_preferred_backend);
     SEXP policy = Rf_getAttrib(obj, s_policy), session = binding(state, s_default_policy);
     if (!R_compute_identical(preferred, VECTOR_ELT(rule, 0), 0) ||
@@ -69,7 +87,8 @@ static int below_limit(SEXP state, SEXP obj, SEXP op, SEXP y) {
           R_compute_identical(session, preferred, 0))) return 0;
     SEXP data = Rf_getAttrib(obj, s_x), threshold = VECTOR_ELT(rule, 4);
     if (TYPEOF(data) != REALSXP || TYPEOF(threshold) != REALSXP || XLENGTH(threshold) != 1 ||
-        !(XLENGTH(data) < REAL(threshold)[0])) return 0;
+        !(XLENGTH(data) < REAL(threshold)[0] || same_cold_shape(VECTOR_ELT(rule, 5), obj, y)))
+        return 0;
     /* R's getOption() can return a duplicate even when unchanged. */
     if (!R_compute_identical(Rf_GetOption1(opt_min_elements), VECTOR_ELT(rule, 1), 0) ||
         !R_compute_identical(Rf_GetOption1(opt_blas), VECTOR_ELT(rule, 2), 0) ||

@@ -880,7 +880,7 @@ static SEXP amatrix_mlx_result_to_r_matrix(const mlx_array arr) {
   return out;
 }
 
-static mlx_array amatrix_mlx_matrix_from_r(SEXP x) {
+static mlx_array amatrix_mlx_matrix_from_r_layout(SEXP x, bool column_major) {
   /* Plain dgeMatrix input is already column-major. Its @x slot can be
    * read directly, without an intermediate as.matrix() allocation. */
   bool dense = Rf_isS4(x) && inherits(x, "dgeMatrix");
@@ -892,12 +892,21 @@ static mlx_array amatrix_mlx_matrix_from_r(SEXP x) {
     error("mlx requires a double matrix with valid dimensions");
   int nrow = INTEGER(dim)[0];
   int ncol = INTEGER(dim)[1];
-  int shape[2] = {nrow, ncol};
+  int shape[2] = {column_major ? ncol : nrow, column_major ? nrow : ncol};
   size_t size = (size_t)nrow * (size_t)ncol;
   float* buffer = (float*) R_alloc(size, sizeof(float));
 
-  copy_r_to_row_major_float(buffer, REAL(x), nrow, ncol);
+  if (column_major) {
+    const double *data = REAL(x);
+    for (size_t i = 0; i < size; ++i) buffer[i] = (float) data[i];
+  } else {
+    copy_r_to_row_major_float(buffer, REAL(x), nrow, ncol);
+  }
   return mlx_array_new_data(buffer, shape, 2, MLX_FLOAT32);
+}
+
+static mlx_array amatrix_mlx_matrix_from_r(SEXP x) {
+  return amatrix_mlx_matrix_from_r_layout(x, false);
 }
 
 static mlx_array amatrix_mlx_array_from_r_value(SEXP x) {
@@ -1975,10 +1984,20 @@ static SEXP amatrix_mlx_sum_axis_real(SEXP x, SEXP axis) {
 }
 
 static SEXP amatrix_mlx_resident_store_real(SEXP key, SEXP x) {
-  /* mlx_array_new_data copies the staging buffer into MLX-owned storage.
-   * A second GPU addition of zero only creates another copy on first use. */
-  mlx_array arr = amatrix_mlx_matrix_from_r(x);
-  if (arr.ctx == NULL || mlx_array_eval(arr) != 0) {
+  /* R already stores rows of the transpose contiguously. Cast the linear
+   * buffer once, then represent the original orientation as an MLX view. */
+  mlx_array storage = amatrix_mlx_matrix_from_r_layout(x, true);
+  mlx_array arr = mlx_array_new();
+  mlx_stream stream;
+  if (!amatrix_mlx_gpu_stream_ok(&stream)) {
+    amatrix_mlx_free_array_if_needed(storage);
+    error("mlx GPU stream is unavailable");
+  }
+  int failed = storage.ctx == NULL || mlx_transpose(&arr, storage, stream) != 0 ||
+               mlx_array_eval(arr) != 0;
+  mlx_stream_free(stream);
+  amatrix_mlx_free_array_if_needed(storage);
+  if (failed) {
     amatrix_mlx_free_array_if_needed(arr);
     error("resident_store: mlx_array_eval failed");
   }
@@ -2030,6 +2049,23 @@ static SEXP amatrix_mlx_transpose_resident_real(SEXP x_key, SEXP out_key) {
   return ScalarLogical(1);
 }
 
+/* Compute (B' A')' so the result can be downloaded linearly into R's
+ * column-major storage. Transposes are stride changes, not host copies.
+ * The ordinary API also accepts vectors, where order must be preserved. */
+static int amatrix_mlx_column_product(mlx_array* out, mlx_array a, mlx_array b, mlx_stream stream) {
+  if (mlx_array_ndim(a) != 2 || mlx_array_ndim(b) != 2)
+    return mlx_matmul(out, a, b, stream);
+  mlx_array at = mlx_array_new(), bt = mlx_array_new(), ct = mlx_array_new();
+  int failed = mlx_transpose(&bt, b, stream) != 0 ||
+               mlx_transpose(&at, a, stream) != 0 ||
+               mlx_matmul(&ct, bt, at, stream) != 0 ||
+               mlx_transpose(out, ct, stream) != 0;
+  amatrix_mlx_free_array_if_needed(ct);
+  amatrix_mlx_free_array_if_needed(at);
+  amatrix_mlx_free_array_if_needed(bt);
+  return failed;
+}
+
 static SEXP amatrix_mlx_matmul_resident_real(SEXP x_key, SEXP y_key, SEXP out_key, SEXP defer) {
   mlx_stream stream;
   mlx_array ax = amatrix_mlx_array_from_resident_key(x_key);
@@ -2043,7 +2079,7 @@ static SEXP amatrix_mlx_matmul_resident_real(SEXP x_key, SEXP y_key, SEXP out_ke
     error("mlx GPU stream is unavailable");
   }
 
-  if (mlx_matmul(&out, ax, ay, stream) != 0) {
+  if (amatrix_mlx_column_product(&out, ax, ay, stream) != 0) {
     mlx_stream_free(stream);
     amatrix_mlx_free_array_if_needed(out);
     error("mlx resident matmul failed");
@@ -2112,7 +2148,7 @@ static SEXP amatrix_mlx_crossprod_resident_real(SEXP x_key, SEXP y_key, SEXP out
     error("mlx resident crossprod transpose failed");
   }
 
-  if (mlx_matmul(&out, at, ay, stream) != 0) {
+  if (amatrix_mlx_column_product(&out, at, ay, stream) != 0) {
     mlx_stream_free(stream);
     amatrix_mlx_free_array_if_needed(at);
     amatrix_mlx_free_array_if_needed(out);
@@ -2156,7 +2192,7 @@ static SEXP amatrix_mlx_tcrossprod_resident_real(SEXP x_key, SEXP y_key, SEXP ou
     error("mlx resident tcrossprod transpose failed");
   }
 
-  if (mlx_matmul(&out, ax, bt, stream) != 0) {
+  if (amatrix_mlx_column_product(&out, ax, bt, stream) != 0) {
     mlx_stream_free(stream);
     amatrix_mlx_free_array_if_needed(bt);
     amatrix_mlx_free_array_if_needed(out);
