@@ -222,19 +222,28 @@ static void amatrix_mlx_sparse_registry_drop(const char* key) {
     amatrix_mlx_sparse_entry_free_data(entry);
 }
 
-static void copy_r_to_row_major_float(float* out, const double* in, int nrow, int ncol) {
-  for (int j = 0; j < ncol; ++j) {
-    for (int i = 0; i < nrow; ++i) {
-      out[i * ncol + j] = (float)in[i + nrow * j];
-    }
+/* Transpose and cast together, in short strips. Accessing an entire
+ * column of a row-major array at once thrashes caches on wide matrices. */
+static void copy_r_to_row_major_float(float* restrict out, const double* in, int nrow, int ncol) {
+  for (size_t base = 0; base < nrow; base += 16) {
+    size_t end = base + 16 < nrow ? base + 16 : nrow;
+    for (size_t j = 0; j < ncol; ++j)
+      for (size_t i = base; i < end; ++i)
+        out[i * ncol + j] = (float)in[i + (size_t)nrow * j];
   }
 }
 
-static void copy_row_major_float_to_r(double* out, const float* in, int nrow, int ncol) {
-  for (int j = 0; j < ncol; ++j) {
-    for (int i = 0; i < nrow; ++i) {
-      out[i + nrow * j] = (double)in[i * ncol + j];
-    }
+static void copy_mlx_to_r(double* restrict out, const float* in,
+                          int nrow, int ncol, size_t rs, size_t cs) {
+  if (rs == 1 && (cs == (size_t)nrow || ncol == 1)) {
+    for (size_t i = 0; i < (size_t)nrow * ncol; ++i) out[i] = in[i];
+    return;
+  }
+  for (size_t base = 0; base < ncol; base += 16) {
+    size_t end = base + 16 < ncol ? base + 16 : ncol;
+    for (size_t i = 0; i < nrow; ++i)
+      for (size_t j = base; j < end; ++j)
+        out[i + (size_t)nrow * j] = in[i * rs + j * cs];
   }
 }
 
@@ -851,9 +860,13 @@ static SEXP amatrix_mlx_result_to_r_matrix(const mlx_array arr) {
     error("mlx_array_eval failed");
   }
 
+  /* A transpose is a view, and axis sums have rank one. */
+  size_t ndim = mlx_array_ndim(arr);
+  if (ndim > 2) error("mlx result has more than two dimensions");
   const int* shape = mlx_array_shape(arr);
-  int nrow = shape[0];
-  int ncol = shape[1];
+  const size_t* strides = mlx_array_strides(arr);
+  int nrow = ndim ? shape[0] : 1;
+  int ncol = ndim > 1 ? shape[1] : 1;
   const float* data = mlx_array_data_float32(arr);
 
   if (data == NULL) {
@@ -861,13 +874,22 @@ static SEXP amatrix_mlx_result_to_r_matrix(const mlx_array arr) {
   }
 
   SEXP out = PROTECT(allocMatrix(REALSXP, nrow, ncol));
-  copy_row_major_float_to_r(REAL(out), data, nrow, ncol);
+  copy_mlx_to_r(REAL(out), data, nrow, ncol,
+                ndim ? strides[0] : 1, ndim > 1 ? strides[1] : 0);
   UNPROTECT(1);
   return out;
 }
 
 static mlx_array amatrix_mlx_matrix_from_r(SEXP x) {
-  SEXP dim = getAttrib(x, R_DimSymbol);
+  /* Plain dgeMatrix input is already column-major. Its @x slot can be
+   * read directly, without an intermediate as.matrix() allocation. */
+  bool dense = Rf_isS4(x) && inherits(x, "dgeMatrix");
+  SEXP dim = getAttrib(x, dense ? install("Dim") : R_DimSymbol);
+  if (dense) x = getAttrib(x, install("x"));
+  if (TYPEOF(dim) != INTSXP || XLENGTH(dim) != 2 || TYPEOF(x) != REALSXP ||
+      INTEGER(dim)[0] < 0 || INTEGER(dim)[1] < 0 ||
+      (double)INTEGER(dim)[0] * INTEGER(dim)[1] != XLENGTH(x))
+    error("mlx requires a double matrix with valid dimensions");
   int nrow = INTEGER(dim)[0];
   int ncol = INTEGER(dim)[1];
   int shape[2] = {nrow, ncol};
@@ -1953,34 +1975,24 @@ static SEXP amatrix_mlx_sum_axis_real(SEXP x, SEXP axis) {
 }
 
 static SEXP amatrix_mlx_resident_store_real(SEXP key, SEXP x) {
-  amatrix_mlx_resident_entry* entry = amatrix_mlx_registry_reserve(CHAR(asChar(key)));
-  mlx_stream stream = {0};
-  mlx_array gpu_copy = mlx_array_new();
-  mlx_array zero_scalar = mlx_array_new_float32(0.0f);
-
-  entry->array = amatrix_mlx_matrix_from_r(x);
-  if (entry->array.ctx == NULL || mlx_array_eval(entry->array) != 0) {
-    amatrix_mlx_free_array_if_needed(entry->array);
-    entry->array = mlx_array_new();
-    amatrix_mlx_free_array_if_needed(zero_scalar);
+  /* mlx_array_new_data copies the staging buffer into MLX-owned storage.
+   * A second GPU addition of zero only creates another copy on first use. */
+  mlx_array arr = amatrix_mlx_matrix_from_r(x);
+  if (arr.ctx == NULL || mlx_array_eval(arr) != 0) {
+    amatrix_mlx_free_array_if_needed(arr);
     error("resident_store: mlx_array_eval failed");
   }
-
-  if (amatrix_mlx_gpu_stream_ok(&stream)) {
-    if (mlx_add(&gpu_copy, entry->array, zero_scalar, stream) == 0 &&
-        mlx_synchronize(stream) == 0) {
-      mlx_stream_free(stream);
-      amatrix_mlx_free_array_if_needed(zero_scalar);
-      amatrix_mlx_free_array_if_needed(entry->array);
-      entry->array = gpu_copy;
-      return ScalarLogical(1);
-    }
-    mlx_stream_free(stream);
-    amatrix_mlx_free_array_if_needed(gpu_copy);
-  }
-
-  amatrix_mlx_free_array_if_needed(zero_scalar);
+  amatrix_mlx_resident_entry* entry = amatrix_mlx_registry_reserve(CHAR(asChar(key)));
+  entry->array = arr;
   return ScalarLogical(1);
+}
+
+/* Complete the computation in both modes. Only eager callers need the
+ * extra allocation, cast and transpose into a host double matrix. */
+static SEXP amatrix_mlx_resident_result(mlx_array arr, SEXP defer) {
+  if (asLogical(defer) != TRUE) return amatrix_mlx_result_to_r_matrix(arr);
+  if (mlx_array_eval(arr) != 0) error("mlx deferred evaluation failed");
+  return R_NilValue;
 }
 
 static SEXP amatrix_mlx_resident_materialize_real(SEXP key) {
@@ -2018,7 +2030,7 @@ static SEXP amatrix_mlx_transpose_resident_real(SEXP x_key, SEXP out_key) {
   return ScalarLogical(1);
 }
 
-static SEXP amatrix_mlx_matmul_resident_real(SEXP x_key, SEXP y_key, SEXP out_key) {
+static SEXP amatrix_mlx_matmul_resident_real(SEXP x_key, SEXP y_key, SEXP out_key, SEXP defer) {
   mlx_stream stream;
   mlx_array ax = amatrix_mlx_array_from_resident_key(x_key);
   mlx_array ay = amatrix_mlx_array_from_resident_key(y_key);
@@ -2045,7 +2057,7 @@ static SEXP amatrix_mlx_matmul_resident_real(SEXP x_key, SEXP y_key, SEXP out_ke
 
   entry = amatrix_mlx_registry_reserve(CHAR(asChar(out_key)));
   entry->array = out;
-  result = amatrix_mlx_result_to_r_matrix(entry->array);
+  result = amatrix_mlx_resident_result(entry->array, defer);
   mlx_stream_free(stream);
   return result;
 }
@@ -2079,7 +2091,7 @@ static SEXP amatrix_mlx_matmul_resident_host_real(SEXP x_key, SEXP y) {
   return result;
 }
 
-static SEXP amatrix_mlx_crossprod_resident_real(SEXP x_key, SEXP y_key, SEXP out_key) {
+static SEXP amatrix_mlx_crossprod_resident_real(SEXP x_key, SEXP y_key, SEXP out_key, SEXP defer) {
   mlx_stream stream;
   mlx_array ax = amatrix_mlx_array_from_resident_key(x_key);
   mlx_array ay = isNull(y_key) ? ax : amatrix_mlx_array_from_resident_key(y_key);
@@ -2116,14 +2128,14 @@ static SEXP amatrix_mlx_crossprod_resident_real(SEXP x_key, SEXP y_key, SEXP out
 
   entry = amatrix_mlx_registry_reserve(CHAR(asChar(out_key)));
   entry->array = out;
-  result = amatrix_mlx_result_to_r_matrix(entry->array);
+  result = amatrix_mlx_resident_result(entry->array, defer);
 
   mlx_stream_free(stream);
   amatrix_mlx_free_array_if_needed(at);
   return result;
 }
 
-static SEXP amatrix_mlx_tcrossprod_resident_real(SEXP x_key, SEXP y_key, SEXP out_key) {
+static SEXP amatrix_mlx_tcrossprod_resident_real(SEXP x_key, SEXP y_key, SEXP out_key, SEXP defer) {
   mlx_stream stream;
   mlx_array ax = amatrix_mlx_array_from_resident_key(x_key);
   mlx_array ay = isNull(y_key) ? ax : amatrix_mlx_array_from_resident_key(y_key);
@@ -2160,14 +2172,14 @@ static SEXP amatrix_mlx_tcrossprod_resident_real(SEXP x_key, SEXP y_key, SEXP ou
 
   entry = amatrix_mlx_registry_reserve(CHAR(asChar(out_key)));
   entry->array = out;
-  result = amatrix_mlx_result_to_r_matrix(entry->array);
+  result = amatrix_mlx_resident_result(entry->array, defer);
 
   mlx_stream_free(stream);
   amatrix_mlx_free_array_if_needed(bt);
   return result;
 }
 
-static SEXP amatrix_mlx_ewise_resident_real(SEXP lhs_key, SEXP rhs, SEXP op, SEXP out_key) {
+static SEXP amatrix_mlx_ewise_resident_real(SEXP lhs_key, SEXP rhs, SEXP op, SEXP out_key, SEXP defer) {
   mlx_stream stream;
   mlx_array a = amatrix_mlx_array_from_resident_key(lhs_key);
   mlx_array b = mlx_array_new();
@@ -2246,7 +2258,7 @@ static SEXP amatrix_mlx_ewise_resident_real(SEXP lhs_key, SEXP rhs, SEXP op, SEX
 
   entry = amatrix_mlx_registry_reserve(CHAR(asChar(out_key)));
   entry->array = out;
-  result = amatrix_mlx_result_to_r_matrix(entry->array);
+  result = amatrix_mlx_resident_result(entry->array, defer);
 
   if (owns_rhs) {
     amatrix_mlx_free_array_if_needed(b);
@@ -2348,9 +2360,9 @@ SEXP amatrix_mlx_transpose_resident_bridge(SEXP x_key, SEXP out_key) {
 #endif
 }
 
-SEXP amatrix_mlx_matmul_resident_bridge(SEXP x_key, SEXP y_key, SEXP out_key) {
+SEXP amatrix_mlx_matmul_resident_bridge(SEXP x_key, SEXP y_key, SEXP out_key, SEXP defer) {
 #ifdef HAVE_MLXC
-  return amatrix_mlx_matmul_resident_real(x_key, y_key, out_key);
+  return amatrix_mlx_matmul_resident_real(x_key, y_key, out_key, defer);
 #else
   error("mlx residency requires mlx-c");
 #endif
@@ -2364,32 +2376,32 @@ SEXP amatrix_mlx_matmul_resident_host_bridge(SEXP x_key, SEXP y) {
 #endif
 }
 
-SEXP amatrix_mlx_crossprod_resident_bridge(SEXP x_key, SEXP y_key, SEXP out_key) {
+SEXP amatrix_mlx_crossprod_resident_bridge(SEXP x_key, SEXP y_key, SEXP out_key, SEXP defer) {
 #ifdef HAVE_MLXC
-  return amatrix_mlx_crossprod_resident_real(x_key, y_key, out_key);
+  return amatrix_mlx_crossprod_resident_real(x_key, y_key, out_key, defer);
 #else
   error("mlx residency requires mlx-c");
 #endif
 }
 
-SEXP amatrix_mlx_tcrossprod_resident_bridge(SEXP x_key, SEXP y_key, SEXP out_key) {
+SEXP amatrix_mlx_tcrossprod_resident_bridge(SEXP x_key, SEXP y_key, SEXP out_key, SEXP defer) {
 #ifdef HAVE_MLXC
-  return amatrix_mlx_tcrossprod_resident_real(x_key, y_key, out_key);
+  return amatrix_mlx_tcrossprod_resident_real(x_key, y_key, out_key, defer);
 #else
   error("mlx residency requires mlx-c");
 #endif
 }
 
-SEXP amatrix_mlx_ewise_resident_bridge(SEXP lhs_key, SEXP rhs, SEXP op, SEXP out_key) {
+SEXP amatrix_mlx_ewise_resident_bridge(SEXP lhs_key, SEXP rhs, SEXP op, SEXP out_key, SEXP defer) {
 #ifdef HAVE_MLXC
-  return amatrix_mlx_ewise_resident_real(lhs_key, rhs, op, out_key);
+  return amatrix_mlx_ewise_resident_real(lhs_key, rhs, op, out_key, defer);
 #else
   error("mlx residency requires mlx-c");
 #endif
 }
 
 #ifdef HAVE_MLXC
-static SEXP amatrix_mlx_broadcast_ewise_resident_real(SEXP lhs_key, SEXP v, SEXP margin_r, SEXP op, SEXP out_key) {
+static SEXP amatrix_mlx_broadcast_ewise_resident_real(SEXP lhs_key, SEXP v, SEXP margin_r, SEXP op, SEXP out_key, SEXP defer) {
   mlx_stream stream;
   mlx_array a = amatrix_mlx_array_from_resident_key(lhs_key);
   mlx_array v_arr = mlx_array_new();
@@ -2444,15 +2456,15 @@ static SEXP amatrix_mlx_broadcast_ewise_resident_real(SEXP lhs_key, SEXP v, SEXP
 
   entry = amatrix_mlx_registry_reserve(CHAR(asChar(out_key)));
   entry->array = out;
-  SEXP result = amatrix_mlx_result_to_r_matrix(entry->array);
+  SEXP result = amatrix_mlx_resident_result(entry->array, defer);
   mlx_stream_free(stream);
   return result;
 }
 #endif
 
-SEXP amatrix_mlx_broadcast_ewise_resident_bridge(SEXP lhs_key, SEXP v, SEXP margin, SEXP op, SEXP out_key) {
+SEXP amatrix_mlx_broadcast_ewise_resident_bridge(SEXP lhs_key, SEXP v, SEXP margin, SEXP op, SEXP out_key, SEXP defer) {
 #ifdef HAVE_MLXC
-  return amatrix_mlx_broadcast_ewise_resident_real(lhs_key, v, margin, op, out_key);
+  return amatrix_mlx_broadcast_ewise_resident_real(lhs_key, v, margin, op, out_key, defer);
 #else
   error("mlx broadcast_ewise_resident requires mlx-c");
   return R_NilValue;

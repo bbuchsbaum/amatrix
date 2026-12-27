@@ -716,6 +716,9 @@ amatrix_mlx_resident_has <- function(key) {
 }
 
 amatrix_mlx_resident_store <- function(key, x) {
+  if (isS4(x) && identical(class(x)[[1L]], "dgeMatrix")) {
+    return(invisible(.Call("amatrix_mlx_resident_store_bridge", as.character(key), x)))
+  }
   x_mat <- as.matrix(x)
   if (!is.double(x_mat)) {
     storage.mode(x_mat) <- "double"
@@ -736,8 +739,7 @@ amatrix_mlx_transpose_resident <- function(x_key, out_key) {
 }
 
 amatrix_mlx_matmul_resident <- function(x_key, y_key, out_key, defer = FALSE) {
-  val <- .Call("amatrix_mlx_matmul_resident_bridge", as.character(x_key), as.character(y_key), as.character(out_key))
-  if (defer) NULL else val
+  .Call("amatrix_mlx_matmul_resident_bridge", as.character(x_key), as.character(y_key), as.character(out_key), defer)
 }
 
 amatrix_mlx_matmul_resident_host <- function(x_key, y) {
@@ -750,14 +752,12 @@ amatrix_mlx_matmul_resident_host <- function(x_key, y) {
 
 amatrix_mlx_crossprod_resident <- function(x_key, y_key = NULL, out_key, defer = FALSE) {
   rhs_key <- if (is.null(y_key)) NULL else as.character(y_key)
-  val <- .Call("amatrix_mlx_crossprod_resident_bridge", as.character(x_key), rhs_key, as.character(out_key))
-  if (defer) NULL else val
+  .Call("amatrix_mlx_crossprod_resident_bridge", as.character(x_key), rhs_key, as.character(out_key), defer)
 }
 
 amatrix_mlx_tcrossprod_resident <- function(x_key, y_key = NULL, out_key, defer = FALSE) {
   rhs_key <- if (is.null(y_key)) NULL else as.character(y_key)
-  val <- .Call("amatrix_mlx_tcrossprod_resident_bridge", as.character(x_key), rhs_key, as.character(out_key))
-  if (defer) NULL else val
+  .Call("amatrix_mlx_tcrossprod_resident_bridge", as.character(x_key), rhs_key, as.character(out_key), defer)
 }
 
 amatrix_mlx_qr_Q_resident <- function(x_key, q_out_key) {
@@ -914,11 +914,10 @@ amatrix_mlx_argreduce <- function(x_key, axis, is_max) {
 
 amatrix_mlx_broadcast_ewise_resident <- function(lhs_key, v, margin, op, out_key,
                                                   defer = FALSE) {
-  val <- .Call("amatrix_mlx_broadcast_ewise_resident_bridge",
+  .Call("amatrix_mlx_broadcast_ewise_resident_bridge",
                as.character(lhs_key), as.double(v), as.integer(margin),
-               as.character(op), as.character(out_key),
+               as.character(op), as.character(out_key), defer,
                PACKAGE = "amatrix.mlx")
-  if (defer) NULL else val
 }
 
 amatrix_mlx_rowSums_resident_key <- function(x_key, out_key, na.rm = FALSE, dims = 1L) {
@@ -965,8 +964,7 @@ amatrix_mlx_ewise_resident <- function(lhs_key, rhs, op, out_key, defer = FALSE)
     stop("rhs must be NULL, a resident key, or a numeric scalar")
   }
 
-  val <- .Call("amatrix_mlx_ewise_resident_bridge", as.character(lhs_key), rhs_arg, as.character(op), as.character(out_key))
-  if (defer) NULL else val
+  .Call("amatrix_mlx_ewise_resident_bridge", as.character(lhs_key), rhs_arg, as.character(op), as.character(out_key), defer)
 }
 
 .amatrix_mlx_product_thresholds <- function() {
