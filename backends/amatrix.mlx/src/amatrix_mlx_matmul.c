@@ -861,9 +861,14 @@ static bool amatrix_mlx_visible(void) {
   return true;
 }
 
-/* Both stream constructors initialize the same Metal scheduler. */
-static mlx_stream amatrix_mlx_cpu_stream(void) {
+/* MLX initializes Metal on the first array allocation too. A direct
+ * resident upload may never have gone through the availability probe. */
+static void amatrix_mlx_require_device(void) {
   if (!amatrix_mlx_visible()) error("mlx Metal device is unavailable");
+}
+
+static mlx_stream amatrix_mlx_cpu_stream(void) {
+  amatrix_mlx_require_device();
   return mlx_default_cpu_stream_new();
 }
 
@@ -909,6 +914,7 @@ static SEXP amatrix_mlx_result_to_r_matrix(const mlx_array arr) {
 }
 
 static mlx_array amatrix_mlx_matrix_from_r_layout(SEXP x, bool column_major) {
+  amatrix_mlx_require_device();
   /* Plain dgeMatrix input is already column-major. Its @x slot can be
    * read directly, without an intermediate as.matrix() allocation. */
   bool dense = Rf_isS4(x) && inherits(x, "dgeMatrix");
@@ -938,6 +944,7 @@ static mlx_array amatrix_mlx_matrix_from_r(SEXP x) {
 }
 
 static mlx_array amatrix_mlx_array_from_r_value(SEXP x) {
+  amatrix_mlx_require_device();
   if (isMatrix(x)) {
     return amatrix_mlx_matrix_from_r(x);
   }
@@ -4849,6 +4856,9 @@ SEXP amatrix_mlx_sparse_store_bridge(SEXP key_r, SEXP values_r, SEXP p_r,
   int nnz  = length(values_r);
   int np   = length(p_r);   /* ncol + 1 */
 
+#ifdef HAVE_MLXC
+  amatrix_mlx_require_device();
+#endif
   amatrix_mlx_sparse_entry* entry = amatrix_mlx_sparse_registry_reserve(key);
   entry->nrow = nrow;
   entry->ncol = ncol;
@@ -4975,6 +4985,7 @@ SEXP amatrix_mlx_spmm_resident_bridge(SEXP sp_key_r, SEXP B_r,
 SEXP amatrix_mlx_spmm_resident_key_bridge(SEXP sp_key_r, SEXP y_key_r,
                                           SEXP out_key_r, SEXP trans_lhs_r) {
 #ifdef HAVE_MLXC
+  amatrix_mlx_require_device();
   const char* sp_key = CHAR(asChar(sp_key_r));
   amatrix_mlx_sparse_entry* entry = amatrix_mlx_sparse_registry_find(sp_key);
   mlx_array y = mlx_array_new();
