@@ -20,6 +20,7 @@
       probe_env = "AMATRIX_MLX_PROBE_GPU",
       enable_probe_fun = "amatrix_mlx_enable_gpu_probe",
       available_bridge = "amatrix_mlx_native_available_bridge",
+      native_probe = TRUE,
       auto_probe = TRUE,
       contained_probe = TRUE
     ),
@@ -102,7 +103,7 @@
 .amatrix_contained_probe_cache <- new.env(parent = emptyenv())
 
 # Keep the same installed packages, but skip startup profiles in the child.
-.amatrix_probe_process <- function(expr) {
+.amatrix_probe_process <- function(expr, native = FALSE) {
   rscript <- file.path(R.home("bin"), "Rscript")
   # Set R_LIBS in the parent rather than via system2(env = ...): on Windows,
   # system2 pastes env strings into the command line as literal arguments
@@ -116,7 +117,7 @@
   tryCatch(
     suppressWarnings(system2(
       rscript,
-      c("--vanilla", "-e", shQuote(expr)),
+      c("--vanilla", if (native) "--default-packages=NULL", "-e", shQuote(expr)),
       stdout = TRUE, stderr = TRUE, timeout = 60
     )),
     error = function(e) structure(character(), status = -1L)
@@ -172,14 +173,26 @@
     return(TRUE)
   }
 
-  # probe_expr is a test hook: a spec can supply the child-process
-  # expression directly (e.g. one that crashes) to exercise the
-  # containment paths without real GPU state.
-  expr <- spec$probe_expr %||% sprintf(
-    'Sys.setenv(%s = "1"); ok <- tryCatch({ loadNamespace("%s"); isTRUE(.Call("%s", PACKAGE = "%s")) }, error = function(e) FALSE); cat(if (ok) "AMATRIX-PROBE-OK" else "AMATRIX-PROBE-NO")',
-    probe_env, spec$package, bridge, spec$package
-  )
-  out <- .amatrix_probe_process(expr)
+  # MLX's device probe is self-contained. Test the very same binary as
+  # the parent, without reloading Matrix and registering backends in the
+  # child. Keep the namespace path for drivers needing R initialization.
+  expr <- spec$probe_expr
+  native <- FALSE
+  if (is.null(expr)) {
+    loader <- call("loadNamespace", spec$package)
+    if (isTRUE(spec$native_probe) && isNamespaceLoaded(spec$package)) {
+      path <- getNamespaceInfo(spec$package, "DLLs")[[spec$package]][["path"]]
+      if (!is.null(path) && file.exists(path)) {
+        loader <- call("dyn.load", path)
+        native <- TRUE
+      }
+    }
+    expr <- sprintf(
+      'Sys.setenv(%s = "1"); ok <- tryCatch({ %s; isTRUE(.Call("%s", PACKAGE = "%s")) }, error = function(e) FALSE); cat(if (ok) "AMATRIX-PROBE-OK" else "AMATRIX-PROBE-NO")',
+      probe_env, deparse1(loader), bridge, spec$package
+    )
+  }
+  out <- .amatrix_probe_process(expr, native = native)
   status <- attr(out, "status") %||% 0L
 
   set_probe_env <- function(value) {

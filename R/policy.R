@@ -21,27 +21,28 @@
   c("mlx", "metal", "arrayfire", "opencl")
 }
 
+.amatrix_fast_candidate <- function(name, backend) {
+  if (is.null(backend) || !.amatrix_backend_health_eligible(name)) return(FALSE)
+  tryCatch(isTRUE(backend$available()) && "fast" %in% backend$precision_modes(),
+           error = function(e) FALSE)
+}
+
 .amatrix_default_fast_backend <- function() {
   # Enumerating every installed backend can initialize multiple drivers
   # just to construct one matrix. Discover them in order and stop as soon
   # as one is usable. Already registered custom backends remain candidates.
   registry <- .amatrix_state$backends
   order <- .amatrix_auto_fast_backend_order()
-  extra <- setdiff(ls(registry), c("cpu", order))
-  for (backend_name in c(order, extra)) {
+  for (backend_name in order) {
     backend <- registry[[backend_name]]
     if (is.null(backend) && .amatrix_try_register_optional_backend(backend_name))
       backend <- registry[[backend_name]]
-    if (is.null(backend) ||
-        !isTRUE(.amatrix_backend_health_eligible(backend_name)) ||
-        !.amatrix_backend_available_safe(backend)) {
-      next
-    }
-
-    modes <- tryCatch(unique(backend$precision_modes()), error = function(e) character())
-    if ("fast" %in% modes) {
-      return(backend_name)
-    }
+    if (.amatrix_fast_candidate(backend_name, backend)) return(backend_name)
+  }
+  # Listing and sorting the registry can cost more than the device probe.
+  # Only inspect additional registrations when no standard backend works.
+  for (name in setdiff(ls(registry), c("cpu", order))) {
+    if (.amatrix_fast_candidate(name, registry[[name]])) return(name)
   }
 
   "cpu"
