@@ -154,3 +154,29 @@ test_that("wrapping host storage preserves validation, metadata and copy safety"
   }
   expect_identical(new_adgeMatrix(h, src_id = "origin")@src_id, "origin")
 })
+
+test_that("sparse vector products check every offset and row before use", {
+  a <- sparseMatrix(i = c(1:7, 1:5, 1, 3, 6), j = rep(c(1, 3, 5), c(7, 5, 3)),
+                    x = seq_len(15) + 0, dims = c(7L, 6L),
+                    dimnames = list(letters[1:7], NULL))
+  s <- adgCMatrix(a, mode = "exact")
+  v <- c(1.1, 2, -2.2, 0, 0.9, 0)
+  for (rhs in list(v, adgeMatrix(matrix(v), mode = "exact"))) {
+    direct <- function(x) .Call(am_cpu_product, .amatrix_state, x, rhs, 0L)
+    got <- direct(s)
+    expect_true(validObject(got))
+    expect_equal(as.matrix(got), as.matrix(a %*% v), tolerance = 1e-10)
+    for (k in seq_along(s@i)) {
+      invalid <- s
+      invalid@i[k] <- if (k %% 2L) NA_integer_ else 7L
+      expect_null(direct(invalid))
+    }
+    for (value in c(NA_integer_, -1L, 6L, 16L)) {
+      invalid <- s
+      invalid@p[3L] <- value
+      expect_null(direct(invalid))
+    }
+  }
+  expect_equal(as.matrix(s %*% replace(v, 3, NA_real_)),
+               as.matrix(a %*% replace(v, 3, NA_real_)))
+})

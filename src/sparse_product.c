@@ -2,7 +2,7 @@
 #include <stdint.h>
 #include <string.h>
 
-/* A CSC slice here points into checked R arguments or call-local R_alloc
+/* A CSC slice points into borrowed R arguments or call-local R_alloc
  * workspace. Dense results are allocated once in column-major order. */
 typedef struct {
     const int *p, *i;
@@ -201,13 +201,48 @@ static void sparse_dense(double *restrict out, csc a, const double *b, int m, in
     }
 }
 
+/* A single RHS cannot amortize a separate pass over the indices. Check
+ * offsets before each column and indices before each scatter, retaining
+ * the original order of additions to rows shared by different columns. */
+static int sparse_vector(double *restrict out, csc a, const double *b, unsigned m, int n) {
+    memset(out, 0, (size_t) m * sizeof(double));
+    int k = 0, nnz = a.p[n];
+    for (int j = 0; j < n; ++j) {
+        int end = a.p[j+1];
+        if (end < k || end > nnz) return 0;
+        double scale = b[j];
+        for (; k <= end - 4; k += 4) {
+            unsigned r = a.i[k], s = a.i[k+1], t = a.i[k+2], u = a.i[k+3];
+            if ((r >= m) | (s >= m) | (t >= m) | (u >= m)) return 0;
+            out[r] += scale * a.x[k];
+            out[s] += scale * a.x[k+1];
+            out[t] += scale * a.x[k+2];
+            out[u] += scale * a.x[k+3];
+        }
+        for (; k < end; ++k) {
+            if ((unsigned) a.i[k] >= m) return 0;
+            out[a.i[k]] += scale * a.x[k];
+        }
+    }
+    return 1;
+}
+
 SEXP am_sparse_product(SEXP state, SEXP x, const am_view *a, const am_view *b,
                        int kind, SEXP dim, SEXP names) {
+    int vector = b->p == R_NilValue && b->nc == 1;
+    if (!vector && !am_valid_csc(a)) return R_NilValue;
+    if ((a->p != b->p || a->i != b->i || a->nr != b->nr) && !am_valid_csc(b))
+        return R_NilValue;
     if (a->p != R_NilValue && b->p != R_NilValue)
         return csc_product(state, x, a, b, kind, dim, names);
     int m = a->nr, n = b->nc;
     SEXP data = PROTECT(am_cpu_alloc(state, (R_xlen_t) m * n));
-    if (m && n) {
+    if (vector) {
+        if (!sparse_vector(REAL(data), compressed(a), REAL(b->data), m, a->nc)) {
+            UNPROTECT(1);
+            return R_NilValue;
+        }
+    } else if (m && n) {
         if (a->p == R_NilValue)
             dense_sparse(REAL(data), REAL(a->data), compressed(b), m, n);
         else

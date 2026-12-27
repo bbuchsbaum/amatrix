@@ -13,6 +13,7 @@ typedef struct {
 } am_view;
 
 void am_cpu_init(void);
+int am_valid_csc(const am_view *v);
 SEXP am_cpu_wrap(SEXP state, SEXP from, SEXP data, SEXP dim, SEXP names, SEXP i, SEXP p);
 SEXP am_sparse_product(SEXP state, SEXP x, const am_view *a, const am_view *b,
                        int kind, SEXP dim, SEXP names);

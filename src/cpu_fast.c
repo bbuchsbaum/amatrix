@@ -248,14 +248,15 @@ static int view(SEXP obj, am_view *v) {
     return p[0] == 0 && p[v->nc] == XLENGTH(v->i);
 }
 
-static int valid_csc(const am_view *v) {
+int am_valid_csc(const am_view *v) {
     if (v->p == R_NilValue) return 1;
     const int *p = INTEGER(v->p), *i = INTEGER(v->i);
-    for (int j = 0; j < v->nc; ++j)
-        if (p[j] > p[j+1]) return 0;
-    for (int j = 0; j < p[v->nc]; ++j)
-        if ((unsigned) i[j] >= (unsigned) v->nr) return 0;
-    return 1;
+    /* Independent comparisons let the compiler check several indices
+     * together. view() already verified the lengths and both endpoints. */
+    int bad = 0;
+    for (int j = 0; j < v->nc; ++j) bad |= p[j] > p[j+1];
+    for (int j = 0; j < p[v->nc]; ++j) bad |= (unsigned) i[j] >= (unsigned) v->nr;
+    return !bad;
 }
 
 /* One counter is shared by R constructors and kernel outputs. A double
@@ -435,8 +436,7 @@ SEXP am_cpu_product(SEXP state, SEXP x, SEXP y, SEXP op) {
     }
     int n = self ? m : (tb ? b.nr : b.nc);
     int sparse = a.p != R_NilValue || b.p != R_NilValue;
-    if (sparse && ((kind && !self) || !valid_csc(&a) ||
-                   (!self && x != y && !valid_csc(&b)))) return R_NilValue;
+    if (sparse && kind && !self) return R_NilValue;
     if ((double) m * n > R_XLEN_T_MAX) return R_NilValue;
     SEXP dims = PROTECT(shape(m, n));
     SEXP dn = PROTECT(margins(state, a.names, ta, b.names, self ? ta : !tb));
@@ -492,7 +492,7 @@ SEXP am_cpu_arith(SEXP state, SEXP x, SEXP y, SEXP op) {
     SEXP rhs = reverse ? x : y;
     am_view a, b;
     if (!view(obj, &a) || !builtin_cpu(state, obj, s_ewise, rhs, &a) ||
-        !valid_csc(&a)) return R_NilValue;
+        !am_valid_csc(&a)) return R_NilValue;
     const double *u = REAL(a.data), *v = NULL;
     double s = 0;
     if (scalar(rhs)) {
