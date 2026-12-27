@@ -414,7 +414,10 @@ amatrix_benchmark_report <- function(baseline_path = file.path("tools", "baselin
   # and probing the file cost ~10% of a small operation, and a stale or
   # malformed file was re-read each time. Remember, per cache location, that
   # there is nothing usable to load.
-  location_key <- Sys.getenv(c("R_USER_CACHE_DIR", "XDG_CACHE_HOME", "HOME"), names = FALSE)
+  # Match tools::R_user_dir(..., "cache"), including the Windows default.
+  # Keep these names with the values for the native negative lookup.
+  location_key <- Sys.getenv(c("R_USER_CACHE_DIR", "XDG_CACHE_HOME",
+                               if (.Platform$OS.type == "windows") "LOCALAPPDATA" else "HOME"))
   # Explicit queries must see a cache written or replaced since the last
   # miss. Only automatic dispatch can reuse the negative lookup.
   if (use_negative_cache && identical(.amatrix_state$calibration_absent_key, location_key)) {

@@ -90,7 +90,7 @@
 }
 
 .amatrix_resident_entry <- function(x) {
-  if (!length(.amatrix_state$residency)) return(NULL)
+  if (is.null(.amatrix_state$residency_generation)) return(NULL)
   object_key <- .amatrix_object_key(x)
   if (is.null(object_key)) {
     return(NULL)
@@ -158,6 +158,8 @@
   keys <- owners[[id]]
   rest <- keys[keys != object_key]
   rm(list = object_key, envir = .amatrix_state$residency)
+  # Check for an empty registry on removal, not on every host operation.
+  if (!length(.amatrix_state$residency)) .amatrix_state$residency_generation <- NULL
   if (length(rest)) {
     owners[[id]] <- rest
     return(FALSE)
@@ -207,7 +209,8 @@
   }
   # Invalidate all cached misses before a new binding becomes visible.
   # Another copy can have the same object id and a different environment.
-  .amatrix_state$residency_generation <- new.env(hash = FALSE, parent = emptyenv())
+  generation <- new.env(hash = FALSE, parent = emptyenv())
+  .amatrix_state$residency_generation <- generation
   assign(
     object_key,
     list(
@@ -218,6 +221,9 @@
     ),
     envir = .amatrix_state$residency
   )
+  # A finalizer may have released the last prior key during allocation.
+  if (is.null(.amatrix_state$residency_generation))
+    .amatrix_state$residency_generation <- generation
 
   if (inherits(x, "adgeMatrix") && !isTRUE(sparse) && !isTRUE(x@finalizer_env$host_deferred)) {
     cache_state$host_cache_valid <- TRUE

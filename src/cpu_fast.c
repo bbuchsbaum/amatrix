@@ -14,7 +14,7 @@
 #define AM_SYMBOLS(F) \
     F(Dim) F(Dimnames) F(x) F(p) F(i) F(preferred_backend) F(policy) F(precision) \
     F(object_id) F(finalizer_env) F(host_deferred) F(object_counter) F(session_id) \
-    F(backends) F(builtin_cpu) F(cpu) F(backend_health) F(residency) \
+    F(backends) F(builtin_cpu) F(cpu) F(backend_health) \
     F(residency_generation) F(host_only) F(src_id) F(cache_state) F(modified) \
     F(dense_prototype) F(sparse_prototype) F(default_policy) F(cold_limits) F(cpu_buffers) \
     F(calibration) F(calibration_absent_key) F(host_blas_class) \
@@ -117,28 +117,36 @@ static int same_cold_shape(SEXP shape, SEXP x, SEXP y) {
  * dependencies are unchanged. A possible GPU win always goes through the
  * planner, including its availability, health and precision checks. */
 static int below_limit(SEXP state, SEXP obj, SEXP op, SEXP y) {
-    if (!Rf_inherits(obj, "adgeMatrix") || binding(state, s_calibration) != R_NilValue)
-        return 0;
+    if (binding(state, s_calibration) != R_NilValue) return 0;
     SEXP rule = binding(binding(state, s_cold_limits), op);
     if (TYPEOF(rule) != VECSXP || XLENGTH(rule) != 6) return 0;
     SEXP preferred = Rf_getAttrib(obj, s_preferred_backend);
     if (!R_compute_identical(preferred, VECTOR_ELT(rule, 0), 0) ||
         !single_preference(state, obj, preferred)) return 0;
-    SEXP data = Rf_getAttrib(obj, s_x), threshold = VECTOR_ELT(rule, 4);
-    if (TYPEOF(data) != REALSXP || TYPEOF(threshold) != REALSXP || XLENGTH(threshold) != 1 ||
-        !(XLENGTH(data) < REAL(threshold)[0] || same_cold_shape(VECTOR_ELT(rule, 5), obj, y)))
-        return 0;
+    SEXP threshold = VECTOR_ELT(rule, 4);
+    if (TYPEOF(threshold) != REALSXP || XLENGTH(threshold) != 1) return 0;
+    /* Transfer-bound operations have no BLAS- or shape-dependent threshold. */
+    if (op == s_rowSums || op == s_colSums || op == s_ewise) {
+        if (REAL(threshold)[0] != R_PosInf) return 0;
+    } else {
+        SEXP data = Rf_getAttrib(obj, s_x);
+        if (TYPEOF(data) != REALSXP ||
+            !(XLENGTH(data) < REAL(threshold)[0] || same_cold_shape(VECTOR_ELT(rule, 5), obj, y)) ||
+            !R_compute_identical(Rf_GetOption1(opt_blas), VECTOR_ELT(rule, 2), 0) ||
+            binding(state, s_host_blas_class) != VECTOR_ELT(rule, 3)) return 0;
+    }
     /* R's getOption() can return a duplicate even when unchanged. */
-    if (!R_compute_identical(Rf_GetOption1(opt_min_elements), VECTOR_ELT(rule, 1), 0) ||
-        !R_compute_identical(Rf_GetOption1(opt_blas), VECTOR_ELT(rule, 2), 0) ||
-        binding(state, s_host_blas_class) != VECTOR_ELT(rule, 3)) return 0;
+    if (!R_compute_identical(Rf_GetOption1(opt_min_elements), VECTOR_ELT(rule, 1), 0)) return 0;
 
     SEXP key = binding(state, s_calibration_absent_key);
     if (TYPEOF(key) != STRSXP || XLENGTH(key) != 3) return 0;
-    const char *vars[] = {"R_USER_CACHE_DIR", "XDG_CACHE_HOME", "HOME"};
+    SEXP vars = Rf_getAttrib(key, R_NamesSymbol);
+    if (TYPEOF(vars) != STRSXP || XLENGTH(vars) != 3) return 0;
     for (int j = 0; j < 3; ++j) {
-        const char *current = getenv(vars[j]);
+        const char *current = getenv(CHAR(STRING_ELT(vars, j)));
         if (strcmp(current ? current : "", CHAR(STRING_ELT(key, j)))) return 0;
+        /* The first non-empty variable determines the directory. */
+        if (current && *current) break;
     }
     return 1;
 }
@@ -154,7 +162,7 @@ static int host_only(SEXP x, SEXP generation) {
 
 /* The two CPU references are identical pointers only until the registry is
  * changed. Even a copied list is conservatively sent to the R planner. */
-static int builtin_cpu(SEXP state, SEXP obj, SEXP op, SEXP y) {
+static int builtin_cpu(SEXP state, SEXP obj, SEXP op, SEXP y, int sparse) {
     if (!Rf_isS4(obj)) return 0;
     SEXP cpu = binding(state, s_builtin_cpu);
     if (cpu == R_NilValue || cpu != binding(binding(state, s_backends), s_cpu)) return 0;
@@ -163,23 +171,22 @@ static int builtin_cpu(SEXP state, SEXP obj, SEXP op, SEXP y) {
         (TYPEOF(health) != VECSXP || !XLENGTH(health) ||
          !string_is(VECTOR_ELT(health, 0), "healthy"))) return 0;
     /* Even a copy of an object can have a live binding under its id. */
-    SEXP registry = binding(state, s_residency);
-    if (TYPEOF(registry) != ENVSXP) return 0;
-    if (Rf_length(registry)) {
-        SEXP generation = binding(state, s_residency_generation);
+    SEXP generation = binding(state, s_residency_generation);
+    if (generation != R_NilValue) {
         if (TYPEOF(generation) != ENVSXP || !host_only(obj, generation) ||
             (obj != y && Rf_isS4(y) && !host_only(y, generation))) return 0;
     }
     /* Host reads and column extraction have no device implementation. */
     if (op == R_NilValue || cpu_first(obj)) return 1;
-    if (Rf_inherits(obj, "adgCMatrix")) return sparse_cpu(state, obj, op, y);
-    if (Rf_inherits(y, "adgCMatrix")) return sparse_cpu(state, y, op, obj);
+    if (sparse) return sparse_cpu(state, obj, op, y);
+    if (y != R_NilValue && Rf_inherits(y, "adgCMatrix")) return sparse_cpu(state, y, op, obj);
     return below_limit(state, obj, op, y);
 }
 
 /* Do not trust slot lengths, even on S4 objects. All compressed indices
  * are checked before they can be used as addresses. */
 static int view(SEXP obj, am_view *v) {
+    if (!Rf_isS4(obj)) return 0;
     SEXP cls = Rf_getAttrib(obj, R_ClassSymbol);
     int sparse = string_is(cls, "adgCMatrix");
     if (!sparse && !string_is(cls, "adgeMatrix")) return 0;
@@ -304,8 +311,8 @@ SEXP am_cpu_product(SEXP state, SEXP x, SEXP y, SEXP op) {
     if (TYPEOF(op) != INTSXP || XLENGTH(op) != 1) return R_NilValue;
     int kind = INTEGER(op)[0];
     SEXP ops[] = {s_matmul, s_crossprod, s_tcrossprod};
-    if (kind < 0 || kind > 2 || !builtin_cpu(state, x, ops[kind], y) ||
-        !view(x, &a)) return R_NilValue;
+    if (kind < 0 || kind > 2 || !view(x, &a) ||
+        !builtin_cpu(state, x, ops[kind], y, a.p != R_NilValue)) return R_NilValue;
     int ta = kind == 1, tb = kind == 2;
     int m = ta ? a.nc : a.nr, k = ta ? a.nr : a.nc;
     int self = y == R_NilValue;
@@ -385,7 +392,8 @@ SEXP am_cpu_arith(SEXP state, SEXP x, SEXP y, SEXP op) {
     SEXP obj = reverse ? y : x;
     SEXP rhs = reverse ? x : y;
     am_view a, b;
-    if (!builtin_cpu(state, obj, s_ewise, rhs) || !view(obj, &a) || !valid_csc(&a)) return R_NilValue;
+    if (!view(obj, &a) || !builtin_cpu(state, obj, s_ewise, rhs, a.p != R_NilValue) ||
+        !valid_csc(&a)) return R_NilValue;
     const double *u = REAL(a.data), *v = NULL;
     double s = 0;
     if (scalar(rhs)) {
@@ -458,9 +466,9 @@ SEXP am_cpu_reduce(SEXP state, SEXP x, SEXP op) {
     am_view a;
     if (TYPEOF(op) != INTSXP || XLENGTH(op) != 1) return R_NilValue;
     int kind = INTEGER(op)[0];
-    if (kind < 0 || kind > 3 ||
-        !builtin_cpu(state, x, (kind & 1) ? s_colSums : s_rowSums, R_NilValue) ||
-        !view(x, &a) || !a.nr || !a.nc) return R_NilValue;
+    if (kind < 0 || kind > 3 || !view(x, &a) || !a.nr || !a.nc ||
+        !builtin_cpu(state, x, (kind & 1) ? s_colSums : s_rowSums, R_NilValue,
+                     a.p != R_NilValue)) return R_NilValue;
     int cols = kind & 1, len = cols ? a.nc : a.nr, count = cols ? a.nr : a.nc;
     SEXP ans = PROTECT(Rf_allocVector(REALSXP, len));
     double *restrict out = REAL(ans);
@@ -542,7 +550,7 @@ SEXP am_cpu_reduce(SEXP state, SEXP x, SEXP op) {
  * with or without names. Leave ambiguous partial labels to Matrix. */
 SEXP am_cpu_read(SEXP state, SEXP x, SEXP diagonal) {
     am_view a;
-    if (!builtin_cpu(state, x, R_NilValue, R_NilValue) ||
+    if (!builtin_cpu(state, x, R_NilValue, R_NilValue, 0) ||
         !view(x, &a) || a.p != R_NilValue) return R_NilValue;
     SEXP rows = VECTOR_ELT(a.names, 0), cols = VECTOR_ELT(a.names, 1);
     if (diagonal == R_NilValue) {
@@ -578,7 +586,7 @@ SEXP am_cpu_columns(SEXP state, SEXP x, SEXP j, SEXP drop) {
     if (TYPEOF(j) != INTSXP || Rf_isObject(j) || XLENGTH(j) > INT_MAX ||
         Rf_getAttrib(j, R_DimSymbol) != R_NilValue ||
         TYPEOF(drop) != LGLSXP || XLENGTH(drop) != 1 || LOGICAL(drop)[0] == NA_LOGICAL ||
-        !builtin_cpu(state, x, R_NilValue, R_NilValue) || !view(x, &a) || a.p != R_NilValue ||
+        !builtin_cpu(state, x, R_NilValue, R_NilValue, 0) || !view(x, &a) || a.p != R_NilValue ||
         VECTOR_ELT(a.names, 1) != R_NilValue || Rf_getAttrib(a.names, R_NamesSymbol) != R_NilValue)
         return R_NilValue;
     int n = (int) XLENGTH(j);
