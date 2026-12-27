@@ -131,14 +131,11 @@ amatrix_set_cache_max_size <- function(max_size) {
     return(invisible(character()))
   }
 
-  prefixes <- c(
-    paste0("chol:", object_id),
-    paste0("svd:", object_id, ":"),
-    paste0("lm|", object_id, "|")
-  )
-  matches <- unique(unlist(lapply(prefixes, function(prefix) {
-    cache_keys[startsWith(cache_keys, prefix)]
-  }), use.names = FALSE))
+  # Cholesky keys end at the id. A prefix match would evict object 10
+  # when object 1 is collected.
+  matches <- cache_keys[cache_keys == paste0("chol:", object_id) |
+                        startsWith(cache_keys, paste0("svd:", object_id, ":")) |
+                        startsWith(cache_keys, paste0("lm|", object_id, "|"))]
 
   if (length(matches) == 0L) {
     return(invisible(character()))
