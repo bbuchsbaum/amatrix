@@ -57,21 +57,23 @@ sync_coverage_main <- function(args = commandArgs(trailingOnly = TRUE)) {
   region <- seq(start_idx, end_idx - 1L)
 
   row_idx <- region[grepl("^\\| `", lines[region])]
-  first_token <- function(line) {
-    m <- regmatches(line, regexpr("`[^`]+`", line))
-    if (length(m) == 0L) NA_character_ else gsub("`", "", m)
+  export_tokens <- function(rows) {
+    # The first cell can document several aliases. A reference in a later
+    # cell is not evidence that the referenced operation itself is covered.
+    cells <- sub("^\\|([^|]*)\\|.*$", "\\1", rows)
+    lapply(regmatches(cells, gregexpr("`[^`]+`", cells)), function(x) gsub("`", "", x))
   }
-  row_tokens <- vapply(lines[row_idx], first_token, character(1), USE.NAMES = FALSE)
+  row_tokens <- export_tokens(lines[row_idx])
 
-  ns_lines <- readLines(ns_path, warn = FALSE)
-  exports <- sub("^export\\(([^)]+)\\)$", "\\1",
-                 grep("^export\\([^)]+\\)$", ns_lines, value = TRUE))
+  ns_lines <- trimws(readLines(ns_path, warn = FALSE))
+  declarations <- grep("^export\\([^)]+\\)$", ns_lines, value = TRUE)
+  exports <- trimws(unlist(strsplit(sub("^export\\(([^)]+)\\)$", "\\1", declarations), ",")))
   ops <- exports[!vapply(exports, is_excluded, logical(1))]
 
   problems <- character(0)
 
   # 1. Missing rows.
-  missing <- setdiff(ops, row_tokens)
+  missing <- setdiff(ops, unlist(row_tokens))
   if (length(missing) > 0L && fix) {
     stub <- sprintf("| `%s` | — | — | — | — | — | C? M? A? O? X— |", missing)
     header_needed <- !any(grepl("^#### 4\\.2\\.98 Auto-added", lines))
@@ -98,6 +100,9 @@ sync_coverage_main <- function(args = commandArgs(trailingOnly = TRUE)) {
                     length(missing), paste(missing, collapse = ", ")))
     missing <- character(0)
     end_idx <- grep("^## 5\\. ", lines) # region shifted
+    region <- seq(start_idx, end_idx - 1L)
+    row_idx <- region[grepl("^\\| `", lines[region])]
+    row_tokens <- export_tokens(lines[row_idx])
   }
   if (length(missing) > 0L) {
     problems <- c(problems, sprintf(
@@ -112,18 +117,11 @@ sync_coverage_main <- function(args = commandArgs(trailingOnly = TRUE)) {
     parts[col + 1L] <- sprintf(" %s ", value)
     paste(parts, collapse = "|")
   }
-  benchmark_col <- 5L # Export=1, Oracle=2, Metamorphic=3, Adversarial=4, Regression=5? no:
   # Columns: | Export | Oracle | Metamorphic | Adversarial | Regression | Benchmark | Tiers |
   benchmark_col <- 6L
   for (op in unique(names(harness_map))) {
     token <- harness_map[[op]]
-    hit <- row_idx[which(row_tokens == token)]
-    # Re-locate after any --fix mutation.
-    if (length(hit) == 0L || any(hit > length(lines)) ||
-        !identical(first_token(lines[hit[1L]]), token)) {
-      all_rows <- which(grepl("^\\| `", lines))
-      hit <- all_rows[vapply(lines[all_rows], function(l) identical(first_token(l), token), logical(1))]
-    }
+    hit <- row_idx[vapply(row_tokens, function(values) token %in% values, logical(1))]
     if (length(hit) == 0L) {
       problems <- c(problems, sprintf(
         "Harness op '%s' maps to table token '%s' which has no row — fix harness_map or the table",
@@ -150,8 +148,8 @@ sync_coverage_main <- function(args = commandArgs(trailingOnly = TRUE)) {
   }
 
   # 3. Orphan rows (single plain-token rows only; alias/method rows skipped).
-  plain <- row_tokens[grepl("^[A-Za-z0-9_.]+$", row_tokens) &
-                        !grepl(" method|/", lines[row_idx])]
+  single <- unlist(row_tokens[lengths(row_tokens) == 1L & !grepl(" method|/", lines[row_idx])])
+  plain <- single[grepl("^[A-Za-z0-9_.]+$", single)]
   orphans <- setdiff(plain, exports)
   if (length(orphans) > 0L) {
     message(sprintf("NOTE: table rows with no matching export (review, not auto-removed): %s",

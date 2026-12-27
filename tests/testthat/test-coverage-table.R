@@ -40,9 +40,9 @@ local({
   }
 
   parse_namespace_exports <- function(namespace_path) {
-    lines <- readLines(namespace_path, warn = FALSE)
+    lines <- trimws(readLines(namespace_path, warn = FALSE))
     export_lines <- grep("^export\\([^)]+\\)$", lines, value = TRUE)
-    sub("^export\\(([^)]+)\\)$", "\\1", export_lines)
+    trimws(unlist(strsplit(sub("^export\\(([^)]+)\\)$", "\\1", export_lines), ",")))
   }
 
   read_matrix_region <- function(doc_path) {
@@ -90,7 +90,8 @@ local({
     )
 
     row_lines <- grep("^\\|\\s*`", region, value = TRUE)
-    covered_names <- unique(unlist(lapply(row_lines, extract_backticked)))
+    cells <- sub("^\\|([^|]*)\\|.*$", "\\1", row_lines)
+    covered_names <- unique(unlist(lapply(cells, extract_backticked)))
 
     missing_rows <- setdiff(ops, covered_names)
 
