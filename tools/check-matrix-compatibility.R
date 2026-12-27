@@ -275,3 +275,23 @@ for (make in list(adgeMatrix, adgCMatrix)) {
   compare(tcrossprod(a), tcrossprod(host(a)))
 }
 message("Product axis labels matched the installed Matrix")
+
+# On Windows, tools::R_user_dir() defaults to LOCALAPPDATA. A new cache
+# location must invalidate both the R and native negative lookup.
+if (.Platform$OS.type == "windows") local({
+  Sys.unsetenv(c("R_USER_CACHE_DIR", "XDG_CACHE_HOME"))
+  Sys.setenv(LOCALAPPDATA = tempfile("empty"))
+  options(amatrix.optional_backends = FALSE)
+  b <- amatrix_test_backend(precision_modes = "fast")
+  amatrix_with_test_backend({
+    x <- adgeMatrix(matrix(1:4, 2L), backend = "mlx", precision = "fast")
+    stopifnot(identical(rowSums(x), c(4, 6)), is.null(b$calls$rowSums))
+    Sys.setenv(LOCALAPPDATA = tempfile("calibrated"))
+    path <- file.path(tools::R_user_dir("amatrix", "cache"), "calibration.rds")
+    stopifnot(startsWith(path, Sys.getenv("LOCALAPPDATA")))
+    dir.create(dirname(path), recursive = TRUE)
+    saveRDS(list(version = "1", thresholds = list(mlx = list(rowSums = 0))), path)
+    stopifnot(identical(rowSums(x), c(4, 6)), identical(b$calls$rowSums, 1L))
+  }, backend = b, name = "mlx")
+  message("Windows cache location changes honored")
+})
