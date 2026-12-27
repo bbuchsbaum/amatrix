@@ -58,23 +58,41 @@ solve(A, c(1, 2))
 rowSums(X, sparseResult = TRUE)
 ```
 
-For backend dispatch, wrap the input once with `as_adgCMatrix(X)` for
-sparse data or `as_adgeMatrix(X)` for dense data. The default uses double
-precision. On CPU, self cross-products of sparse inputs stay sparse.
-Dense transposes are lazy, so `rowSums(t(X_dense))` can sum the original
-columns without building a transposed copy.
+To use amatrix kernels with existing code, put the constructor calls in
+`with_amatrix(wrap = TRUE, ...)`. The block below permits float32 so that a
+compatible GPU can run sufficiently large products. Small host operations
+usually stay on the CPU. Omit `precision = "fast"` for the session default,
+which starts in strict double precision.
+
+```r
+library(amatrix)
+result <- with_amatrix(precision = "fast", wrap = TRUE, code = {
+  X <- Matrix(matrix(rnorm(2048 * 2048), 2048), sparse = FALSE)
+  crossprod(X)
+})
+amatrix_residency_info(result)
+```
+
+Inside this block, unqualified calls to `Matrix`, `sparseMatrix`,
+`rsparsematrix`, `bandSparse` and `bdiag` wrap general double dense and
+compressed-column results. Assignments stay local. Structured matrices
+and explicit calls such as `Matrix::Matrix()` keep their original classes.
+For an existing object, use `as_adgCMatrix(X)` or `as_adgeMatrix(X)` once.
+On CPU, sparse self cross-products stay sparse, and a lazy dense transpose
+lets `rowSums(t(X_dense))` sum columns without building a transposed copy.
 
 The package still depends on Matrix. See `help("matrix-exports")` for the
 re-exported functions. Use `Matrix::` for other Matrix helpers. Code that
 checks exact classes should keep the original constructors. For example,
 a wrapped dense cross-product returns an `adgeMatrix`, while Matrix can
-return a symmetric `dpoMatrix`. For small one-off products, Matrix often
-runs faster because it has less dispatch and object management work.
+return a symmetric `dpoMatrix`. The wrapped result stores both triangles.
 
 To compare preconstructed inputs on your machine, install the package and
-run `Rscript tools/benchmark-matrix-core.R` with the optional `bench`
-package installed. The script reports median microseconds and R allocation
-bytes for each operation at two sizes.
+run `Rscript tools/benchmark-matrix-core.R --paired --tiny` with the
+optional `bench` package installed. The script compares values and reports
+median microseconds and R allocation bytes for seven sizes. To measure
+automatic selection, device reuse and host downloads in a fresh session,
+run `Rscript --vanilla -e 'source("tools/benchmark-matrix-routing.R")'`.
 
 ## How does backend selection work?
 

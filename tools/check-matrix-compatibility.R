@@ -38,19 +38,52 @@ results <- list(
   bool = S %&% S, nnz = nnzero(A), row = rowSums(Z), mean = colMeans(M),
   triangle = triu(A), sparse_summary = summary(S), rank = rankMatrix(M),
   difference = diff(S), inverse = chol2inv(chol(A)), drop = drop(S[, 1, drop = FALSE]),
-  diagonal = isDiagonal(Diagonal(3)), combined = bdiag(S, S), determinant = determinant(A)
+  diagonal = isDiagonal(Diagonal(3)), combined = bdiag(S, S), determinant = determinant(A),
+  row_scale = rowScale(S, c(1, 2, 3)), col_scale = colScale(M, c(1, 2, 3)),
+  both_scale = dimScale(S, c(1, 2, 3), c(3, 2, 1)), triplets = mat2triplet(S),
+  perm = invPerm(c(3L, 1L, 2L)), sparse_format = formatSparseM(S),
+  sequence = abIseq1(2L, 5L)
 )
+api <- getNamespaceExports("Matrix")
+if ("Matrix.Version" %in% api) results$version <- Matrix.Version()
+if ("aggregateT" %in% api) results$aggregated <- aggregateT(as(S, "TsparseMatrix"))
+if ("signPerm" %in% api) results$sign <- signPerm(c(3L, 1L, 2L))
 if (identical(packages, "Matrix")) {
   saveRDS(results, reference)
 } else {
   expected <- readRDS(reference)
   for (name in names(expected)) {
+    stopifnot(identical(class(results[[name]]), class(expected[[name]])))
     check <- all.equal(results[[name]], expected[[name]], tolerance = 1e-10)
     if (!isTRUE(check)) stop(name, " differs from Matrix alone: ", paste(check, collapse = ", "))
   }
 }
 message(paste(packages, collapse = " then "), " passed ", length(results), " workflows")
 if (!identical(packages, "amatrix")) quit(save = "no")
+
+helpers <- c("rowScale", "colScale", "dimScale", "fac2Sparse", "facmul",
+             "mat2triplet", "anyDuplicatedT", "qr2rankMatrix", "invPerm",
+             "MatrixClass", "T2graph", "graph2T", "formatSparseM", "formatSpMatrix",
+             "printSpMatrix", "printSpMatrix2", "abIseq", "abIseq1", "rep2abI",
+             "Matrix.Version", "aggregateT", "asUniqueT", "isUniqueT", "expand1",
+             "expand2", "asPerm", "invertPerm", "isPerm", "signPerm")
+for (name in intersect(helpers, api)) {
+  stopifnot(identical(getExportedValue("amatrix", name), getExportedValue("Matrix", name)))
+}
+message(length(intersect(helpers, api)), " specialized helper bindings matched Matrix")
+
+wrapped <- with_amatrix(policy = "cpu", precision = "strict", wrap = TRUE, code = {
+  x <- Matrix(as.matrix(M), sparse = FALSE)
+  y <- sparseMatrix(i = c(1, 2, 2, 3), j = c(1, 1, 2, 3), x = c(2, 4, 1, 3))
+  stopifnot(is(x, "adgeMatrix"), is(y, "adgCMatrix"),
+            identical(class(Diagonal(3)), class(Matrix::Diagonal(3))),
+            identical(class(Matrix::Matrix(as.matrix(M), sparse = FALSE)), class(M)))
+  x %*% y
+})
+stopifnot(is(wrapped, "adgeMatrix"), validObject(wrapped),
+          isTRUE(all.equal(as.matrix(wrapped), as.matrix(results$product), tolerance = 1e-10)),
+          identical(class(Matrix(as.matrix(M), sparse = FALSE)), class(M)))
+message("Scoped dense and sparse constructors matched Matrix")
 
 # Wrapped results have distinct classes. Check validity, values, dimensions,
 # names and error behavior against the same Matrix installation.
@@ -84,6 +117,57 @@ for (make in list(adgeMatrix, adgCMatrix)) {
 }
 message(checked, " wrapped vector products matched Matrix")
 
+# Exercise compiled paths on the target platform, including odd panel
+# widths, empty dimensions, both mixed products and multiword CSC output.
+compare <- function(actual, expected) {
+  if (isS4(actual)) validObject(actual)
+  if (isS4(expected)) {
+    stopifnot(is(actual, "sparseMatrix") == is(expected, "sparseMatrix"))
+    actual <- as.matrix(actual)
+    expected <- as.matrix(expected)
+  }
+  check <- all.equal(actual, expected, tolerance = 1e-10)
+  if (!isTRUE(check)) stop(paste(check, collapse = ", "))
+}
+host <- amatrix_materialize_host
+for (dims in list(c(0L, 2L, 3L), c(3L, 0L, 2L), c(1L, 1L, 1L),
+                  c(3L, 4L, 7L), c(65L, 31L, 17L), c(257L, 9L, 33L))) {
+  m <- dims[1L]
+  k <- dims[2L]
+  n <- dims[3L]
+  u <- matrix(rnorm(m * k), m, k)
+  v <- matrix(rnorm(k * n), k, n)
+  u[abs(u) < 1] <- 0
+  v[abs(v) < 1] <- 0
+  for (left in list(adgeMatrix, adgCMatrix)) {
+    x <- left(u, mode = "exact")
+    h <- host(x)
+    for (right in list(adgeMatrix, adgCMatrix)) {
+      y <- right(v, mode = "exact")
+      compare(x %*% y, h %*% host(y))
+    }
+    compare(x %*% rep(1, k), h %*% rep(1, k))
+    compare(x * 2, h * 2)
+    compare(2 * x, 2 * h)
+    # Matrix 1.5-4.1 and 1.6-1.1 call DSYRK with an invalid leading
+    # dimension for a zero-row dense input. Check the mathematical result
+    # directly as well as checking Matrix on all other shapes.
+    if (!m && is(x, "adgeMatrix")) {
+      compare(as.matrix(crossprod(x)), base::crossprod(u))
+    } else {
+      compare(crossprod(x), crossprod(h))
+    }
+    for (f in list(tcrossprod, rowSums, colSums, rowMeans, colMeans)) {
+      compare(f(x), f(h))
+    }
+    if (is(x, "adgeMatrix")) {
+      compare(x + x, h + h)
+      if (k) compare(x[, c(1L, k), drop = FALSE], h[, c(1L, k), drop = FALSE])
+    }
+  }
+}
+message("Dense, mixed and compressed operations matched Matrix")
+
 for (n in c(1L, 2L, 31L, 32L, 33L, 65L)) {
   m <- matrix(rnorm(n * 17L), n, 17L)
   a <- adgeMatrix(m, mode = "exact")
@@ -101,3 +185,14 @@ for (f in list(crossprod, tcrossprod, function(x) x %*% x, function(x) crossprod
             identical(y@i, x@i), identical(y@x, x@x^2))
 }
 message("Dense Gram and 100000-by-100000 compressed sparse checks passed")
+
+for (make in list(adgeMatrix, adgCMatrix)) {
+  a <- make(matrix(1:6 + 0, 2, dimnames = list(rows = letters[1:2], cols = LETTERS[1:3])),
+            mode = "exact")
+  b <- make(matrix(1:6 + 0, 3), mode = "exact")
+  compare(a %*% b, host(a) %*% host(b))
+  compare(b %*% a, host(b) %*% host(a))
+  compare(crossprod(a), crossprod(host(a)))
+  compare(tcrossprod(a), tcrossprod(host(a)))
+}
+message("Product axis labels matched the installed Matrix")

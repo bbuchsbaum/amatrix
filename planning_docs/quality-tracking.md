@@ -285,6 +285,13 @@ and kernel benchmarks do not apply to these exports.
 | `band`, `isDiagonal`, `isTriangular`, `pack`, `unpack`, `symmpart`, `skewpart` | ○ | — | — | ○ | n/a | Matrix |
 | `expand`, `expm`, `Schur`, `BunchKaufman`, `KhatriRao`, `fac2sparse`, `spMatrix` | ○ | — | — | ○ | n/a | Matrix |
 | `condest`, `qrR`, `updown`, `readHB`, `dmperm`, `diagN2U`, `diagU2N`, `isLDL`, `onenormest`, `Hilbert` | ○ | — | — | ○ | n/a | Matrix |
+| `rowScale`, `colScale`, `dimScale`, `fac2Sparse`, `facmul`, `mat2triplet`, `anyDuplicatedT` | ○ | — | — | ✓ | n/a | Matrix |
+| `qr2rankMatrix`, `invPerm`, `MatrixClass`, `T2graph`, `graph2T` | ○ | — | — | ✓ | n/a | Matrix |
+| `formatSparseM`, `formatSpMatrix`, `printSpMatrix`, `printSpMatrix2`, `abIseq`, `abIseq1`, `rep2abI` | ○ | — | — | ✓ | n/a | Matrix |
+| `Matrix.Version` | ○ | — | — | ✓ | n/a | Matrix |
+| `aggregateT`, `asUniqueT`, `isUniqueT` | ○ | — | — | ✓ | n/a | Matrix |
+| `expand1`, `expand2` | ○ | — | — | ✓ | n/a | Matrix |
+| `asPerm`, `invertPerm`, `isPerm`, `signPerm` | ○ | — | — | ✓ | n/a | Matrix |
 | `drop`, `"%&%"` | ○ | — | — | ○ | n/a | Matrix |
 | `summary`, `diff`, `rcond`, `chol2inv`, `det`, `determinant` | ○ | — | — | ✓ | n/a | Matrix |
 | `drop0`, `nnzero`, `forceSymmetric`, `tril`, `triu`, `rankMatrix`, `Cholesky`, `lu`, `nearPD`, `readMM`, `writeMM` | ○ | — | — | ✓ | n/a | Matrix |

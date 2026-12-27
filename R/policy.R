@@ -278,6 +278,12 @@ amatrix_set_default_precision <- function(precision) {
 #' @param precision Optional temporary precision. Must be either
 #'   \code{"strict"} or \code{"fast"}.
 #' @param code Expression to evaluate under the temporary defaults.
+#' @param wrap If \code{TRUE}, evaluate \code{code} in a local scope where
+#'   \code{Matrix()}, \code{sparseMatrix()}, \code{rsparsematrix()}, \code{bandSparse()} and
+#'   \code{bdiag()} automatically wrap general double dense and compressed-column
+#'   results. Other storage classes and explicitly qualified calls such as
+#'   \code{Matrix::Matrix()} retain their Matrix behavior. Assignments in the
+#'   block stay local. Return the objects you want to keep from the block.
 #'
 #' @return The result of evaluating \code{code}.
 #'
@@ -285,12 +291,19 @@ amatrix_set_default_precision <- function(precision) {
 #' with_amatrix(policy = "auto", precision = "fast", {
 #'   adgeMatrix(matrix(1:4, nrow = 2))
 #' })
+#' product <- with_amatrix(precision = "fast", wrap = TRUE, code = {
+#'   x <- Matrix(matrix(1:6, 3), sparse = FALSE)
+#'   crossprod(x)
+#' })
 #'
 #' @seealso \code{\link{adgeMatrix}},
 #'   \code{\link{amatrix_set_default_policy}},
 #'   \code{\link{amatrix_set_default_precision}}
 #' @export
-with_amatrix <- function(policy = NULL, precision = NULL, code) {
+with_amatrix <- function(policy = NULL, precision = NULL, code, wrap = FALSE) {
+  if (!is.logical(wrap) || length(wrap) != 1L || is.na(wrap)) {
+    stop("wrap must be TRUE or FALSE", call. = FALSE)
+  }
   old_policy <- amatrix_default_policy()
   old_precision <- amatrix_default_precision()
 
@@ -306,7 +319,28 @@ with_amatrix <- function(policy = NULL, precision = NULL, code) {
     amatrix_set_default_precision(precision)
   }
 
-  force(code)
+  if (!wrap) return(force(code))
+
+  # Only the expression's lexical scope sees these constructors. Leave
+  # package bindings, the search path and all global S4 methods alone.
+  constructors <- list(Matrix = Matrix::Matrix, sparseMatrix = Matrix::sparseMatrix,
+                       rsparsematrix = Matrix::rsparsematrix, bandSparse = Matrix::bandSparse,
+                       bdiag = Matrix::bdiag)
+  eval(substitute(code), envir = lapply(constructors, .amatrix_scoped_constructor),
+       enclos = parent.frame())
+}
+
+.amatrix_scoped_constructor <- function(make) {
+  force(make)
+  function(...) {
+    value <- make(...)
+    # Keep the storage choice made by Matrix, including specialized
+    # symmetric, triangular, diagonal, logical and pattern classes.
+    switch(class(value)[[1L]],
+           dgeMatrix = new_adgeMatrix(value),
+           dgCMatrix = new_adgCMatrix(value),
+           value)
+  }
 }
 
 .amatrix_backend_preference <- function(x, op = NULL) {

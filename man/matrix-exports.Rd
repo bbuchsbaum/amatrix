@@ -26,6 +26,35 @@
 \alias{isLDL}
 \alias{onenormest}
 \alias{Hilbert}
+\alias{rowScale}
+\alias{colScale}
+\alias{dimScale}
+\alias{fac2Sparse}
+\alias{facmul}
+\alias{mat2triplet}
+\alias{anyDuplicatedT}
+\alias{qr2rankMatrix}
+\alias{invPerm}
+\alias{MatrixClass}
+\alias{T2graph}
+\alias{graph2T}
+\alias{formatSparseM}
+\alias{formatSpMatrix}
+\alias{printSpMatrix}
+\alias{printSpMatrix2}
+\alias{abIseq}
+\alias{abIseq1}
+\alias{rep2abI}
+\alias{Matrix.Version}
+\alias{aggregateT}
+\alias{asUniqueT}
+\alias{isUniqueT}
+\alias{expand1}
+\alias{expand2}
+\alias{asPerm}
+\alias{invertPerm}
+\alias{isPerm}
+\alias{signPerm}
 \alias{summary}
 \alias{diff}
 \alias{rcond}
@@ -57,6 +86,10 @@ These are the original functions from \pkg{Matrix}. They retain their
 original arguments, storage choices and return classes. Use
 \code{\link{as_adgeMatrix}} or \code{\link{as_adgCMatrix}} to opt into
 backend dispatch for a particular matrix.
+}
+\details{
+The version query, triplet aggregation, factor expansion and permutation
+helpers are re-exported when supplied by the installed Matrix version.
 }
 \examples{
 x <- sparseMatrix(i = 1:2, j = 2:1, x = c(3, 4))

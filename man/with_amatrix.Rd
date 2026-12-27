@@ -4,7 +4,7 @@
 \alias{with_amatrix}
 \title{Evaluate code with temporary amatrix defaults}
 \usage{
-with_amatrix(policy = NULL, precision = NULL, code)
+with_amatrix(policy = NULL, precision = NULL, code, wrap = FALSE)
 }
 \arguments{
 \item{policy}{Optional temporary policy. Must be one of
@@ -15,6 +15,13 @@ or \code{"arrayfire"}.}
 \code{"strict"} or \code{"fast"}.}
 
 \item{code}{Expression to evaluate under the temporary defaults.}
+
+\item{wrap}{If \code{TRUE}, evaluate \code{code} in a local scope where
+\code{Matrix()}, \code{sparseMatrix()}, \code{rsparsematrix()}, \code{bandSparse()} and
+\code{bdiag()} automatically wrap general double dense and compressed-column
+results. Other storage classes and explicitly qualified calls such as
+\code{Matrix::Matrix()} retain their Matrix behavior. Assignments in the
+block stay local. Return the objects you want to keep from the block.}
 }
 \value{
 The result of evaluating \code{code}.
@@ -27,6 +34,10 @@ previous values on exit, even when \code{code} errors.
 \examples{
 with_amatrix(policy = "auto", precision = "fast", {
   adgeMatrix(matrix(1:4, nrow = 2))
+})
+product <- with_amatrix(precision = "fast", wrap = TRUE, code = {
+  x <- Matrix(matrix(1:6, 3), sparse = FALSE)
+  crossprod(x)
 })
 
 }

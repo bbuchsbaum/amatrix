@@ -29,6 +29,13 @@ test_that("every exported function follows the naming policy", {
     "band", "isDiagonal", "isTriangular", "pack", "unpack", "symmpart", "skewpart",
     "expand", "expm", "Schur", "BunchKaufman", "KhatriRao", "fac2sparse", "spMatrix",
     "condest", "qrR", "updown", "readHB", "dmperm", "diagN2U", "diagU2N", "isLDL", "onenormest", "Hilbert",
+    "rowScale", "colScale", "dimScale", "fac2Sparse", "facmul", "mat2triplet", "anyDuplicatedT",
+    "qr2rankMatrix", "invPerm", "MatrixClass", "T2graph", "graph2T",
+    "formatSparseM", "formatSpMatrix", "printSpMatrix", "printSpMatrix2", "abIseq", "abIseq1", "rep2abI",
+    "Matrix.Version",
+    "aggregateT", "asUniqueT", "isUniqueT",
+    "expand1", "expand2",
+    "asPerm", "invertPerm", "isPerm", "signPerm",
     "%&%",
     # classes, constructors and coercions
     "adgeMatrix", "adgCMatrix", "as_adgeMatrix", "as_adgCMatrix",
