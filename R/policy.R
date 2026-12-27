@@ -328,8 +328,15 @@ with_amatrix <- function(policy = NULL, precision = NULL, code, wrap = FALSE) {
   constructors <- list(Matrix = Matrix::Matrix, sparseMatrix = Matrix::sparseMatrix,
                        rsparsematrix = Matrix::rsparsematrix, bandSparse = Matrix::bandSparse,
                        bdiag = Matrix::bdiag)
-  scope <- lapply(constructors, .amatrix_scoped_constructor)
   caller <- parent.frame()
+  scope <- list()
+  for (name in names(constructors)) {
+    fn <- get0(name, envir = caller, mode = "function")
+    make <- constructors[[name]]
+    if (is.null(fn) || identical(fn, make)) {
+      scope[[name]] <- if (name == "Matrix") .amatrix_scoped_matrix else .amatrix_scoped_constructor(make)
+    }
+  }
   ops <- .amatrix_scoped_ops()
   for (name in names(ops)) {
     # Respect a caller's own function, including a local operator.
@@ -342,17 +349,37 @@ with_amatrix <- function(policy = NULL, precision = NULL, code, wrap = FALSE) {
   eval(substitute(code), envir = scope, enclos = caller)
 }
 
+.amatrix_wrap_general <- function(value) {
+  # Preserve specialized symmetric, triangular, diagonal, logical and
+  # pattern classes chosen by the installed Matrix version.
+  switch(class(value)[[1L]],
+         dgeMatrix = new_adgeMatrix(value),
+         dgCMatrix = new_adgCMatrix(value),
+         value)
+}
+
 .amatrix_scoped_constructor <- function(make) {
   force(make)
-  function(...) {
-    value <- make(...)
-    # Keep the storage choice made by Matrix, including specialized
-    # symmetric, triangular, diagonal, logical and pattern classes.
-    switch(class(value)[[1L]],
-           dgeMatrix = new_adgeMatrix(value),
-           dgCMatrix = new_adgCMatrix(value),
-           value)
+  function(...) .amatrix_wrap_general(make(...))
+}
+
+.amatrix_scoped_matrix <- function(data = NA, ..., sparse = NULL) {
+  # Plain rectangular numeric matrices cannot have specialized square
+  # storage. For a square input require entries on both sides of the
+  # diagonal and use the same symmetry test as Matrix, including tolerance.
+  if (!...length() && !is.object(data) && is.matrix(data) &&
+      (is.double(data) || is.integer(data)) && length(data) > 1L &&
+      (identical(sparse, FALSE) ||
+       (is.null(sparse) && 2 * Matrix::nnzero(data, na.counted = TRUE) > length(data)))) {
+    n <- nrow(data)
+    if (n != ncol(data) ||
+        (isTRUE(data[2L] != 0) && isTRUE(data[n + 1L] != 0) && !base::isSymmetric(data))) {
+      return(new_adgeMatrix(data))
+    }
   }
+  # Forward positional arguments unchanged, including a positional sparse.
+  value <- if (missing(sparse)) Matrix::Matrix(data, ...) else Matrix::Matrix(data, ..., sparse = sparse)
+  .amatrix_wrap_general(value)
 }
 
 # These shortcuts use exactly the same policy, validity, and residency

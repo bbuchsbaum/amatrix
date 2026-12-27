@@ -85,3 +85,34 @@ test_that("scoped products and summaries honor user-defined functions", {
     c(rowSums(x), crossprod(x), x %*% x)
   }), c("custom sums", "custom product", "custom operator"))
 })
+
+test_that("scoped Matrix inputs preserve structural and numerical storage choices", {
+  set.seed(6180)
+  general <- matrix(rnorm(16), 4L)
+  named <- matrix(1:6, 2L, dimnames = list(rows = letters[1:2], cols = LETTERS[1:3]))
+  # These almost equal entries must still produce symmetric storage.
+  close <- matrix(c(1, 2 + 1e-15, 2, 3), 2L)
+  lower <- general
+  lower[upper.tri(lower)] <- 0
+  for (data in list(general, named, unname(named), close, lower, t(lower), diag(3),
+                    matrix(1, 1, 1), matrix(1:3, ncol = 1), matrix(1:3, nrow = 1),
+                    matrix(numeric(), 0, 4), matrix(0, 3, 4), matrix(TRUE, 2, 3),
+                    matrix(c(0, 1, 2, 0, 0, 1), 2), matrix(c(NA, Inf, -Inf, 2), 2))) {
+    for (sp in list(NULL, TRUE, FALSE)) {
+      ref <- Matrix::Matrix(data, sparse = sp)
+      out <- with_amatrix(policy = "cpu", wrap = TRUE, code = Matrix(data, sparse = sp))
+      expect_identical(amatrix_materialize_host(out), ref)
+      expect_identical(is(out, "adgeMatrix"), is(ref, "dgeMatrix"))
+      expect_identical(is(out, "adgCMatrix"), is(ref, "dgCMatrix"))
+    }
+  }
+  with_amatrix(policy = "cpu", wrap = TRUE, code = {
+    expect_identical(amatrix_materialize_host(Matrix(named)), Matrix::Matrix(named))
+    expect_identical(amatrix_materialize_host(Matrix(sparse = FALSE, data = general)),
+                     Matrix::Matrix(general, sparse = FALSE))
+    expect_identical(amatrix_materialize_host(Matrix(1:6, 2, 3, TRUE, NULL, FALSE)),
+                     Matrix::Matrix(1:6, 2, 3, TRUE, NULL, FALSE))
+    expect_identical(amatrix_materialize_host(Matrix(named, dimnames = list(NULL, NULL))),
+                     Matrix::Matrix(named, dimnames = list(NULL, NULL)))
+  })
+})

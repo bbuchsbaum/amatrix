@@ -97,6 +97,15 @@ for (name in intersect(generics, api)) {
 }
 
 wrapped <- with_amatrix(policy = "cpu", precision = "strict", wrap = TRUE, code = {
+  # Check the installed version's tolerances, triangular expansion, default
+  # density choice and named general inputs before comparing operations.
+  for (input in list(matrix(c(1, 2, 2 + 1e-15, 3), 2L), diag(4),
+                     matrix(c(1, 2, 0, 3), 2L), matrix(c(0, 1, 0, 0, 0, 0), 2L),
+                     matrix(1:6, 2L, dimnames = list(r = letters[1:2], c = LETTERS[1:3])))) {
+    stopifnot(identical(amatrix_materialize_host(Matrix(input)), Matrix::Matrix(input)),
+              identical(amatrix_materialize_host(Matrix(input, sparse = FALSE)),
+                        Matrix::Matrix(input, sparse = FALSE)))
+  }
   x <- Matrix(as.matrix(M), sparse = FALSE)
   y <- sparseMatrix(i = c(1, 2, 2, 3), j = c(1, 1, 2, 3), x = c(2, 4, 1, 3))
   stopifnot(is(x, "adgeMatrix"), is(y, "adgCMatrix"),
