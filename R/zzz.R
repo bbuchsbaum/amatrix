@@ -2,6 +2,10 @@
 .amatrix_state$backends <- new.env(parent = emptyenv())
 .amatrix_state$default_policy <- "auto"
 .amatrix_state$default_precision <- "strict"
+# Scoped and session-wide fast precision share the same sparse threshold.
+# Only automatically selected MLX objects can opt into a second backend.
+# No driver is loaded here.
+.amatrix_state$auto_spmm <- c(nnz = 1000000L, width = 64L)
 .amatrix_state$residency <- new.env(parent = emptyenv())
 .amatrix_state$resident_owners <- new.env(parent = emptyenv())
 .amatrix_state$model_cache <- new.env(parent = emptyenv())

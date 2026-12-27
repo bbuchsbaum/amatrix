@@ -21,3 +21,23 @@ test_that("rectangular MLX products survive chained views and input release", {
   expect_equal(b$resident_materialize("layout-s"), crossprod(p, x), tolerance = 1e-4)
   expect_equal(b$resident_materialize("layout-t"), crossprod(p, x) %*% y, tolerance = 1e-4)
 })
+
+test_that("large uploads own their data until the last MLX view is read", {
+  skip_if_not(amatrix_mlx_is_available(), "MLX GPU unavailable")
+  b <- amatrix_mlx_backend()
+  set.seed(2042)
+  keys <- c("upload-x", "upload-t")
+  on.exit(for (key in keys) b$resident_drop(key), add = TRUE)
+  # Both the whole-page managed path and the odd-length copying path.
+  for (n in c(512L, 513L)) {
+    x <- matrix(rnorm(n * 384), n, 384)
+    expected <- t(x)
+    b$resident_store(keys[1L], x)
+    x[] <- 0
+    b$transpose_resident(keys[1L], keys[2L])
+    view <- b$resident_view(keys[2L], dim(expected))
+    for (key in keys) b$resident_drop(key)
+    invisible(gc())
+    expect_equal(as.numeric(view), as.numeric(expected), tolerance = 1e-6)
+  }
+})

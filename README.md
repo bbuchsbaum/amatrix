@@ -3,6 +3,7 @@
 <!-- badges: start -->
 [![Lifecycle: experimental](https://img.shields.io/badge/lifecycle-experimental-orange.svg)](https://lifecycle.r-lib.org/articles/stages.html#experimental)
 [![R-CMD-check](https://github.com/bbuchsbaum/amatrix/actions/workflows/R-CMD-check.yaml/badge.svg)](https://github.com/bbuchsbaum/amatrix/actions/workflows/R-CMD-check.yaml)
+[![Matrix compatibility](https://github.com/bbuchsbaum/amatrix/actions/workflows/matrix-compatibility.yaml/badge.svg)](https://github.com/bbuchsbaum/amatrix/actions/workflows/matrix-compatibility.yaml)
 [![amatrix status badge](https://bbuchsbaum.r-universe.dev/badges/amatrix)](https://bbuchsbaum.r-universe.dev/amatrix)
 <!-- badges: end -->
 
@@ -47,8 +48,9 @@ fit_fast <- am_many_lm(X_fast, Y, method = "qr", cache = TRUE)
 ## Using existing Matrix code
 
 For common dense and sparse workflows, replace `library(Matrix)` with
-`library(amatrix)`. The constructors use Matrix's own storage rules. A
-script can keep its existing constructors, indexing and factorization calls.
+`library(amatrix)`. The package re-exports Matrix's constructors and
+helpers, including those specific to the installed Matrix version. Plain
+constructors preserve the original classes and continue to run Matrix code.
 
 ```r
 library(amatrix)
@@ -78,21 +80,27 @@ Inside this block, unqualified calls to `Matrix`, `sparseMatrix`,
 compressed-column results. Assignments stay local. Structured matrices
 and explicit calls such as `Matrix::Matrix()` keep their original classes.
 For an existing object, use `as_adgCMatrix(X)` or `as_adgeMatrix(X)` once.
-On CPU, sparse self cross-products stay sparse, and a lazy dense transpose
-lets `rowSums(t(X_dense))` sum columns without building a transposed copy.
+Put the block around the whole calculation, including any loops. Local
+versions of `%*%`, `crossprod`, `tcrossprod`, row and column sums and means
+save repeated method lookup on eligible inputs. Other arguments and
+classes go through the original generic. Functions defined outside the
+block keep their own lexical scope.
 
 The package still depends on Matrix. See `help("matrix-exports")` for the
-re-exported functions. Use `Matrix::` for other Matrix helpers. Code that
-checks exact classes should keep the original constructors. For example,
+re-exported functions. Code that checks exact classes should keep the
+original constructors. For example,
 a wrapped dense cross-product returns an `adgeMatrix`, while Matrix can
-return a symmetric `dpoMatrix`. The wrapped result stores both triangles.
+return a symmetric `dpoMatrix`. On CPU, large self-products can use the
+upper triangle until an operation needs the full matrix. Sparse pairs
+stay compressed. Use `amatrix_materialize_host()` to get a regular
+`dgeMatrix` or `dgCMatrix` from a wrapped result.
 
 To compare preconstructed inputs on your machine, install the package and
 run `Rscript tools/benchmark-matrix-core.R --paired --tiny` with the
-optional `bench` package installed. The script compares values and reports
-median microseconds and R allocation bytes for seven sizes. To measure
-automatic selection, device reuse and host downloads in a fresh session,
-run `Rscript --vanilla -e 'source("tools/benchmark-matrix-routing.R")'`.
+optional `bench` package installed. Add `--scoped` to time a single
+`with_amatrix(wrap = TRUE)` block and `--auto` to permit float32. See the
+[measured timings and limits](planning_docs/quality-tracking.md#36-cpu-comparison-with-matrix)
+for the test conditions and the separate GPU comparison.
 
 ## How does backend selection work?
 
@@ -105,6 +113,27 @@ amatrix_explain(X_am, "qr")
 ```
 
 If no accelerator backend is available, the same code still runs on CPU.
+
+Use `with_amatrix(precision = "fast", wrap = TRUE, code = {...})` for a
+single calculation or call `amatrix_use_gpu()` once for new wrapped
+objects throughout a session. On Apple Silicon with MLX and Metal installed,
+MLX can run dense products and Metal can run sparse-by-dense products.
+When amatrix selects MLX, it probes Metal on demand for sparse inputs with
+at least one million stored entries and at least 64 output columns. A specific
+backend request, a disabled driver or a live device binding takes priority.
+Check `amatrix_backend_plan(X, "matmul", Y)` before the call and
+`amatrix_residency_info(result)` afterwards.
+
+MLX can keep intermediate results on device until R reads the values.
+`options(amatrix.defer_host = FALSE)` requests eager downloads. After an
+in-place write through a resident handle, read the updated object with
+`as.matrix()` or `amatrix_materialize_host()`. A raw slot can still contain
+the previous host data.
+
+On Apple Silicon, CPU kernels can reuse up to 64 MiB of idle output
+storage after garbage collection. Check `amatrix_memory_stats()$cpu_workspace`,
+release idle storage with `amatrix_gc()`, or disable reuse with
+`options(amatrix.cpu_workspace_mb = 0)`.
 
 For library code, the default per-object path is to wrap at the boundary with `mode = "fast"` and then keep the rest of the code generic:
 

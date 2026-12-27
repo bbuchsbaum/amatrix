@@ -12,6 +12,7 @@
 #ifdef HAVE_MLXC
 #include <mlx/c/mlx.h>
 #include <mlx/c/linalg.h>
+#include <unistd.h>
 
 extern bool amatrix_mlx_has_device(void);
 
@@ -928,13 +929,27 @@ static mlx_array amatrix_mlx_matrix_from_r_layout(SEXP x, bool column_major) {
   int ncol = INTEGER(dim)[1];
   int shape[2] = {column_major ? ncol : nrow, column_major ? nrow : ncol};
   size_t size = (size_t)nrow * (size_t)ncol;
-  float* buffer = (float*) R_alloc(size, sizeof(float));
+  const double *data = REAL(x);
 
+  /* For large, whole-page uploads Metal can wrap the cast buffer directly.
+   * Resolve the R pointer before allocating native memory. MLX owns the new
+   * buffer, including any transposed views, and can call free on any thread.
+   * Never lend it R storage. Use the copying path for other shapes. */
+  if (column_major && size >= 65536) {
+    long page = sysconf(_SC_PAGESIZE);
+    void *aligned = NULL;
+    if (page > 0 && (size * sizeof(float)) % (size_t) page == 0 &&
+        posix_memalign(&aligned, (size_t) page, size * sizeof(float)) == 0) {
+      float *values = aligned;
+      for (size_t i = 0; i < size; ++i) values[i] = (float) data[i];
+      return mlx_array_new_data_managed(aligned, shape, 2, MLX_FLOAT32, free);
+    }
+  }
+  float* buffer = (float*) R_alloc(size, sizeof(float));
   if (column_major) {
-    const double *data = REAL(x);
     for (size_t i = 0; i < size; ++i) buffer[i] = (float) data[i];
   } else {
-    copy_r_to_row_major_float(buffer, REAL(x), nrow, ncol);
+    copy_r_to_row_major_float(buffer, data, nrow, ncol);
   }
   return mlx_array_new_data(buffer, shape, 2, MLX_FLOAT32);
 }

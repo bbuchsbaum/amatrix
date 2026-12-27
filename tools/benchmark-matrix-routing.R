@@ -6,15 +6,18 @@
 suppressPackageStartupMessages(library(amatrix))
 if (!requireNamespace("bench", quietly = TRUE)) stop("Install bench to run this script")
 
-measure_route <- function(n, scenario, repetitions, width = n) {
-  a <- Matrix(matrix(rnorm(n * n), n), sparse = FALSE)
+measure_route <- function(n, scenario, repetitions, width = n, sparse_nnz = 0L) {
+  a <- if (sparse_nnz > 0L) {
+    Matrix::rsparsematrix(n, n, nnz = sparse_nnz)
+  } else Matrix(matrix(rnorm(n * n), n), sparse = FALSE)
   b <- Matrix(matrix(rnorm(n * width), n), sparse = FALSE)
   inputs <- with_amatrix(wrap = TRUE, code = {
-    list(Matrix(as.matrix(a), sparse = FALSE), Matrix(as.matrix(b), sparse = FALSE))
+    list(if (sparse_nnz > 0L) as_adgCMatrix(a) else Matrix(as.matrix(a), sparse = FALSE),
+         Matrix(as.matrix(b), sparse = FALSE))
   })
   x <- inputs[[1L]]
   y <- inputs[[2L]]
-  stopifnot(is(x, "adgeMatrix"), is(y, "adgeMatrix"))
+  stopifnot(is(x, if (sparse_nnz > 0L) "adgCMatrix" else "adgeMatrix"), is(y, "adgeMatrix"))
   release <- function() {
     amatrix_release_resident(x)
     amatrix_release_resident(y)
@@ -63,7 +66,7 @@ measure_route <- function(n, scenario, repetitions, width = n) {
              planned = plan$chosen, path = plan$chosen_path, result_device = device,
              fallbacks = nrow(amatrix_fallback_log()), relative_error,
              Matrix_ms = 1000 * median(native), amatrix_ms = 1000 * median(auto),
-             speedup = median(native / auto), wins = sum(auto < native), repetitions)
+             speedup = median(native / auto), wins = sum(auto < native), repetitions, sparse_nnz)
 }
 
 benchmark_routing <- function() {
@@ -76,9 +79,20 @@ benchmark_routing <- function() {
   # Supply AMATRIX_ROUTE_WIDTHS=1,8,64,256,512,1024 for cold rectangular
   # products as well as the standard square cases.
   widths <- as.integer(strsplit(Sys.getenv("AMATRIX_ROUTE_WIDTHS"), ",")[[1]])
-  stopifnot(all(sizes > 1L), all(widths > 0L))
+  # For compressed-by-dense products use AMATRIX_ROUTE_SIZES=4096,
+  # AMATRIX_ROUTE_SPARSE_NNZ=1000000 and AMATRIX_ROUTE_WIDTHS=1,16,64,256.
+  sparse_nnz <- as.integer(Sys.getenv("AMATRIX_ROUTE_SPARSE_NNZ", "0"))
+  stopifnot(all(sizes > 1L), all(widths > 0L), sparse_nnz >= 0L,
+            all(sparse_nnz <= as.double(sizes)^2))
+  if (sparse_nnz > 0L && !length(widths)) widths <- c(1L, 16L, 64L, 256L)
   results <- lapply(sizes, function(n) {
     message("Measuring ", n, " x ", n)
+    if (sparse_nnz > 0L) {
+      return(do.call(rbind, lapply(widths, function(w) {
+        rbind(measure_route(n, "cold", 9L, w, sparse_nnz),
+              measure_route(n, "reuse", 9L, w, sparse_nnz))
+      })))
+    }
     square <- lapply(c("cold", "reuse", "chain", "gram"), function(scenario) {
       measure_route(n, scenario, if (n < 512) 101L else 9L)
     })

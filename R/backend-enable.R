@@ -153,11 +153,6 @@ amatrix_use_gpu <- function(backend = NULL, quiet = FALSE) {
     }
 
     amatrix_set_default_precision("fast")
-    # Only an unpinned GPU opt-in enables a second device implementation.
-    # Do not load or probe it until a qualifying sparse product is planned.
-    .amatrix_state$auto_spmm <- if (is.null(backend) && identical(name, "mlx")) {
-      c(nnz = 1000000L, width = 64L)
-    }
     if (!is.null(backend)) {
       amatrix_set_default_policy(backend)
     }
