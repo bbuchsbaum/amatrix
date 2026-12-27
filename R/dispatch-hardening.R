@@ -116,6 +116,12 @@ setMethod("crossprod",  signature(x = "matrix",  y = "adgCMatrix"), function(x, 
 })
 #' @noRd
 setMethod("crossprod",  signature(x = "numeric", y = "adgCMatrix"), function(x, y, ...) {
+  # Some Matrix releases expand this to an outer product, others reject
+  # it. Converting x to a column first would hard-code the latter behavior.
+  if (y@Dim[1L] == 1L && length(x) != 1L && .amatrix_cpu_first(y) &&
+      is.null(.amatrix_resident_entry(y))) {
+    return(.amatrix_wrap_computed(y, Matrix::crossprod(x, amatrix_materialize_host(y), ...)))
+  }
   am_crossprod(.amatrix_wrap_for_sparse_rhs(x, y, vector_as = "col"), y, ...)
 })
 #' @noRd

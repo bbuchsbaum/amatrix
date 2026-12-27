@@ -1,0 +1,63 @@
+name: Matrix compatibility
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/matrix-compatibility.yaml'
+      - 'tools/check-matrix-compatibility.R'
+      - 'R/**'
+      - 'src/**'
+      - 'DESCRIPTION'
+      - 'NAMESPACE'
+  pull_request:
+    branches: [main, master]
+
+permissions:
+  contents: read
+
+jobs:
+  matrix-compatibility:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    name: ${{ matrix.os }} / R ${{ matrix.pair.r }} / Matrix ${{ matrix.pair.version }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        pair:
+          - {r: '4.3.3', version: '1.6-5'}
+          - {r: '4.5.1', version: '1.7-3'}
+          - {r: 'release', version: 'current'}
+        include:
+          - os: ubuntu-latest
+            pair: {r: '4.3.3', version: '1.5-4.1'}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: r-lib/actions/setup-r@v2
+        with:
+          r-version: ${{ matrix.pair.r }}
+      - name: Select and verify Matrix
+        shell: Rscript {0}
+        env:
+          MATRIX_VERSION: ${{ matrix.pair.version }}
+        run: |
+          requested <- Sys.getenv("MATRIX_VERSION")
+          repo <- "https://cloud.r-project.org"
+          if (requested == "current") {
+            requested <- available.packages(repos = repo, type = "source")["Matrix", "Version"]
+            url <- sprintf("%s/src/contrib/Matrix_%s.tar.gz", repo, requested)
+          } else {
+            url <- sprintf("%s/src/contrib/Archive/Matrix/Matrix_%s.tar.gz", repo, requested)
+          }
+          if (!identical(packageDescription("Matrix")$Version, requested)) {
+            install.packages(url, repos = NULL, type = "source")
+          }
+          stopifnot(identical(packageDescription("Matrix")$Version, requested))
+          message("Selected Matrix ", requested, " in ", find.package("Matrix"))
+      - name: Install amatrix against the selected Matrix
+        run: R CMD INSTALL --preclean .
+      - name: Compare installed packages in clean sessions
+        run: Rscript --vanilla tools/check-matrix-compatibility.R
