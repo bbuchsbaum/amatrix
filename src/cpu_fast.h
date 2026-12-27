@@ -25,6 +25,7 @@ SEXP am_cpu_arith(SEXP state, SEXP x, SEXP y, SEXP op);
 SEXP am_cpu_reduce(SEXP state, SEXP x, SEXP op);
 SEXP am_cpu_columns(SEXP state, SEXP x, SEXP j, SEXP drop);
 SEXP am_cpu_read(SEXP state, SEXP x, SEXP diagonal);
+SEXP am_host_matrix(SEXP data, SEXP dim, SEXP names);
 SEXP am_buffer_pool(void);
 SEXP am_buffer_stats(SEXP pool, SEXP clear);
 SEXP am_buffer_acquire(SEXP pool, R_xlen_t n);

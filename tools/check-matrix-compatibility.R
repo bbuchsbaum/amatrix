@@ -258,6 +258,14 @@ local({
   h <- matrix(rnorm(256L^2), 256L)
   x <- adgeMatrix(h, mode = "exact")
   keep <- (x %*% x)@x
+  base_copy <- as.matrix(x * 2)
+  view <- as.matrix(x)
+  view[1L] <- -900
+  stopifnot(identical(as.matrix(x), h))
+  other <- as.matrix(x)
+  changed <- x
+  changed@x[2L] <- 900
+  stopifnot(identical(other, h), identical(unserialize(serialize(view, NULL)), view))
   g <- crossprod(x)
   saved <- serialize(g, NULL)
   rm(g)
@@ -267,6 +275,7 @@ local({
   z <- x * 3
   stopifnot(amatrix_memory_stats()$cpu_workspace$reuses > stats$reuses)
   compare(keep, as.vector(h %*% h))
+  stopifnot(identical(base_copy, h * 2))
   compare(as.matrix(unserialize(saved)), crossprod(h))
   amatrix_gc()
   stopifnot(amatrix_memory_stats()$cpu_workspace$bytes == 0)

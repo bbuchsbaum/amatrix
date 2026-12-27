@@ -57,6 +57,12 @@ Convert \code{adgeMatrix}, \code{adgCMatrix}, or \code{aTransposeView}
 objects to base R \code{matrix}, numeric vector, or array by
 materializing the host copy.
 }
+\details{
+For a large dense result, \code{as.matrix()} finishes any pending
+download and can share the host values for reading. A request for
+writable storage gets a private copy. Editing the returned matrix
+leaves the original object unchanged.
+}
 \examples{
 A <- adgeMatrix(matrix(1:6, 2, 3))
 as.matrix(A)

@@ -5,6 +5,7 @@
 
 extern void am_deferred_init(DllInfo *dll);
 extern void am_buffer_init(DllInfo *dll);
+extern void am_host_matrix_init(DllInfo *dll);
 extern void am_gram_init(DllInfo *dll);
 extern SEXP am_deferred_placeholder(SEXP length);
 extern SEXP am_force_host(SEXP data);
@@ -30,6 +31,7 @@ static const R_CallMethodDef call_methods[] = {
   {"am_cpu_reduce", (DL_FUNC) &am_cpu_reduce, 3},
   {"am_cpu_columns", (DL_FUNC) &am_cpu_columns, 4},
   {"am_cpu_read", (DL_FUNC) &am_cpu_read, 3},
+  {"am_host_matrix", (DL_FUNC) &am_host_matrix, 3},
   {NULL, NULL, 0}
 };
 
@@ -38,6 +40,7 @@ void R_init_amatrix(DllInfo *dll) {
   am_deferred_init(dll);
   am_gram_init(dll);
   am_buffer_init(dll);
+  am_host_matrix_init(dll);
   R_registerRoutines(dll, NULL, call_methods, NULL, NULL);
   R_useDynamicSymbols(dll, FALSE);
 }

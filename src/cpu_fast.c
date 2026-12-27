@@ -650,17 +650,8 @@ SEXP am_cpu_read(SEXP state, SEXP x, SEXP diagonal) {
     am_view a;
     if (!builtin_cpu(state, x, R_NilValue, R_NilValue, NULL) ||
         !view(x, &a) || a.p != R_NilValue) return R_NilValue;
+    if (diagonal == R_NilValue) return am_host_matrix(a.data, a.dim, a.names);
     SEXP rows = VECTOR_ELT(a.names, 0), cols = VECTOR_ELT(a.names, 1);
-    if (diagonal == R_NilValue) {
-        SEXP ans = PROTECT(Rf_allocMatrix(REALSXP, a.nr, a.nc));
-        if (XLENGTH(a.data))
-            memcpy(REAL(ans), REAL(a.data), (size_t) XLENGTH(a.data) * sizeof(double));
-        if (rows != R_NilValue || cols != R_NilValue ||
-            Rf_getAttrib(a.names, R_NamesSymbol) != R_NilValue)
-            Rf_setAttrib(ans, R_DimNamesSymbol, a.names);
-        UNPROTECT(1);
-        return ans;
-    }
     if (TYPEOF(diagonal) != LGLSXP || XLENGTH(diagonal) != 1 ||
         LOGICAL(diagonal)[0] == NA_LOGICAL) return R_NilValue;
     int named = LOGICAL(diagonal)[0] && (rows != R_NilValue || cols != R_NilValue);

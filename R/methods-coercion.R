@@ -4,6 +4,11 @@
 #' objects to base R \code{matrix}, numeric vector, or array by
 #' materializing the host copy.
 #'
+#' For a large dense result, \code{as.matrix()} finishes any pending
+#' download and can share the host values for reading. A request for
+#' writable storage gets a private copy. Editing the returned matrix
+#' leaves the original object unchanged.
+#'
 #' @param x An \code{adgeMatrix}, \code{adgCMatrix}, or
 #'   \code{aTransposeView}.
 #' @param ... Further arguments passed to the corresponding base R
@@ -27,6 +32,7 @@ as.matrix.adgeMatrix <- function(x, ...) {
     if (!is.null(value)) return(value)
   }
   host <- amatrix_materialize_host(x)
+  if (!...length()) return(.Call(am_host_matrix, host@x, host@Dim, host@Dimnames))
   base::as.matrix(host, ...)
 }
 #' @rdname coerce-methods
