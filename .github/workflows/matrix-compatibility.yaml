@@ -52,12 +52,21 @@ jobs:
           } else {
             url <- sprintf("%s/src/contrib/Archive/Matrix/Matrix_%s.tar.gz", repo, requested)
           }
+          if (Sys.getenv("MATRIX_VERSION") == "current" &&
+              .Platform$pkgType != "source" &&
+              !identical(packageDescription("Matrix")$Version, requested)) {
+            # CRAN builds Matrix with its own SuiteSparse toolchain. Prefer
+            # the binary when available on macOS and Windows.
+            install.packages("Matrix", repos = repo, type = "binary")
+          }
           if (!identical(packageDescription("Matrix")$Version, requested)) {
             install.packages(url, repos = NULL, type = "source")
           }
           stopifnot(identical(packageDescription("Matrix")$Version, requested))
           message("Selected Matrix ", requested, " in ", find.package("Matrix"))
       - name: Install amatrix against the selected Matrix
+        # PowerShell resolves R to Invoke-History on Windows.
+        shell: bash
         run: R CMD INSTALL --preclean .
       - name: Compare installed packages in clean sessions
         run: Rscript --vanilla tools/check-matrix-compatibility.R
