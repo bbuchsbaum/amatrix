@@ -529,6 +529,7 @@ amatrix_benchmark_report <- function(baseline_path = file.path("tools", "baselin
   # Sparse products are gated by the backends' own nnz thresholds.
   if (!inherits(x, "adgeMatrix")) return(TRUE)
   check_shape <- FALSE
+  managed <- FALSE
   if (op %in% .amatrix_transfer_bound_ops) {
     min_elements <- Inf
   } else if (identical(.amatrix_host_blas_class(), "optimized")) {
@@ -536,8 +537,10 @@ amatrix_benchmark_report <- function(baseline_path = file.path("tools", "baselin
     # amortize their uploads only for larger inputs.
     if (op %in% c("svd", "chol")) min_elements <- Inf
     if (op %in% c("matmul", "crossprod", "tcrossprod", "solve")) {
-      min_elements <- max(min_elements, 2097152)
       check_shape <- op != "solve"
+      managed <- check_shape && backend_name == "mlx" &&
+        isTRUE(attr(.amatrix_state$backends$mlx$supports, "amatrix.mlx.managed_upload"))
+      min_elements <- max(min_elements, if (managed) 1250000 else 2097152)
     }
   }
 
@@ -561,14 +564,21 @@ amatrix_benchmark_report <- function(baseline_path = file.path("tools", "baselin
   rhs <- .amatrix_rhs_dims(y)
   n <- if (is.null(y)) m else rhs[if (op == "tcrossprod") 1L else 2L]
 
-  # Charge separately for launching a cold operation and for transferring
-  # its inputs and output. The M3 Max crossover for 1536--3072 row products
-  # was about 300M multiply-adds plus 224 per transferred element. A self
-  # product uploads just one input. Explicit calibration takes precedence.
+  # A self product uploads just one input. Matrix's symmetric kernel only
+  # computes one triangle. Charge that saving only for unary Gram products.
   self <- is.null(y) || (inherits(y, "aMatrix") && identical(x@object_id, y@object_id))
   transferred <- m * k + m * n + if (self) 0 else k * n
-  worth_upload <- min(m, k, n) > 1 &&
-    (backend_name != "mlx" || m * k * n >= 3e8 + 224 * transferred)
+  work <- m * k * n
+  worth_upload <- min(m, k, n) > 1
+  if (managed) {
+    # M3 Max cold timings including the final host read. Require enough
+    # work both to launch and to cover the bytes moved (quality tracking 3.6).
+    if (is.null(y)) work <- work / 2
+    worth_upload <- worth_upload && work >= max(1.05e9, 200 * transferred)
+  } else if (backend_name == "mlx") {
+    # Older bridges copy both inputs a second time.
+    worth_upload <- worth_upload && work >= 3e8 + 224 * transferred
+  }
   if (!worth_upload && !self) {
     # Remember one exact pair of shapes alongside the general size rule.
     # Neither operand nor any computed data is retained.

@@ -124,17 +124,51 @@ test_that("replacing the CPU registration disables the native shortcut", {
   expect_identical(b$calls$rowSums, 1L)
 })
 
-test_that("MLX cold products must cover both launch and transfer costs", {
+test_that("MLX backends with copying uploads retain the conservative crossover", {
   local_cold_routing()
-  for (n in c(1536L, 2048L, 3072L)) {
-    a <- adgeMatrix(matrix(0, n, n), precision = "fast", backend = "mlx")
-    ok <- function(width) .amatrix_uncalibrated_ok(a, "matmul", "mlx", matrix(0, n, width))
-    expect_false(ok(256L))
-    expect_true(ok(512L))
-    expect_identical(ok(384L), n >= 2048L)
-    expect_identical(ok(320L), n >= 3072L)
-    expect_true(.amatrix_uncalibrated_ok(a, "crossprod", "mlx"))
-  }
+  amatrix_with_test_backend({
+    for (n in c(1536L, 2048L, 3072L)) {
+      a <- adgeMatrix(matrix(0, n, n), precision = "fast", backend = "mlx")
+      ok <- function(width) .amatrix_uncalibrated_ok(a, "matmul", "mlx", matrix(0, n, width))
+      expect_false(ok(256L))
+      expect_true(ok(512L))
+      expect_identical(ok(384L), n >= 2048L)
+      expect_identical(ok(320L), n >= 3072L)
+      expect_true(.amatrix_uncalibrated_ok(a, "crossprod", "mlx"))
+    }
+  }, backend = amatrix_test_backend(precision_modes = "fast"), name = "mlx")
+})
+
+test_that("managed uploads change the cold crossover only for the active registration", {
+  state <- local_cold_routing()
+  old <- amatrix_test_backend(precision_modes = "fast")
+  managed <- amatrix_test_backend(precision_modes = "fast")
+  attr(managed$supports, "amatrix.mlx.managed_upload") <- TRUE
+  ok <- function(x, y, op = "matmul") .amatrix_uncalibrated_ok(x, op, "mlx", y)
+  operand <- function(n, k = n) adgeMatrix(matrix(0, n, k), mode = "fast", backend = "mlx")
+  amatrix_with_test_backend({
+    x <- operand(1280L)
+    y <- operand(1280L)
+    expect_false(ok(x, y))
+    expect_true(is.list(state$cold_limits$matmul))
+    amatrix_with_test_backend({
+      expect_null(state$cold_limits$matmul)
+      expect_true(ok(x, y))
+      expect_false(ok(x, operand(1280L, 512L)))
+      expect_false(ok(x, NULL, "crossprod"))
+      expect_true(ok(operand(1408L), NULL, "crossprod"))
+      expect_false(ok(operand(1536L), operand(1536L, 320L)))
+      expect_true(ok(operand(1536L), operand(1536L, 448L)))
+      z <- operand(2048L)
+      expect_false(ok(z, operand(2048L, 192L)))
+      expect_true(ok(z, operand(2048L, 256L)))
+      withr::with_options(list(amatrix.uncalibrated_min_elements = 2^22), {
+        expect_false(ok(x, y))
+      })
+    }, backend = managed, name = "mlx")
+    expect_null(state$cold_limits$matmul)
+    expect_false(ok(x, y))
+  }, backend = old, name = "mlx")
 })
 
 test_that("an unrelated device buffer does not disable CPU kernels for the session", {

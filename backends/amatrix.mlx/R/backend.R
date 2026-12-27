@@ -973,11 +973,11 @@ amatrix_mlx_ewise_resident <- function(lhs_key, rhs, op, out_key, defer = FALSE)
 .amatrix_mlx_product_thresholds <- function() {
   list(
     matmul_min_dim = getOption("amatrix.mlx.matmul_min_dim", 512L),
-    # A square self-product needs one upload. With layout-preserving
-    # products and one download the measured crossover moved to 1536.
+    # A square self-product needs one upload. With a managed buffer and
+    # one download the measured crossover moved to 1408.
     # The core still applies calibration and rejects narrow cold shapes.
-    crossprod_min_dim = getOption("amatrix.mlx.crossprod_min_dim", 1536L),
-    tcrossprod_min_dim = getOption("amatrix.mlx.tcrossprod_min_dim", 1536L),
+    crossprod_min_dim = getOption("amatrix.mlx.crossprod_min_dim", 1408L),
+    tcrossprod_min_dim = getOption("amatrix.mlx.tcrossprod_min_dim", 1408L),
     qr_min_dim = getOption("amatrix.mlx.qr_min_dim", 256L),
     svd_min_dim = getOption("amatrix.mlx.svd_min_dim", 512L),
     rsvd_min_dim = getOption("amatrix.mlx.rsvd_min_dim", 512L),
@@ -1413,6 +1413,7 @@ amatrix_mlx_backend <- function() {
   )
   # Cold sparse support is limited to binary products above these bounds.
   attr(backend$supports, "amatrix.sparse_min_nnz") <- sparse_min_nnz
+  attr(backend$supports, "amatrix.mlx.managed_upload") <- TRUE
   backend
 }
 

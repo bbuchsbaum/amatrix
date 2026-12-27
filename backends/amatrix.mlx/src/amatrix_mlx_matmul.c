@@ -12,6 +12,7 @@
 #ifdef HAVE_MLXC
 #include <mlx/c/mlx.h>
 #include <mlx/c/linalg.h>
+#include <limits.h>
 #include <unistd.h>
 
 extern bool amatrix_mlx_has_device(void);
@@ -914,6 +915,36 @@ static SEXP amatrix_mlx_result_to_r_matrix(const mlx_array arr) {
   return out;
 }
 
+/* Metal can map a whole number of pages. For a partial final page keep the
+ * padding outside the logical array, using a contiguous slice and reshape.
+ * The caller has transferred ownership of the allocation to this function. */
+static mlx_array amatrix_mlx_upload(float *values, const int shape[2],
+                                    size_t size, size_t capacity) {
+  if (capacity == size)
+    return mlx_array_new_data_managed(values, shape, 2, MLX_FLOAT32, free);
+
+  memset(values + size, 0, (capacity - size) * sizeof(float));
+  mlx_stream stream;
+  if (!amatrix_mlx_gpu_stream_ok(&stream)) {
+    free(values);
+    error("mlx GPU stream is unavailable");
+  }
+  int len = (int) capacity, start = 0, stop = (int) size, stride = 1;
+  mlx_array raw = mlx_array_new_data_managed(values, &len, 1, MLX_FLOAT32, free);
+  mlx_array slice = mlx_array_new(), result = mlx_array_new();
+  int failed = !raw.ctx ||
+    mlx_slice(&slice, raw, &start, 1, &stop, 1, &stride, 1, stream) != 0 ||
+    mlx_reshape(&result, slice, shape, 2, stream) != 0;
+  mlx_stream_free(stream);
+  amatrix_mlx_free_array_if_needed(raw);
+  amatrix_mlx_free_array_if_needed(slice);
+  if (failed) {
+    amatrix_mlx_free_array_if_needed(result);
+    error("mlx failed to create a view of the uploaded matrix");
+  }
+  return result;
+}
+
 static mlx_array amatrix_mlx_matrix_from_r_layout(SEXP x, bool column_major) {
   amatrix_mlx_require_device();
   /* Plain dgeMatrix input is already column-major. Its @x slot can be
@@ -931,18 +962,21 @@ static mlx_array amatrix_mlx_matrix_from_r_layout(SEXP x, bool column_major) {
   size_t size = (size_t)nrow * (size_t)ncol;
   const double *data = REAL(x);
 
-  /* For large, whole-page uploads Metal can wrap the cast buffer directly.
-   * Resolve the R pointer before allocating native memory. MLX owns the new
-   * buffer, including any transposed views, and can call free on any thread.
-   * Never lend it R storage. Use the copying path for other shapes. */
+  /* Resolve the R pointer before allocating native memory. MLX owns the
+   * cast buffer and can call free on any thread. Never lend it R storage. */
   if (column_major && size >= 65536) {
     long page = sysconf(_SC_PAGESIZE);
-    void *aligned = NULL;
-    if (page > 0 && (size * sizeof(float)) % (size_t) page == 0 &&
-        posix_memalign(&aligned, (size_t) page, size * sizeof(float)) == 0) {
-      float *values = aligned;
-      for (size_t i = 0; i < size; ++i) values[i] = (float) data[i];
-      return mlx_array_new_data_managed(aligned, shape, 2, MLX_FLOAT32, free);
+    if (page > 0) {
+      size_t block = (size_t) page / sizeof(float);
+      size_t capacity = ((size + block - 1) / block) * block;
+      void *aligned = NULL;
+      /* A padded slice must fit in a single MLX dimension. */
+      if ((capacity == size || capacity <= INT_MAX) &&
+          posix_memalign(&aligned, (size_t) page, capacity * sizeof(float)) == 0) {
+        float *values = aligned;
+        for (size_t i = 0; i < size; ++i) values[i] = (float) data[i];
+        return amatrix_mlx_upload(values, shape, size, capacity);
+      }
     }
   }
   float* buffer = (float*) R_alloc(size, sizeof(float));

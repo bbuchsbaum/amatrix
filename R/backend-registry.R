@@ -436,6 +436,9 @@ amatrix_register_backend <- function(name, backend, overwrite = FALSE) {
   }
 
   assign(name, backend, envir = .amatrix_state$backends)
+  # Uncalibrated thresholds depend on the active upload implementation.
+  # A backend can change under the same name, including after lazy discovery.
+  .amatrix_state$cold_limits <- new.env(hash = FALSE, parent = emptyenv())
   if (isTRUE(exists_already)) {
     calibration <- .amatrix_state$calibration
     if (!is.null(calibration)) {

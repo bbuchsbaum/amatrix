@@ -158,6 +158,7 @@ amatrix_with_test_backend <- function(code, backend = amatrix_test_backend(), na
   amatrix_register_backend(name, backend, overwrite = TRUE)
   .amatrix_backend_health_mark(name, "healthy", NULL)
   on.exit({
+    .amatrix_state$cold_limits <- new.env(hash = FALSE, parent = emptyenv())
     if (existed) {
       assign(name, previous, envir = registry)
     } else if (exists(name, envir = registry, inherits = FALSE)) {

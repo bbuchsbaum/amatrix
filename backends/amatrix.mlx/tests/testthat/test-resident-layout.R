@@ -28,8 +28,8 @@ test_that("large uploads own their data until the last MLX view is read", {
   set.seed(2042)
   keys <- c("upload-x", "upload-t")
   on.exit(for (key in keys) b$resident_drop(key), add = TRUE)
-  # Both the whole-page managed path and the odd-length copying path.
-  for (n in c(512L, 513L)) {
+  # Small copying path, whole-page upload, and a partial final page.
+  for (n in c(17L, 512L, 513L)) {
     x <- matrix(rnorm(n * 384), n, 384)
     expected <- t(x)
     b$resident_store(keys[1L], x)

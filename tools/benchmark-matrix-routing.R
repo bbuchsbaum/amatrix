@@ -3,6 +3,8 @@
 # Compare normal Matrix syntax with a single session-level GPU opt-in.
 # Inputs are preconstructed on the host. Every result is read on the host
 # inside the timed region, even when intermediate products stay on device.
+# AMATRIX_ROUTE_AS_MATRIX=1 times as.matrix() for both packages, including
+# expansion of any symmetric storage. Otherwise read their numeric slots.
 suppressPackageStartupMessages(library(amatrix))
 if (!requireNamespace("bench", quietly = TRUE)) stop("Install bench to run this script")
 
@@ -26,19 +28,22 @@ measure_route <- function(n, scenario, repetitions, width = n, sparse_nnz = 0L) 
   chain <- scenario == "chain"
   gram <- scenario == "gram"
   cold <- scenario %in% c("cold", "gram")
+  full <- identical(Sys.getenv("AMATRIX_ROUTE_AS_MATRIX"), "1")
   plan_product <- function() {
     if (gram) amatrix_backend_plan(x, "crossprod") else amatrix_backend_plan(x, "matmul", y)
   }
   reference <- function() {
     z <- if (gram) crossprod(a) else a %*% b
     if (chain) z <- z %*% a
-    list(result = z, data = z@x)
+    list(result = z, data = if (full) as.matrix(z) else z@x)
   }
   run <- function() {
     z <- if (gram) crossprod(x) else x %*% y
     if (chain) z <- z %*% x
     # A raw slot may itself be lazy. Always pay for the final download.
-    data <- if (isTRUE(z@finalizer_env$host_view) || isTRUE(z@finalizer_env$host_deferred)) {
+    data <- if (full) {
+      as.matrix(z)
+    } else if (isTRUE(z@finalizer_env$host_view) || isTRUE(z@finalizer_env$host_deferred)) {
       amatrix_materialize_host(z)@x
     } else z@x
     list(result = z, data = data)
@@ -46,7 +51,7 @@ measure_route <- function(n, scenario, repetitions, width = n, sparse_nnz = 0L) 
   amatrix_fallback_log_reset()
   initial <- plan_product()
   # Matrix need only fill one triangle of a symmetric self-product.
-  ref <- if (gram) as.vector(as.matrix(reference()$result)) else reference()$data
+  ref <- if (!full && gram) as.vector(as.matrix(reference()$result)) else reference()$data
   warm <- run()
   relative_error <- sqrt(sum((warm$data - ref)^2) / sum(ref^2))
   stopifnot(is.finite(relative_error), relative_error < 1e-4)
@@ -66,7 +71,8 @@ measure_route <- function(n, scenario, repetitions, width = n, sparse_nnz = 0L) 
              planned = plan$chosen, path = plan$chosen_path, result_device = device,
              fallbacks = nrow(amatrix_fallback_log()), relative_error,
              Matrix_ms = 1000 * median(native), amatrix_ms = 1000 * median(auto),
-             speedup = median(native / auto), wins = sum(auto < native), repetitions, sparse_nnz)
+             speedup = median(native / auto), wins = sum(auto < native), repetitions, sparse_nnz,
+             output = if (full) "matrix" else "slot")
 }
 
 benchmark_routing <- function() {
