@@ -672,6 +672,7 @@ am_svd_factor <- function(X,
     v_am = v_am
   )
 
+  .amatrix_register_cleanup(X)
   .amatrix_cache_set(cache_key, factor)
   factor
 }

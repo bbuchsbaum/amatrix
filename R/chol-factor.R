@@ -188,6 +188,7 @@ am_chol_factor <- function(X) {
     backend = backend_name
   )
 
+  .amatrix_register_cleanup(X)
   .amatrix_cache_set(cache_key, factor_obj)
   factor_obj
 }

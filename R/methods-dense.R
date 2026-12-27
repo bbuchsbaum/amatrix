@@ -31,25 +31,25 @@
 #'   %*%,dgCMatrix,adgCMatrix-method %*%,dgeMatrix,adgCMatrix-method
 #'   %*%,matrix,adgCMatrix-method %*%,numeric,adgCMatrix-method
 NULL
-setMethod("%*%", signature(x = "adgeMatrix", y = "ANY"),       function(x, y) am_matmul(x, y))
+setMethod("%*%", signature(x = "adgeMatrix", y = "ANY"), am_matmul)
 #' @rdname matmul-methods
 #' @aliases %*%,adgeMatrix,matrix-method
-setMethod("%*%", signature(x = "adgeMatrix", y = "matrix"),    function(x, y) am_matmul(x, y))
+setMethod("%*%", signature(x = "adgeMatrix", y = "matrix"), am_matmul)
 #' @rdname matmul-methods
 #' @aliases %*%,adgeMatrix,Matrix-method
-setMethod("%*%", signature(x = "adgeMatrix", y = "Matrix"),    function(x, y) am_matmul(x, y))
+setMethod("%*%", signature(x = "adgeMatrix", y = "Matrix"), am_matmul)
 #' @rdname matmul-methods
 #' @aliases %*%,adgeMatrix,dgeMatrix-method
-setMethod("%*%", signature(x = "adgeMatrix", y = "dgeMatrix"), function(x, y) am_matmul(x, y))
+setMethod("%*%", signature(x = "adgeMatrix", y = "dgeMatrix"), am_matmul)
 #' @rdname matmul-methods
 #' @aliases %*%,adgeMatrix,dgCMatrix-method
-setMethod("%*%", signature(x = "adgeMatrix", y = "dgCMatrix"), function(x, y) am_matmul(x, y))
+setMethod("%*%", signature(x = "adgeMatrix", y = "dgCMatrix"), am_matmul)
 #' @rdname matmul-methods
 #' @aliases %*%,adgeMatrix,adgeMatrix-method
-setMethod("%*%", signature(x = "adgeMatrix", y = "adgeMatrix"),function(x, y) am_matmul(x, y))
+setMethod("%*%", signature(x = "adgeMatrix", y = "adgeMatrix"), am_matmul)
 #' @rdname matmul-methods
 #' @aliases %*%,adgeMatrix,adgCMatrix-method
-setMethod("%*%", signature(x = "adgeMatrix", y = "adgCMatrix"),function(x, y) am_matmul(x, y))
+setMethod("%*%", signature(x = "adgeMatrix", y = "adgCMatrix"), am_matmul)
 
 # Left-hand numeric/matrix — required for irlba's `mult(v, A)` pattern and any
 # row-vector times adgeMatrix call. Without these, S4 falls through to base::%*%
@@ -344,16 +344,16 @@ setMethod("isSymmetric", "adgeMatrix", function(object, ...) {
 #'
 #' @rdname crossprod-methods
 #' @aliases crossprod,adgeMatrix,ANY-method
-setMethod("crossprod", signature(x = "adgeMatrix", y = "ANY"), function(x, y = NULL, ...) am_crossprod(x, y = y, ...))
+setMethod("crossprod", signature(x = "adgeMatrix", y = "ANY"), am_crossprod)
 #' @rdname crossprod-methods
 #' @aliases crossprod,adgeMatrix,missing-method
-setMethod("crossprod", signature(x = "adgeMatrix", y = "missing"), function(x, y, ...) am_crossprod(x, y = NULL, ...))
+setMethod("crossprod", signature(x = "adgeMatrix", y = "missing"), am_crossprod)
 #' @rdname crossprod-methods
 #' @aliases tcrossprod,adgeMatrix,ANY-method
-setMethod("tcrossprod", signature(x = "adgeMatrix", y = "ANY"), function(x, y = NULL, ...) am_tcrossprod(x, y = y, ...))
+setMethod("tcrossprod", signature(x = "adgeMatrix", y = "ANY"), am_tcrossprod)
 #' @rdname crossprod-methods
 #' @aliases tcrossprod,adgeMatrix,missing-method
-setMethod("tcrossprod", signature(x = "adgeMatrix", y = "missing"), function(x, y, ...) am_tcrossprod(x, y = NULL, ...))
+setMethod("tcrossprod", signature(x = "adgeMatrix", y = "missing"), am_tcrossprod)
 
 #' Row and column summary methods for adgeMatrix
 #'
@@ -374,36 +374,16 @@ setMethod("tcrossprod", signature(x = "adgeMatrix", y = "missing"), function(x, 
 #'
 #' @rdname rowcol-summary-methods
 #' @aliases rowSums,adgeMatrix-method
-setMethod("rowSums", "adgeMatrix", function(x, na.rm = FALSE, dims = 1L, ...) {
-  if (...length()) {
-    return(Matrix::rowSums(amatrix_materialize_host(x), na.rm = na.rm, dims = dims, ...))
-  }
-  am_rowsums(x, na.rm = na.rm, dims = dims)
-})
+setMethod("rowSums", "adgeMatrix", .amatrix_rowSums)
 #' @rdname rowcol-summary-methods
 #' @aliases colSums,adgeMatrix-method
-setMethod("colSums", "adgeMatrix", function(x, na.rm = FALSE, dims = 1L, ...) {
-  if (...length()) {
-    return(Matrix::colSums(amatrix_materialize_host(x), na.rm = na.rm, dims = dims, ...))
-  }
-  am_colsums(x, na.rm = na.rm, dims = dims)
-})
+setMethod("colSums", "adgeMatrix", .amatrix_colSums)
 #' @rdname rowcol-summary-methods
 #' @aliases rowMeans,adgeMatrix-method
-setMethod("rowMeans", "adgeMatrix", function(x, na.rm = FALSE, dims = 1L, ...) {
-  if (...length()) {
-    return(Matrix::rowMeans(amatrix_materialize_host(x), na.rm = na.rm, dims = dims, ...))
-  }
-  am_rowmeans(x, na.rm = na.rm)
-})
+setMethod("rowMeans", "adgeMatrix", .amatrix_rowMeans)
 #' @rdname rowcol-summary-methods
 #' @aliases colMeans,adgeMatrix-method
-setMethod("colMeans", "adgeMatrix", function(x, na.rm = FALSE, dims = 1L, ...) {
-  if (...length()) {
-    return(Matrix::colMeans(amatrix_materialize_host(x), na.rm = na.rm, dims = dims, ...))
-  }
-  am_colmeans(x, na.rm = na.rm)
-})
+setMethod("colMeans", "adgeMatrix", .amatrix_colMeans)
 
 #' @noRd
 setMethod("cbind2", signature(x = "aMatrix", y = "aMatrix"), function(x, y, ...) {

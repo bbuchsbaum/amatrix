@@ -63,6 +63,13 @@
   registerS3method("determinant", "adgeMatrix",
     get("determinant.adgeMatrix", envir = ns),
     envir = asNamespace("base"))
+  # Matrix releases differ on whether the Dimnames list itself is
+  # labelled after a product. Probe once using an ordinary host object.
+  probe <- .amatrix_plain_dge(c(1, 2), c(2L, 1L), list(rows = NULL, cols = "x"))
+  .amatrix_state$product_labels <- !is.null(names(Matrix::crossprod(probe)@Dimnames))
+  .amatrix_state$cold_limits <- new.env(hash = FALSE, parent = emptyenv())
+  .amatrix_state$dense_prototype <- new("adgeMatrix")
+  .amatrix_state$sparse_prototype <- new("adgCMatrix")
   .amatrix_cache_init()
   .amatrix_register_cpu_backend_on_load()
 }

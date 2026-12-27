@@ -1240,6 +1240,10 @@ am_gemm <- function(A, B, C = NULL, alpha = 1.0, beta = 1.0,
 #'
 #' @export
 am_rowsums <- function(x, na.rm = FALSE, dims = 1L) {
+  .amatrix_rowSums(x, na.rm, dims)
+}
+
+.am_rowsums_impl <- function(x, na.rm = FALSE, dims = 1L) {
   x <- .amatrix_promote_arg(x)
   choice <- .amatrix_backend_for(x, "rowSums")
   if (identical(choice$backend, .amatrix_state$builtin_cpu)) {
@@ -1259,6 +1263,10 @@ am_rowsums <- function(x, na.rm = FALSE, dims = 1L) {
 #' @rdname am_rowsums
 #' @export
 am_colsums <- function(x, na.rm = FALSE, dims = 1L) {
+  .amatrix_colSums(x, na.rm, dims)
+}
+
+.am_colsums_impl <- function(x, na.rm = FALSE, dims = 1L) {
   x <- .amatrix_promote_arg(x)
   choice <- .amatrix_backend_for(x, "colSums")
   if (identical(choice$backend, .amatrix_state$builtin_cpu)) {
@@ -1290,6 +1298,10 @@ am_transpose <- function(x) {
 # calling S4 method detects with nargs(). It selects elements in column-major
 # order, exactly as for a base matrix, rather than rows.
 am_subset <- function(x, i, j, ..., drop = TRUE, .linear = FALSE) {
+  if (missing(i) && !missing(j) && !...length()) {
+    value <- .Call(am_cpu_columns, .amatrix_state, x, j, drop)
+    if (!is.null(value)) return(value)
+  }
   host_x <- amatrix_materialize_host(x)
   i_arg <- if (!missing(i)) .amatrix_subscript_arg(i) else NULL
   j_arg <- if (!missing(j)) .amatrix_subscript_arg(j) else NULL
@@ -2073,6 +2085,10 @@ am_trace_estim <- function(A = NULL, k = 30L, seed = NULL,
 #'
 #' @export
 am_rowmeans <- function(x, na.rm = FALSE) {
+  .amatrix_rowMeans(x, na.rm)
+}
+
+.am_rowmeans_impl <- function(x, na.rm = FALSE) {
   if (inherits(x, "adgCMatrix")) {
     return(Matrix::rowMeans(amatrix_materialize_host(x), na.rm = na.rm))
   }
@@ -2089,6 +2105,10 @@ am_rowmeans <- function(x, na.rm = FALSE) {
 #' @rdname am_rowmeans
 #' @export
 am_colmeans <- function(x, na.rm = FALSE) {
+  .amatrix_colMeans(x, na.rm)
+}
+
+.am_colmeans_impl <- function(x, na.rm = FALSE) {
   if (inherits(x, "adgCMatrix")) {
     return(Matrix::colMeans(amatrix_materialize_host(x), na.rm = na.rm))
   }
@@ -2861,6 +2881,8 @@ am_colargmin <- function(x) .am_argreduce(x, "colargmin")
 #'
 #' @export
 am_ewise <- function(op, e1, e2 = NULL) {
+  value <- .Call(am_cpu_arith, .amatrix_state, e1, e2, op)
+  if (!is.null(value)) return(value)
   if (!inherits(e1, "aMatrix") && !inherits(e2, "aMatrix")) {
     e1 <- .amatrix_promote_arg(e1)
   }
@@ -3548,71 +3570,22 @@ am_batch_crossprod <- function(A) {
 # ones on an accelerator. These thin wrappers restore the base behaviour for
 # every path (CPU, cold backend, resident and deferred) without touching data.
 
-.amatrix_operand_names <- function(v, margin) {
-  if (is.null(v)) return(NULL)
-  dn <- if (inherits(v, c("aMatrix", "Matrix"))) v@Dimnames else dimnames(v)
-  if (is.null(dn)) NULL else dn[[margin]]
-}
-
-.amatrix_with_product_dimnames <- function(result, row_names, col_names) {
-  if (is.null(row_names) && is.null(col_names)) return(result)
-  if (inherits(result, "aMatrix")) {
-    current <- result@Dimnames
-    if (is.null(current[[1L]]) && is.null(current[[2L]]) &&
-        (is.null(row_names) || length(row_names) == result@Dim[1L]) &&
-        (is.null(col_names) || length(col_names) == result@Dim[2L])) {
-      # Slot assignment: no data moves, so this is safe for deferred results.
-      result@Dimnames <- list(row_names, col_names)
-    }
-    return(result)
+.amatrix_with_product_dimnames <- function(result, x, i, y, j) {
+  left <- if (inherits(x, c("aMatrix", "Matrix"))) x@Dimnames else dimnames(x)
+  right <- if (inherits(y, c("aMatrix", "Matrix"))) y@Dimnames else dimnames(y)
+  dn <- list(left[[i]], right[[j]])
+  if (isTRUE(.amatrix_state$product_labels) &&
+      (!is.null(names(left)) || !is.null(names(right)))) {
+    names(dn) <- c(names(left)[i] %||% "", names(right)[j] %||% "")
   }
-  if (is.matrix(result) && is.null(dimnames(result)) &&
-      (is.null(row_names) || length(row_names) == nrow(result)) &&
-      (is.null(col_names) || length(col_names) == ncol(result))) {
-    dimnames(result) <- list(row_names, col_names)
+  if (!is.null(dn[[1L]]) && length(dn[[1L]]) != nrow(result) ||
+      !is.null(dn[[2L]]) && length(dn[[2L]]) != ncol(result)) return(result)
+  # An equal-shaped deferred result can inherit the wrong inner margin.
+  # Assigning only its Dimnames slot keeps the data on the device.
+  if (inherits(result, "aMatrix")) {
+    if (!identical(result@Dimnames, dn)) result@Dimnames <- dn
+  } else if (is.matrix(result) && !identical(dn, list(NULL, NULL))) {
+    dimnames(result) <- dn
   }
   result
-}
-
-#' Matrix multiplication
-#'
-#' Multiplies two matrices, routing to an accelerated backend when available.
-#' A vector supplied as \code{y} becomes a column, or a row for the
-#' outer product with a one-column matrix.
-#'
-#' @param x A matrix or \code{aMatrix} object.
-#' @param y A matrix, \code{aMatrix} object, or numeric vector.
-#'
-#' @return A matrix, including when one operand is a vector.
-#'
-#' @examples
-#' A <- adgeMatrix(matrix(1:6, 2, 3))
-#' B <- adgeMatrix(matrix(1:6, 3, 2))
-#' am_matmul(A, B)
-#'
-#' @export
-am_matmul <- function(x, y) {
-  .amatrix_with_product_dimnames(
-    .am_matmul_impl(x, y),
-    .amatrix_operand_names(x, 1L),
-    if (is.null(dim(y))) NULL else .amatrix_operand_names(y, 2L)
-  )
-}
-
-am_crossprod <- function(x, y = NULL, ...) {
-  right <- if (is.null(y)) x else y
-  .amatrix_with_product_dimnames(
-    .am_crossprod_impl(x, y = y, ...),
-    .amatrix_operand_names(x, 2L),
-    if (is.null(dim(right))) NULL else .amatrix_operand_names(right, 2L)
-  )
-}
-
-am_tcrossprod <- function(x, y = NULL, ...) {
-  right <- if (is.null(y)) x else y
-  .amatrix_with_product_dimnames(
-    .am_tcrossprod_impl(x, y = y, ...),
-    .amatrix_operand_names(x, 1L),
-    if (is.null(dim(right))) NULL else .amatrix_operand_names(right, 1L)
-  )
 }

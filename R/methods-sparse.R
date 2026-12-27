@@ -19,25 +19,25 @@
 #'
 #' @rdname matmul-sparse-methods
 #' @aliases %*%,adgCMatrix,ANY-method
-setMethod("%*%", signature(x = "adgCMatrix", y = "ANY"), function(x, y) am_matmul(x, y))
+setMethod("%*%", signature(x = "adgCMatrix", y = "ANY"), am_matmul)
 #' @rdname matmul-sparse-methods
 #' @aliases %*%,adgCMatrix,matrix-method
-setMethod("%*%", signature(x = "adgCMatrix", y = "matrix"), function(x, y) am_matmul(x, y))
+setMethod("%*%", signature(x = "adgCMatrix", y = "matrix"), am_matmul)
 #' @rdname matmul-sparse-methods
 #' @aliases %*%,adgCMatrix,Matrix-method
-setMethod("%*%", signature(x = "adgCMatrix", y = "Matrix"), function(x, y) am_matmul(x, y))
+setMethod("%*%", signature(x = "adgCMatrix", y = "Matrix"), am_matmul)
 #' @rdname matmul-sparse-methods
 #' @aliases %*%,adgCMatrix,dgeMatrix-method
-setMethod("%*%", signature(x = "adgCMatrix", y = "dgeMatrix"), function(x, y) am_matmul(x, y))
+setMethod("%*%", signature(x = "adgCMatrix", y = "dgeMatrix"), am_matmul)
 #' @rdname matmul-sparse-methods
 #' @aliases %*%,adgCMatrix,dgCMatrix-method
-setMethod("%*%", signature(x = "adgCMatrix", y = "dgCMatrix"), function(x, y) am_matmul(x, y))
+setMethod("%*%", signature(x = "adgCMatrix", y = "dgCMatrix"), am_matmul)
 #' @rdname matmul-sparse-methods
 #' @aliases %*%,adgCMatrix,adgeMatrix-method
-setMethod("%*%", signature(x = "adgCMatrix", y = "adgeMatrix"), function(x, y) am_matmul(x, y))
+setMethod("%*%", signature(x = "adgCMatrix", y = "adgeMatrix"), am_matmul)
 #' @rdname matmul-sparse-methods
 #' @aliases %*%,adgCMatrix,adgCMatrix-method
-setMethod("%*%", signature(x = "adgCMatrix", y = "adgCMatrix"), function(x, y) am_matmul(x, y))
+setMethod("%*%", signature(x = "adgCMatrix", y = "adgCMatrix"), am_matmul)
 
 #' @noRd
 setMethod("t", "adgCMatrix", function(x) am_transpose(x))
@@ -62,52 +62,52 @@ setMethod("t", "adgCMatrix", function(x) am_transpose(x))
 #'
 #' @rdname crossprod-sparse-methods
 #' @aliases crossprod,adgCMatrix,missing-method
-setMethod("crossprod",  signature(x = "adgCMatrix", y = "missing"), function(x, y, ...) am_crossprod(x,  y = NULL, ...))
+setMethod("crossprod",  signature(x = "adgCMatrix", y = "missing"), am_crossprod)
 #' @rdname crossprod-sparse-methods
 #' @aliases crossprod,adgCMatrix,ANY-method
-setMethod("crossprod",  signature(x = "adgCMatrix", y = "ANY"),     function(x, y = NULL, ...) am_crossprod(x,  y = y, ...))
+setMethod("crossprod",  signature(x = "adgCMatrix", y = "ANY"), am_crossprod)
 #' @rdname crossprod-sparse-methods
 #' @aliases crossprod,adgCMatrix,matrix-method
-setMethod("crossprod",  signature(x = "adgCMatrix", y = "matrix"),  function(x, y = NULL, ...) am_crossprod(x,  y = y, ...))
+setMethod("crossprod",  signature(x = "adgCMatrix", y = "matrix"), am_crossprod)
 #' @rdname crossprod-sparse-methods
 #' @aliases crossprod,adgCMatrix,Matrix-method
-setMethod("crossprod",  signature(x = "adgCMatrix", y = "Matrix"),  function(x, y = NULL, ...) am_crossprod(x,  y = y, ...))
+setMethod("crossprod",  signature(x = "adgCMatrix", y = "Matrix"), am_crossprod)
 #' @rdname crossprod-sparse-methods
 #' @aliases crossprod,adgCMatrix,dgeMatrix-method
-setMethod("crossprod",  signature(x = "adgCMatrix", y = "dgeMatrix"), function(x, y = NULL, ...) am_crossprod(x, y = y, ...))
+setMethod("crossprod",  signature(x = "adgCMatrix", y = "dgeMatrix"), am_crossprod)
 #' @rdname crossprod-sparse-methods
 #' @aliases crossprod,adgCMatrix,dgCMatrix-method
-setMethod("crossprod",  signature(x = "adgCMatrix", y = "dgCMatrix"), function(x, y = NULL, ...) am_crossprod(x, y = y, ...))
+setMethod("crossprod",  signature(x = "adgCMatrix", y = "dgCMatrix"), am_crossprod)
 #' @rdname crossprod-sparse-methods
 #' @aliases crossprod,adgCMatrix,adgeMatrix-method
-setMethod("crossprod",  signature(x = "adgCMatrix", y = "adgeMatrix"), function(x, y = NULL, ...) am_crossprod(x, y = y, ...))
+setMethod("crossprod",  signature(x = "adgCMatrix", y = "adgeMatrix"), am_crossprod)
 #' @rdname crossprod-sparse-methods
 #' @aliases crossprod,adgCMatrix,adgCMatrix-method
-setMethod("crossprod",  signature(x = "adgCMatrix", y = "adgCMatrix"), function(x, y = NULL, ...) am_crossprod(x, y = y, ...))
+setMethod("crossprod",  signature(x = "adgCMatrix", y = "adgCMatrix"), am_crossprod)
 #' @rdname crossprod-sparse-methods
 #' @aliases tcrossprod,adgCMatrix,missing-method
-setMethod("tcrossprod", signature(x = "adgCMatrix", y = "missing"), function(x, y, ...) am_tcrossprod(x, y = NULL, ...))
+setMethod("tcrossprod", signature(x = "adgCMatrix", y = "missing"), am_tcrossprod)
 #' @rdname crossprod-sparse-methods
 #' @aliases tcrossprod,adgCMatrix,ANY-method
-setMethod("tcrossprod", signature(x = "adgCMatrix", y = "ANY"),     function(x, y = NULL, ...) am_tcrossprod(x, y = y, ...))
+setMethod("tcrossprod", signature(x = "adgCMatrix", y = "ANY"), am_tcrossprod)
 #' @rdname crossprod-sparse-methods
 #' @aliases tcrossprod,adgCMatrix,matrix-method
-setMethod("tcrossprod", signature(x = "adgCMatrix", y = "matrix"),  function(x, y = NULL, ...) am_tcrossprod(x, y = y, ...))
+setMethod("tcrossprod", signature(x = "adgCMatrix", y = "matrix"), am_tcrossprod)
 #' @rdname crossprod-sparse-methods
 #' @aliases tcrossprod,adgCMatrix,Matrix-method
-setMethod("tcrossprod", signature(x = "adgCMatrix", y = "Matrix"),  function(x, y = NULL, ...) am_tcrossprod(x, y = y, ...))
+setMethod("tcrossprod", signature(x = "adgCMatrix", y = "Matrix"), am_tcrossprod)
 #' @rdname crossprod-sparse-methods
 #' @aliases tcrossprod,adgCMatrix,dgeMatrix-method
-setMethod("tcrossprod", signature(x = "adgCMatrix", y = "dgeMatrix"), function(x, y = NULL, ...) am_tcrossprod(x, y = y, ...))
+setMethod("tcrossprod", signature(x = "adgCMatrix", y = "dgeMatrix"), am_tcrossprod)
 #' @rdname crossprod-sparse-methods
 #' @aliases tcrossprod,adgCMatrix,dgCMatrix-method
-setMethod("tcrossprod", signature(x = "adgCMatrix", y = "dgCMatrix"), function(x, y = NULL, ...) am_tcrossprod(x, y = y, ...))
+setMethod("tcrossprod", signature(x = "adgCMatrix", y = "dgCMatrix"), am_tcrossprod)
 #' @rdname crossprod-sparse-methods
 #' @aliases tcrossprod,adgCMatrix,adgeMatrix-method
-setMethod("tcrossprod", signature(x = "adgCMatrix", y = "adgeMatrix"), function(x, y = NULL, ...) am_tcrossprod(x, y = y, ...))
+setMethod("tcrossprod", signature(x = "adgCMatrix", y = "adgeMatrix"), am_tcrossprod)
 #' @rdname crossprod-sparse-methods
 #' @aliases tcrossprod,adgCMatrix,adgCMatrix-method
-setMethod("tcrossprod", signature(x = "adgCMatrix", y = "adgCMatrix"), function(x, y = NULL, ...) am_tcrossprod(x, y = y, ...))
+setMethod("tcrossprod", signature(x = "adgCMatrix", y = "adgCMatrix"), am_tcrossprod)
 
 #' Row and column summary methods for adgCMatrix
 #'
@@ -130,36 +130,16 @@ setMethod("tcrossprod", signature(x = "adgCMatrix", y = "adgCMatrix"), function(
 #'
 #' @rdname rowcol-summary-sparse-methods
 #' @aliases rowSums,adgCMatrix-method
-setMethod("rowSums", "adgCMatrix", function(x, na.rm = FALSE, dims = 1L, ...) {
-  if (...length()) {
-    return(Matrix::rowSums(amatrix_materialize_host(x), na.rm = na.rm, dims = dims, ...))
-  }
-  am_rowsums(x, na.rm = na.rm, dims = dims)
-})
+setMethod("rowSums", "adgCMatrix", .amatrix_rowSums)
 #' @rdname rowcol-summary-sparse-methods
 #' @aliases colSums,adgCMatrix-method
-setMethod("colSums", "adgCMatrix", function(x, na.rm = FALSE, dims = 1L, ...) {
-  if (...length()) {
-    return(Matrix::colSums(amatrix_materialize_host(x), na.rm = na.rm, dims = dims, ...))
-  }
-  am_colsums(x, na.rm = na.rm, dims = dims)
-})
+setMethod("colSums", "adgCMatrix", .amatrix_colSums)
 #' @rdname rowcol-summary-sparse-methods
 #' @aliases rowMeans,adgCMatrix-method
-setMethod("rowMeans", "adgCMatrix", function(x, na.rm = FALSE, dims = 1L, ...) {
-  if (...length()) {
-    return(Matrix::rowMeans(amatrix_materialize_host(x), na.rm = na.rm, dims = dims, ...))
-  }
-  am_rowmeans(x, na.rm = na.rm)
-})
+setMethod("rowMeans", "adgCMatrix", .amatrix_rowMeans)
 #' @rdname rowcol-summary-sparse-methods
 #' @aliases colMeans,adgCMatrix-method
-setMethod("colMeans", "adgCMatrix", function(x, na.rm = FALSE, dims = 1L, ...) {
-  if (...length()) {
-    return(Matrix::colMeans(amatrix_materialize_host(x), na.rm = na.rm, dims = dims, ...))
-  }
-  am_colmeans(x, na.rm = na.rm)
-})
+setMethod("colMeans", "adgCMatrix", .amatrix_colMeans)
 
 #' @noRd
 setMethod("[", signature(x = "adgCMatrix", i = "ANY", j = "ANY", drop = "ANY"), function(x, i, j, ..., drop = TRUE) {

@@ -1,0 +1,26 @@
+#ifndef AMATRIX_CPU_FAST_H
+#define AMATRIX_CPU_FAST_H
+
+#include <R.h>
+#include <Rinternals.h>
+
+/* Views borrow storage from protected .Call arguments. Only general
+ * double matrices are eligible. No R object or data pointer is retained. */
+typedef struct {
+    int nr, nc;
+    SEXP data, dim, names;
+    SEXP i, p;  /* R_NilValue for a dense matrix */
+} am_view;
+
+void am_cpu_init(void);
+SEXP am_cpu_wrap(SEXP state, SEXP from, SEXP data, SEXP dim, SEXP names, SEXP i, SEXP p);
+SEXP am_sparse_product(SEXP state, SEXP x, const am_view *a, const am_view *b,
+                       int kind, SEXP dim, SEXP names);
+SEXP am_object_id(SEXP state);
+SEXP am_cpu_product(SEXP state, SEXP x, SEXP y, SEXP op);
+SEXP am_cpu_arith(SEXP state, SEXP x, SEXP y, SEXP op);
+SEXP am_cpu_reduce(SEXP state, SEXP x, SEXP op);
+SEXP am_cpu_columns(SEXP state, SEXP x, SEXP j, SEXP drop);
+SEXP am_dense_gram(SEXP data, SEXP dim, SEXP transpose);
+
+#endif

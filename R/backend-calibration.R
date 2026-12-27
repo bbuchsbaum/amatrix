@@ -414,7 +414,7 @@ amatrix_benchmark_report <- function(baseline_path = file.path("tools", "baselin
   # and probing the file cost ~10% of a small operation, and a stale or
   # malformed file was re-read each time. Remember, per cache location, that
   # there is nothing usable to load.
-  location_key <- paste(Sys.getenv(c("R_USER_CACHE_DIR", "XDG_CACHE_HOME", "HOME")), collapse = "\r")
+  location_key <- Sys.getenv(c("R_USER_CACHE_DIR", "XDG_CACHE_HOME", "HOME"), names = FALSE)
   # Explicit queries must see a cache written or replaced since the last
   # miss. Only automatic dispatch can reuse the negative lookup.
   if (use_negative_cache && identical(.amatrix_state$calibration_absent_key, location_key)) {
@@ -517,30 +517,35 @@ amatrix_benchmark_report <- function(baseline_path = file.path("tools", "baselin
   if (!(backend_name %in% .amatrix_accelerator_backend_names)) {
     return(TRUE)
   }
-  min_elements <- getOption("amatrix.uncalibrated_min_elements", 32768)
+  setting <- getOption("amatrix.uncalibrated_min_elements")
+  min_elements <- setting %||% 32768
   if (!is.numeric(min_elements) || length(min_elements) != 1L || is.na(min_elements) ||
       min_elements <= 0) {
     return(TRUE)
   }
   # Sparse products are gated by the backends' own nnz thresholds.
-  if (!inherits(x, "adgeMatrix")) {
-    return(TRUE)
-  }
+  if (!inherits(x, "adgeMatrix")) return(TRUE)
   if (op %in% .amatrix_transfer_bound_ops) {
-    return(FALSE)
-  }
-  if (identical(.amatrix_host_blas_class(), "optimized")) {
-    # Against an optimized BLAS the recorded timings never show a cold dense
-    # factorization winning, and single products only win at the largest size
-    # measured (4096 x 1024, about 4.2 million elements).
-    if (op %in% c("svd", "chol")) {
-      return(FALSE)
-    }
+    min_elements <- Inf
+  } else if (identical(.amatrix_host_blas_class(), "optimized")) {
+    # Cold factorizations did not beat an optimized BLAS. Matrix products
+    # amortize their uploads only for larger inputs.
+    if (op %in% c("svd", "chol")) min_elements <- Inf
     if (op %in% c("matmul", "crossprod", "tcrossprod", "solve")) {
       min_elements <- max(min_elements, 2097152)
     }
   }
-  as.numeric(nrow(x)) * as.numeric(ncol(x)) >= min_elements
+
+  # The native CPU shortcut can reuse a negative decision for a smaller
+  # dense input. Store the rule, never a result. A different accelerator,
+  # calibration, option or cache directory invalidates the shortcut.
+  if (op %in% c("matmul", "crossprod", "tcrossprod", "ewise", "rowSums", "colSums")) {
+    .amatrix_state$cold_limits[[op]] <- list(
+      backend_name, setting, getOption("amatrix.host_blas"),
+      .amatrix_state$host_blas_class, as.double(min_elements)
+    )
+  }
+  as.double(nrow(x)) * ncol(x) >= min_elements
 }
 
 # Benchmark one (backend, op, size) cell. Returns a one-row list.

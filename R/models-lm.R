@@ -350,7 +350,7 @@
 # only summarises. A cached entry is reused only when its stamp is identical,
 # so a key collision can never return a factorization of different data.
 .amatrix_lm_cache_value <- function(X_arg, cache = TRUE, need_xtx = TRUE, need_qr = FALSE, cache_key = NULL,
-                                    stamp = NULL) {
+                                    stamp = NULL, cache_owner = X_arg) {
   stopifnot(inherits(X_arg, "adgeMatrix"))
 
   cache_key <- if (is.null(cache_key)) .amatrix_lm_cache_key(X_arg) else cache_key
@@ -386,6 +386,7 @@
   }
 
   if (isTRUE(cache)) {
+    .amatrix_register_cleanup(cache_owner)
     .amatrix_lm_cache_set(cache_key, cached)
   }
 
@@ -1229,7 +1230,8 @@ am_wls_fit <- function(
     )
     weighted_Y <- .amatrix_model_response_host(Y_arg) * sqrt(as.double(weights))
     cache_value <- .amatrix_lm_cache_value(weighted_X, cache = cache, need_xtx = FALSE, need_qr = TRUE,
-                                           cache_key = cache_key, stamp = as.double(weights))
+                                           cache_key = cache_key, stamp = as.double(weights),
+                                           cache_owner = X_arg)
     qr_fit <- cache_value$qr
     coefficients <- .amatrix_rewrap_like(weighted_X, .amatrix_qr_solve_value(qr_fit, b = weighted_Y))
     qr_meta <- .amatrix_qr_fit_metadata(qr_fit)

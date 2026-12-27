@@ -1,0 +1,125 @@
+# Force backend decisions without relying on optional GPU packages or timing.
+local_cold_routing <- function(env = parent.frame()) {
+  state <- .amatrix_state
+  old <- state$calibration
+  key <- state$calibration_absent_key
+  limits <- state$cold_limits
+  withr::defer({
+    state$calibration <- old
+    state$calibration_absent_key <- key
+    state$cold_limits <- limits
+  }, envir = env)
+  withr::local_options(list(amatrix.optional_backends = FALSE,
+                            amatrix.host_blas = "optimized",
+                            amatrix.uncalibrated_min_elements = NULL), .local_envir = env)
+  withr::local_envvar(R_USER_CACHE_DIR = withr::local_tempdir(.local_envir = env),
+                      .local_envir = env)
+  state$calibration <- NULL
+  state$cold_limits <- new.env(hash = FALSE, parent = emptyenv())
+  invisible(state)
+}
+
+test_that("small host work follows policy, changed options and calibration", {
+  state <- local_cold_routing()
+  b <- amatrix_test_backend(precision_modes = "fast")
+  amatrix_with_test_backend({
+    h <- matrix(as.double(1:9), 3L)
+    x <- adgeMatrix(h, preferred_backend = "mlx", policy = "auto", precision = "fast")
+    for (i in 1:2) {
+      z <- x %*% x
+      expect_equal(as.matrix(z), h %*% h)
+      expect_identical(z@preferred_backend, "mlx")
+      expect_identical(z@precision, "fast")
+      expect_equal(rowSums(z), rowSums(h %*% h))
+      expect_equal(as.matrix(z * 2), (h %*% h) * 2)
+    }
+    expect_null(b$calls$matmul)
+    expect_null(b$calls$ewise)
+    expect_null(b$calls$rowSums)
+    withr::with_options(list(amatrix.uncalibrated_min_elements = 0), {
+      expect_identical(amatrix_backend_plan(x, "matmul", x)$chosen, "mlx")
+      z <- x %*% x
+      expect_identical(b$calls$matmul, 1L)
+    })
+    state$calibration <- list(version = "2", thresholds = list(mlx = list(gemm = 0)))
+    z <- x %*% x
+    expect_identical(b$calls$matmul, 2L)
+    x_cpu <- adgeMatrix(h, mode = "exact")
+    z <- x_cpu %*% x_cpu
+    expect_identical(b$calls$matmul, 2L)
+    expect_identical(z@precision, "strict")
+    state$calibration <- NULL
+    withr::with_envvar(c(R_USER_CACHE_DIR = withr::local_tempdir()), {
+      path <- .amatrix_calibration_path()
+      dir.create(dirname(path), recursive = TRUE, showWarnings = FALSE)
+      saveRDS(list(version = "1", thresholds = list(mlx = list(gemm = 0))), path)
+      z <- x %*% x
+      expect_identical(b$calls$matmul, 3L)
+    })
+  }, backend = b, name = "mlx")
+})
+
+test_that("a warm CPU threshold cannot displace a resident operand", {
+  local_cold_routing()
+  calls <- new.env(parent = emptyenv())
+  b <- make_recording_backend(calls, supported_ops = "matmul", precision_modes = "fast")
+  amatrix_with_test_backend({
+    h <- matrix(1:9 + 0, 3)
+    x <- adgeMatrix(h, preferred_backend = "mlx", precision = "fast")
+    expect_identical(amatrix_backend_plan(x, "matmul", x)$chosen, "cpu")
+    expect_equal(as.matrix(x %*% x), h %*% h)
+    expect_null(calls$matmul)
+    .amatrix_prepare_resident_arg(x, "mlx")
+    z <- x %*% x
+    expect_identical(calls$matmul_resident, 1L)
+    expect_true(amatrix_residency_info(z)$live)
+    expect_equal(as.matrix(z), h %*% h)
+    amatrix_release_resident(z)
+    amatrix_release_resident(x)
+    expect_equal(as.matrix(x %*% x), h %*% h)
+    expect_identical(calls$matmul_resident, 1L)
+  }, backend = b, name = "mlx")
+})
+
+test_that("replacing the CPU registration disables the native shortcut", {
+  local_cold_routing()
+  registry <- .amatrix_state$backends
+  old <- registry$cpu
+  on.exit(registry$cpu <- old, add = TRUE)
+  b <- amatrix_test_backend()
+  registry$cpu <- b
+  x <- adgeMatrix(matrix(1:9, 3), mode = "exact")
+  z <- x %*% x
+  expect_identical(b$calls$matmul, 1L)
+  expect_equal(rowSums(z), rowSums(as.matrix(z)))
+  expect_identical(b$calls$rowSums, 1L)
+})
+
+test_that("an unrelated device buffer does not disable CPU kernels for the session", {
+  state <- local_cold_routing()
+  calls <- new.env(parent = emptyenv())
+  b <- make_recording_backend(calls, supported_ops = "matmul", precision_modes = "fast")
+  amatrix_with_test_backend({
+    h <- matrix(1:9 + 0, 3)
+    x <- adgeMatrix(h, preferred_backend = "mlx", precision = "fast")
+    y <- adgeMatrix(h, preferred_backend = "mlx", precision = "fast")
+    other <- adgeMatrix(h, preferred_backend = "mlx", precision = "fast")
+    .amatrix_prepare_resident_arg(other, "mlx")
+    # A first lookup can consult the registry. Repeated host work must
+    # stay fast while the unrelated object remains on the device.
+    expect_equal(as.matrix(x %*% y), h %*% h)
+    expect_equal(as.matrix(.Call(am_cpu_product, state, x, y, 0L)), h %*% h)
+    expect_equal(rowSums(x), rowSums(h))
+    expect_equal(.Call(am_cpu_reduce, state, x, 0L), rowSums(h))
+    expect_true(amatrix_residency_info(other)$live)
+    alias <- unserialize(serialize(x, NULL))
+    .amatrix_prepare_resident_arg(alias, "mlx")
+    expect_null(.Call(am_cpu_product, state, x, y, 0L))
+    expect_null(.Call(am_cpu_product, state, y, x, 0L))
+    expect_null(.Call(am_cpu_reduce, state, x, 0L))
+    z <- x %*% y
+    expect_identical(calls$matmul_resident, 1L)
+    expect_equal(as.matrix(z), h %*% h)
+    for (obj in list(z, y, alias, other)) amatrix_release_resident(obj)
+  }, backend = b, name = "mlx")
+})
