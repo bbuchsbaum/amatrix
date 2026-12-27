@@ -4,9 +4,9 @@
 suppressPackageStartupMessages(library(amatrix))
 if (!requireNamespace("bench", quietly = TRUE)) stop("Install bench to run this script")
 
-cases_for <- function(n, kind, dense, sparse) {
-  x <- if (kind == "Matrix") dense else adgeMatrix(dense, mode = "exact")
-  s <- if (kind == "Matrix") sparse else adgCMatrix(sparse, mode = "exact")
+cases_for <- function(n, kind, dense, sparse, mode = "exact") {
+  x <- if (kind == "Matrix") dense else adgeMatrix(dense, mode = mode)
+  s <- if (kind == "Matrix") sparse else adgCMatrix(sparse, mode = mode)
   v <- rep(1, n)
   list(
     dense_product = function() x %*% x,
@@ -42,20 +42,34 @@ measure <- function(n, kind, dense, sparse) {
 # --tiny adds sizes 1 through 16. Keep the original inputs and timings
 # available with the original no-argument invocation. --scoped defines the
 # same wrapped expressions inside a single with_amatrix(wrap = TRUE) block.
-paired <- function(n, dense, sparse, rounds, scoped = FALSE) {
+# --auto permits float32 and lets amatrix choose a backend. Keep final
+# outputs eager so timing includes downloads when a device is selected.
+paired <- function(n, dense, sparse, rounds, scoped = FALSE, auto = FALSE) {
+  mode <- if (auto) "fast" else "exact"
+  if (auto) {
+    old <- options(amatrix.defer_host = FALSE)
+    on.exit(options(old))
+    amatrix_fallback_log_reset()
+  }
   ref <- cases_for(n, "Matrix", dense, sparse)
   wrapped <- if (scoped) {
-    with_amatrix(policy = "cpu", precision = "strict", wrap = TRUE, code = {
+    with_amatrix(policy = if (auto) "auto" else "cpu",
+                 precision = if (auto) "fast" else "strict", wrap = TRUE, code = {
       make_cases <- cases_for
       environment(make_cases) <- environment()
-      make_cases(n, "amatrix", dense, sparse)
+      make_cases(n, "amatrix", dense, sparse, mode)
     })
-  } else cases_for(n, "amatrix", dense, sparse)
-  do.call(rbind, lapply(names(ref), function(op) {
+  } else cases_for(n, "amatrix", dense, sparse, mode)
+  if (auto) {
+    x <- environment(wrapped$dense_product)$x
+    message("n = ", n, ", preferred ", x@preferred_backend, ", precision ", x@precision)
+  }
+  results <- do.call(rbind, lapply(names(ref), function(op) {
     a <- ref[[op]]
     b <- wrapped[[op]]
     ordinary <- function(z) if (isS4(z)) as.matrix(z) else z
-    stopifnot(isTRUE(all.equal(ordinary(a()), ordinary(b()), tolerance = 1e-10)))
+    stopifnot(isTRUE(all.equal(ordinary(a()), ordinary(b()),
+                               tolerance = if (auto) 1e-4 else 1e-10)))
     iterations <- if (n <= 32L) 500L else 40L
     do.call(rbind, lapply(seq_len(rounds), function(round) {
       # Both expressions go through one identical zero-argument closure.
@@ -74,11 +88,18 @@ paired <- function(n, dense, sparse, rounds, scoped = FALSE) {
                  speedup = us[1] / us[2], Matrix_bytes = bytes[1], amatrix_bytes = bytes[2])
     }))
   }))
+  if (auto) {
+    results$preferred <- x@preferred_backend
+    results$precision <- x@precision
+    results$size_fallbacks <- nrow(amatrix_fallback_log())
+  }
+  results
 }
 
 args <- commandArgs(trailingOnly = TRUE)
 scoped <- "--scoped" %in% args
-if (scoped && !"--paired" %in% args) stop("--scoped requires --paired")
+auto <- "--auto" %in% args
+if ((scoped || auto) && !"--paired" %in% args) stop("--scoped and --auto require --paired")
 sizes <- c(32L, 512L)
 if ("--tiny" %in% args) sizes <- c(sizes, 1L, 2L, 4L, 8L, 16L)
 rounds <- as.integer(Sys.getenv("AMATRIX_BENCH_ROUNDS", "6"))
@@ -92,7 +113,7 @@ results <- lapply(sizes, function(n) {
     dense <- new("dgeMatrix", x = as.double(as.matrix(dense)), Dim = c(n, n))
   }
   sparse <- Matrix::rsparsematrix(n, n, if (n < 32L) 1 / n else 0.01)
-  if ("--paired" %in% args) return(paired(n, dense, sparse, rounds, scoped))
+  if ("--paired" %in% args) return(paired(n, dense, sparse, rounds, scoped, auto))
   rbind(measure(n, "Matrix", dense, sparse), measure(n, "amatrix", dense, sparse))
 })
 results <- do.call(rbind, results)
