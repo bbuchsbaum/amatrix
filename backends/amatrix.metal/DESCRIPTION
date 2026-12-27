@@ -18,6 +18,7 @@ Imports:
     amatrix,
     methods
 Suggests:
+    Matrix,
     testthat (>= 3.0.0)
 OS_type: unix
 SystemRequirements: Apple Metal and Foundation frameworks (macOS only); Xcode
