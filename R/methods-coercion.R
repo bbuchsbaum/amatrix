@@ -19,18 +19,19 @@
 #'
 #' @rdname coerce-methods
 #' @aliases as.matrix,adgeMatrix-method
-#' @exportMethod as.matrix
-setMethod("as.matrix", "adgeMatrix", function(x, ...) {
-  host <- amatrix_materialize_host(x)
-  base::as.matrix(host, ...)
-})
-#' @rdname coerce-methods
 #' @usage \method{as.matrix}{adgeMatrix}(x, ...)
 #' @export
 as.matrix.adgeMatrix <- function(x, ...) {
+  if (!...length()) {
+    value <- .Call(am_cpu_read, .amatrix_state, x, NULL)
+    if (!is.null(value)) return(value)
+  }
   host <- amatrix_materialize_host(x)
   base::as.matrix(host, ...)
 }
+#' @rdname coerce-methods
+#' @exportMethod as.matrix
+setMethod("as.matrix", "adgeMatrix", as.matrix.adgeMatrix)
 #' @rdname coerce-methods
 #' @aliases as.matrix,adgCMatrix-method
 setMethod("as.matrix", "adgCMatrix", function(x, ...) {

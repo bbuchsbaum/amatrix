@@ -4,6 +4,7 @@
 #include "cpu_fast.h"
 
 extern void am_deferred_init(DllInfo *dll);
+extern void am_gram_init(DllInfo *dll);
 extern SEXP am_deferred_placeholder(SEXP length);
 extern SEXP am_force_host(SEXP data);
 extern SEXP amatrix_block_reorth_bridge(SEXP z, SEXP basis, SEXP return_projection);
@@ -24,12 +25,14 @@ static const R_CallMethodDef call_methods[] = {
   {"am_cpu_arith", (DL_FUNC) &am_cpu_arith, 4},
   {"am_cpu_reduce", (DL_FUNC) &am_cpu_reduce, 3},
   {"am_cpu_columns", (DL_FUNC) &am_cpu_columns, 4},
+  {"am_cpu_read", (DL_FUNC) &am_cpu_read, 3},
   {NULL, NULL, 0}
 };
 
 void R_init_amatrix(DllInfo *dll) {
   am_cpu_init();
   am_deferred_init(dll);
+  am_gram_init(dll);
   R_registerRoutines(dll, NULL, call_methods, NULL, NULL);
   R_useDynamicSymbols(dll, FALSE);
 }

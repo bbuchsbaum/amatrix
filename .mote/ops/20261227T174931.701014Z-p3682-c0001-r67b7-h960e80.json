@@ -1,0 +1,1 @@
+{"actor":"bbuchsbaum","entity":"bd-01MAW9SPPGE4J6WJN4CXPZETST","kind":"note","note_kind":"note","op":"20261227T174931.701014Z-p3682-c0001-r67b7-h960e80","text":"Bridge status now distinguishes mlx-c engine and runtime access. Disabled-probe failure reproduced, hardware 176 passed, sandbox and stub both 54 passed 14 native-only skips.","ts":"2026-12-27T17:49:31.701014Z","v":1}

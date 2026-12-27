@@ -21,6 +21,8 @@ SEXP am_cpu_product(SEXP state, SEXP x, SEXP y, SEXP op);
 SEXP am_cpu_arith(SEXP state, SEXP x, SEXP y, SEXP op);
 SEXP am_cpu_reduce(SEXP state, SEXP x, SEXP op);
 SEXP am_cpu_columns(SEXP state, SEXP x, SEXP j, SEXP drop);
+SEXP am_cpu_read(SEXP state, SEXP x, SEXP diagonal);
 SEXP am_dense_gram(SEXP data, SEXP dim, SEXP transpose);
+const double *am_gram_upper(SEXP x, int n);
 
 #endif

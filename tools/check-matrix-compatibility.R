@@ -200,12 +200,28 @@ for (dims in list(c(0L, 2L, 3L), c(3L, 0L, 2L), c(1L, 1L, 1L),
 }
 message("Dense, mixed and compressed operations matched Matrix")
 
-for (n in c(1L, 2L, 31L, 32L, 33L, 65L)) {
+for (n in c(1L, 2L, 31L, 32L, 33L, 65L, 95L, 96L, 129L, 257L)) {
   m <- matrix(rnorm(n * 17L), n, 17L)
   a <- adgeMatrix(m, mode = "exact")
   for (f in list(crossprod, tcrossprod)) {
-    result <- as.matrix(f(a))
-    stopifnot(identical(result, t(result)), isTRUE(all.equal(result, f(m), tolerance = 1e-10)))
+    g <- f(a)
+    ref <- f(m)
+    if (nrow(g) >= 96L) {
+      v <- rnorm(nrow(g))
+      compare(g@x[[nrow(g)]], ref[nrow(g), 1L])
+      compare(diag(g), diag(ref))
+      compare(as.matrix(g[, 1:3]), ref[, 1:3])
+      compare(as.matrix(g %*% v), ref %*% v)
+      compare(rowSums(g), rowSums(ref))
+      compare(colMeans(g), colMeans(ref))
+      copy <- g
+      copy@x[2L] <- -10
+      stopifnot(copy@x[[2L]] == -10)
+      compare(copy@x[[nrow(g) + 1L]], ref[1L, 2L])
+      compare(as.matrix(unserialize(serialize(g, NULL))), ref)
+    }
+    result <- as.matrix(g)
+    stopifnot(identical(result, t(result)), isTRUE(all.equal(result, ref, tolerance = 1e-10)))
   }
 }
 n <- 100000L

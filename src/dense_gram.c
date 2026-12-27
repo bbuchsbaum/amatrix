@@ -1,7 +1,9 @@
 #define USE_FC_LEN_T
 #include <R.h>
 #include <Rinternals.h>
+#include <R_ext/Altrep.h>
 #include <R_ext/BLAS.h>
+#include <R_ext/Rdynload.h>
 #include <string.h>
 
 /* Read four adjacent columns together and write contiguous runs of four
@@ -27,8 +29,80 @@ static void mirror_upper(double *out, R_xlen_t n) {
   }
 }
 
-/* The general result needs both triangles. Compute one and mirror it in
- * place, avoiding a second n-by-n allocation to expand a symmetric Matrix. */
+/* Pending Gram results retain the upper triangle returned by BLAS. Scalar
+ * access, a few columns and a symmetric matrix-vector product can use that
+ * triangle directly. The first contiguous read completes the lower half in
+ * place. Once a pointer has escaped, never assume symmetry again. */
+static R_altrep_class_t gram;
+
+static R_xlen_t gram_length(SEXP x) {
+  return XLENGTH(R_altrep_data1(x));
+}
+
+static double gram_element(SEXP x, R_xlen_t i) {
+  SEXP dim = R_altrep_data2(x);
+  if (dim != R_NilValue) {
+    R_xlen_t n = INTEGER(dim)[0], row = i % n, col = i / n;
+    if (row > col) i = col + row * n;
+  }
+  return REAL(R_altrep_data1(x))[i];
+}
+
+static R_xlen_t gram_region(SEXP x, R_xlen_t i, R_xlen_t count, double *out) {
+  R_xlen_t len = gram_length(x);
+  if (i < 0 || i >= len || count <= 0) return 0;
+  if (count > len - i) count = len - i;
+  SEXP dim = R_altrep_data2(x);
+  const double *data = REAL(R_altrep_data1(x));
+  if (dim == R_NilValue) {
+    memcpy(out, data + i, (size_t) count * sizeof(double));
+    return count;
+  }
+  R_xlen_t n = INTEGER(dim)[0], row = i % n, col = i / n;
+  for (R_xlen_t left = count; left; ++col, row = 0) {
+    R_xlen_t block = left < n - row ? left : n - row;
+    R_xlen_t end = row + block;
+    if (row <= col) {
+      R_xlen_t stop = end <= col ? end : col + 1;
+      memcpy(out, data + col * n + row, (size_t) (stop - row) * sizeof(double));
+      out += stop - row;
+      row = stop;
+    }
+    for (; row < end; ++row) *out++ = data[row * n + col];
+    left -= block;
+  }
+  return count;
+}
+
+static void *gram_pointer(SEXP x, Rboolean writable) {
+  SEXP dim = R_altrep_data2(x);
+  double *data = REAL(R_altrep_data1(x));
+  if (dim != R_NilValue) {
+    mirror_upper(data, INTEGER(dim)[0]);
+    R_set_altrep_data2(x, R_NilValue);
+  }
+  return data;
+}
+
+static const void *gram_pointer_or_null(SEXP x) {
+  return R_altrep_data2(x) == R_NilValue ? REAL(R_altrep_data1(x)) : NULL;
+}
+
+const double *am_gram_upper(SEXP x, int n) {
+  if (!ALTREP(x) || !R_altrep_inherits(x, gram)) return NULL;
+  SEXP dim = R_altrep_data2(x);
+  return dim != R_NilValue && INTEGER(dim)[0] == n ? REAL(R_altrep_data1(x)) : NULL;
+}
+
+void am_gram_init(DllInfo *dll) {
+  gram = R_make_altreal_class("dense_gram", "amatrix", dll);
+  R_set_altrep_Length_method(gram, gram_length);
+  R_set_altreal_Elt_method(gram, gram_element);
+  R_set_altreal_Get_region_method(gram, gram_region);
+  R_set_altvec_Dataptr_method(gram, gram_pointer);
+  R_set_altvec_Dataptr_or_null_method(gram, gram_pointer_or_null);
+}
+
 SEXP am_dense_gram(SEXP data, SEXP dim, SEXP transpose) {
   if (TYPEOF(data) != REALSXP || TYPEOF(dim) != INTSXP || XLENGTH(dim) != 2 ||
       TYPEOF(transpose) != LGLSXP || XLENGTH(transpose) != 1 ||
@@ -47,8 +121,17 @@ SEXP am_dense_gram(SEXP data, SEXP dim, SEXP transpose) {
   double *out = REAL(result);
   if (n && k) {
     const double one = 1.0, zero = 0.0;
+    /* One contiguous clear is faster than touching each half-column
+     * separately. No uninitialized storage even in the private vector. */
+    if (n >= 96) memset(out, 0, (size_t) len * sizeof(double));
     F77_CALL(dsyrk)("U", trans ? "N" : "T", &n, &k, &one, REAL(data),
                     &rows, &zero, out, &n FCONE FCONE);
+    if (n >= 96) {
+      SEXP size = PROTECT(Rf_ScalarInteger(n));
+      SEXP ans = R_new_altrep(gram, result, size);
+      UNPROTECT(2);
+      return ans;
+    }
     mirror_upper(out, n);
   } else if (len) {
     memset(out, 0, (size_t) len * sizeof(double));

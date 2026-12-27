@@ -816,9 +816,14 @@ setMethod("eigen", "matrix", function(x, symmetric, only.values = FALSE, EISPACK
 
 #' @noRd
 setMethod("diag", "adgeMatrix", function(x = 1, nrow, ncol, names = TRUE) {
-  if (missing(nrow) && missing(ncol)) am_diag(x, names = names)
-  else if (missing(ncol))             am_diag(x, nrow = nrow, names = names)
-  else                                am_diag(x, nrow = nrow, ncol = ncol, names = names)
+  if (missing(nrow) && missing(ncol)) {
+    if (!is.null(names)) {
+      value <- .Call(am_cpu_read, .amatrix_state, x, names)
+      if (!is.null(value)) return(value)
+    }
+    am_diag(x, names = names)
+  } else if (missing(ncol)) am_diag(x, nrow = nrow, names = names)
+  else am_diag(x, nrow = nrow, ncol = ncol, names = names)
 })
 
 #' @noRd

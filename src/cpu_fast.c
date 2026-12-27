@@ -15,7 +15,7 @@
     F(Dim) F(Dimnames) F(x) F(p) F(i) F(preferred_backend) F(policy) F(precision) \
     F(object_id) F(finalizer_env) F(host_deferred) F(object_counter) F(session_id) \
     F(backends) F(builtin_cpu) F(cpu) F(backend_health) F(residency) \
-    F(residency_generation) F(host_only) F(src_id) \
+    F(residency_generation) F(host_only) F(src_id) F(cache_state) F(modified) \
     F(dense_prototype) F(sparse_prototype) F(default_policy) F(cold_limits) \
     F(calibration) F(calibration_absent_key) F(host_blas_class) \
     F(product_labels) F(matmul) F(crossprod) F(tcrossprod) F(ewise) F(rowSums) F(colSums)
@@ -142,6 +142,10 @@ static int view(SEXP obj, am_view *v) {
     if (!sparse && !string_is(cls, "adgeMatrix")) return 0;
     SEXP env = Rf_getAttrib(obj, s_finalizer_env);
     if (TYPEOF(env) != ENVSXP || binding(env, s_host_deferred) != R_NilValue) return 0;
+    /* Eviction or deserialization can leave a stale slot even when the
+     * registry is empty. Only the materializer may resolve a device write. */
+    SEXP cache = binding(env, s_cache_state);
+    if (cache != R_NilValue && Rf_asLogical(binding(cache, s_modified)) == TRUE) return 0;
     v->dim = Rf_getAttrib(obj, s_Dim);
     v->names = Rf_getAttrib(obj, s_Dimnames);
     v->data = Rf_getAttrib(obj, s_x);
@@ -289,8 +293,14 @@ SEXP am_cpu_product(SEXP state, SEXP x, SEXP y, SEXP op) {
         const int inc = 1;
         if (m && n && k) {
             if (n == 1) {
-                F77_CALL(dgemv)(ta ? "T" : "N", &a.nr, &a.nc, &one, REAL(a.data),
-                                &a.nr, REAL(b.data), &inc, &zero, out, &inc FCONE);
+                const double *upper = am_gram_upper(a.data, a.nr);
+                if (upper) {
+                    F77_CALL(dsymv)("U", &a.nr, &one, upper, &a.nr, REAL(b.data),
+                                    &inc, &zero, out, &inc FCONE);
+                } else {
+                    F77_CALL(dgemv)(ta ? "T" : "N", &a.nr, &a.nc, &one, REAL(a.data),
+                                    &a.nr, REAL(b.data), &inc, &zero, out, &inc FCONE);
+                }
             } else {
                 F77_CALL(dgemm)(ta ? "T" : "N", tb ? "T" : "N", &m, &n, &k,
                                 &one, REAL(a.data), &a.nr, REAL(b.data), &b.nr,
@@ -398,8 +408,22 @@ SEXP am_cpu_reduce(SEXP state, SEXP x, SEXP op) {
     int cols = kind & 1, len = cols ? a.nc : a.nr, count = cols ? a.nr : a.nc;
     SEXP ans = PROTECT(Rf_allocVector(REALSXP, len));
     double *restrict out = REAL(ans);
-    const double *data = REAL(a.data);
-    if (!cols) {
+    const double *upper = am_gram_upper(a.data, a.nr);
+    const double *data = upper ? upper : REAL(a.data);
+    if (upper) {
+        /* Every off-diagonal contribution belongs to two sums. Give
+         * each row its prefix before adding entries from later columns
+         * so the order matches a full left-to-right traversal. */
+        for (int j = 0; j < len; ++j) {
+            double sum = 0;
+            for (int i = 0; i < j; ++i) {
+                out[i] += data[i];
+                sum += data[i];
+            }
+            out[j] = sum + data[j];
+            data += len;
+        }
+    } else if (!cols) {
         memset(out, 0, (size_t) len * sizeof(double));
         if (a.p == R_NilValue) {
             for (int j = 0; j < a.nc; ++j) {
@@ -458,6 +482,39 @@ SEXP am_cpu_reduce(SEXP state, SEXP x, SEXP op) {
     return ans;
 }
 
+/* A NULL request asks for a base matrix. A logical asks for its diagonal
+ * with or without names. Leave ambiguous partial labels to Matrix. */
+SEXP am_cpu_read(SEXP state, SEXP x, SEXP diagonal) {
+    am_view a;
+    if (!builtin_cpu(state, x, R_NilValue, R_NilValue) ||
+        !view(x, &a) || a.p != R_NilValue) return R_NilValue;
+    SEXP rows = VECTOR_ELT(a.names, 0), cols = VECTOR_ELT(a.names, 1);
+    if (diagonal == R_NilValue) {
+        SEXP ans = PROTECT(Rf_allocMatrix(REALSXP, a.nr, a.nc));
+        if (XLENGTH(a.data))
+            memcpy(REAL(ans), REAL(a.data), (size_t) XLENGTH(a.data) * sizeof(double));
+        if (rows != R_NilValue || cols != R_NilValue ||
+            Rf_getAttrib(a.names, R_NamesSymbol) != R_NilValue)
+            Rf_setAttrib(ans, R_DimNamesSymbol, a.names);
+        UNPROTECT(1);
+        return ans;
+    }
+    if (TYPEOF(diagonal) != LGLSXP || XLENGTH(diagonal) != 1 ||
+        LOGICAL(diagonal)[0] == NA_LOGICAL) return R_NilValue;
+    int named = LOGICAL(diagonal)[0] && (rows != R_NilValue || cols != R_NilValue);
+    if (named && (a.nr != a.nc || !R_compute_identical(rows, cols, 0))) return R_NilValue;
+    int len = a.nr < a.nc ? a.nr : a.nc;
+    SEXP ans = PROTECT(Rf_allocVector(REALSXP, len));
+    double *out = REAL(ans);
+    const double *data = am_gram_upper(a.data, a.nr);
+    if (!data) data = REAL(a.data);
+    R_xlen_t step = (R_xlen_t) a.nr + 1;
+    for (int i = 0; i < len; ++i) out[i] = data[i * step];
+    if (named) Rf_setAttrib(ans, R_NamesSymbol, rows);
+    UNPROTECT(1);
+    return ans;
+}
+
 /* Common dense column extraction. Index conversion, named axes, dropping
  * dimensions and nonstandard subscripts remain Matrix's responsibility. */
 SEXP am_cpu_columns(SEXP state, SEXP x, SEXP j, SEXP drop) {
@@ -477,10 +534,16 @@ SEXP am_cpu_columns(SEXP state, SEXP x, SEXP j, SEXP drop) {
     SEXP dims = PROTECT(shape(a.nr, n));
     SEXP data = PROTECT(Rf_allocVector(REALSXP, (R_xlen_t) a.nr * n));
     double *out = REAL(data);
-    const double *in = REAL(a.data);
-    for (int k = 0; k < n; ++k)
-        memcpy(out + (R_xlen_t) k * a.nr, in + (R_xlen_t) (index[k]-1) * a.nr,
-               (size_t) a.nr * sizeof(double));
+    if (am_gram_upper(a.data, a.nr) && n < a.nc / 4) {
+        for (int k = 0; k < n; ++k)
+            REAL_GET_REGION(a.data, (R_xlen_t) (index[k]-1) * a.nr, a.nr,
+                            out + (R_xlen_t) k * a.nr);
+    } else {
+        const double *in = REAL(a.data);
+        for (int k = 0; k < n; ++k)
+            memcpy(out + (R_xlen_t) k * a.nr, in + (R_xlen_t) (index[k]-1) * a.nr,
+                   (size_t) a.nr * sizeof(double));
+    }
     SEXP ans = am_cpu_wrap(state, x, data, dims, a.names, R_NilValue, R_NilValue);
     UNPROTECT(2);
     return ans;
