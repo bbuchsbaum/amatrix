@@ -486,7 +486,7 @@ as_adgeMatrix.resident_handle <- function(h, ..., defer_host = FALSE) {
   obj
 }
 
-#' @export
+#' @exportS3Method print resident_handle
 print.resident_handle <- function(x, ...) {
   state <- if (isTRUE(x$active)) "active" else "inert"
   cat(sprintf("resident_handle [%dx%d | %s | %s]\n",

@@ -80,7 +80,7 @@ amatrix_memory_stats <- function() {
   )
 }
 
-#' @export
+#' @exportS3Method print amatrix_memory_stats
 print.amatrix_memory_stats <- function(x, ...) {
   cat("-- amatrix memory stats ----------------------------------------\n")
 

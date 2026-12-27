@@ -294,6 +294,10 @@ and kernel benchmarks do not apply to these exports.
 | `asPerm`, `invertPerm`, `isPerm`, `signPerm` | ○ | — | — | ✓ | n/a | Matrix |
 | `drop`, `"%&%"` | ○ | — | — | ○ | n/a | Matrix |
 | `summary`, `diff`, `rcond`, `chol2inv`, `det`, `determinant` | ○ | — | — | ✓ | n/a | Matrix |
+| `all.equal`, `format`, `head`, `tail`, `image`, `print`, `unname`, `zapsmall` | ○ | — | — | ✓ | n/a | Matrix |
+| `qr.X`, `toeplitz`, `update`, `diag<-`, `c.sparseVector`, `is.null.DN`, `uniqTsparse` | ○ | — | — | ✓ | n/a | Matrix |
+| `cBind`, `rBind` (defunct bindings) | ✓ | n/a | n/a | ✓ | n/a | Matrix |
+| `Arith`, `Compare`, `Logic`, `Math`, `Math2`, `Ops`, `Summary`, `cbind2`, `rbind2`, `coerce`, `show` | ○ | — | — | ✓ | n/a | Matrix |
 | `drop0`, `nnzero`, `forceSymmetric`, `tril`, `triu`, `rankMatrix`, `Cholesky`, `lu`, `nearPD`, `readMM`, `writeMM` | ○ | — | — | ✓ | n/a | Matrix |
 
 #### 4.2.1 Dense products and GEMM family

@@ -10,7 +10,14 @@
 
 # Re-exported S4 generics are defined in Matrix, so getGenerics() in
 # amatrix does not enumerate them. Require those exact bindings.
-.matrix_generics <- c("summary", "rcond", "diff", "chol2inv", "drop")
+.matrix_generics <- intersect(
+  c("summary", "rcond", "diff", "chol2inv", "drop", "all.equal", "format",
+    "head", "tail", "print", "image", "toeplitz", "update", "unname", "zapsmall",
+    "diag<-", "qr.X"),
+  getNamespaceExports("Matrix")
+)
+.matrix_shared <- c("Arith", "Compare", "Logic", "Math", "Math2", "Ops", "Summary",
+                    "cbind2", "rbind2", "coerce", "show", "crossprod", "tcrossprod")
 
 test_that("every exported function follows the naming policy", {
   exports <- getNamespaceExports("amatrix")
@@ -20,7 +27,8 @@ test_that("every exported function follows the naming policy", {
   exports <- exports[!grepl("^\\.__", exports)]
 
   allowed_fixed <- c(
-    .matrix_generics,
+    .matrix_generics, .matrix_shared,
+    "is.null.DN", "c.sparseVector", "uniqTsparse", "cBind", "rBind",
     # Exact Matrix re-exports, verified by identity below.
     "Matrix", "sparseMatrix", "Diagonal", "bdiag", "drop0", "nnzero",
     "rsparsematrix", "sparseVector", "bandSparse", "sparse.model.matrix",
@@ -64,7 +72,10 @@ test_that("attaching amatrix masks nothing from base or the recommended packages
     expect_s4_class(binding, "standardGeneric")
     expect_identical(binding, getExportedValue("Matrix", name))
   }
-  plain <- setdiff(plain, .matrix_generics)
+  for (name in .matrix_shared) {
+    expect_identical(getExportedValue("amatrix", name), getExportedValue("Matrix", name))
+  }
+  plain <- setdiff(plain, c(.matrix_generics, .matrix_shared))
   for (pkg in c("base", "stats", "utils", "methods", "graphics", "grDevices", "Matrix")) {
     clash <- intersect(plain, getNamespaceExports(pkg))
     if (pkg == "Matrix") {

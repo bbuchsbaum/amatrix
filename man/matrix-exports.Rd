@@ -2,6 +2,36 @@
 % Please edit documentation in R/matrix-exports.R
 \name{matrix-exports}
 \alias{matrix-exports}
+\alias{all.equal}
+\alias{format}
+\alias{head}
+\alias{tail}
+\alias{image}
+\alias{print}
+\alias{toeplitz}
+\alias{unname}
+\alias{update}
+\alias{zapsmall}
+\alias{diag<-}
+\alias{qr.X}
+\alias{is.null.DN}
+\alias{c.sparseVector}
+\alias{uniqTsparse}
+\alias{cBind}
+\alias{rBind}
+\alias{Arith}
+\alias{Compare}
+\alias{Logic}
+\alias{Math}
+\alias{Math2}
+\alias{Ops}
+\alias{Summary}
+\alias{cbind2}
+\alias{rbind2}
+\alias{coerce}
+\alias{show}
+\alias{crossprod}
+\alias{tcrossprod}
 \alias{band}
 \alias{isDiagonal}
 \alias{isTriangular}
@@ -90,6 +120,11 @@ backend dispatch for a particular matrix.
 \details{
 The version query, triplet aggregation, factor expansion and permutation
 helpers are re-exported when supplied by the installed Matrix version.
+The installed version also determines whether \code{qr.X} has a sparse
+method and whether \code{uniqTsparse} is deprecated. Prefer
+\code{asUniqueT} when available. The legacy \code{cBind} and \code{rBind}
+bindings preserve Matrix's defunct diagnostics. Use \code{cbind} and
+\code{rbind} in working code.
 }
 \examples{
 x <- sparseMatrix(i = 1:2, j = 2:1, x = c(3, 4))

@@ -30,6 +30,7 @@ S <- sparseMatrix(i = c(1, 2, 2, 3), j = c(1, 1, 2, 3), x = c(2, 4, 1, 3))
 A <- crossprod(S) + Diagonal(3)
 b <- matrix(1:6, 3, 2)
 Z <- sparse.model.matrix(~ 0 + f, data.frame(f = factor(rep(letters[1:3], 2))))
+v <- sparseVector(i = c(1L, 3L), x = c(1, 2), length = 6L)
 results <- list(
   dense = crossprod(M), sparse = A, solve = solve(A, b),
   factor_solve = solve(Cholesky(A), b), det = det(A), norm = norm(A, "F"),
@@ -42,12 +43,19 @@ results <- list(
   row_scale = rowScale(S, c(1, 2, 3)), col_scale = colScale(M, c(1, 2, 3)),
   both_scale = dimScale(S, c(1, 2, 3), c(3, 2, 1)), triplets = mat2triplet(S),
   perm = invPerm(c(3L, 1L, 2L)), sparse_format = formatSparseM(S),
-  sequence = abIseq1(2L, 5L)
+  sequence = abIseq1(2L, 5L),
+  head = head(S, 2L), tail = tail(S), format = format(S),
+  prints = capture.output(print(S)), unname = unname(M), zap = zapsmall(M),
+  compare = all.equal(S, S + 1e-14), toeplitz = toeplitz(v),
+  factor_update = update(Cholesky(A), A, mult = 1),
+  combined_vector = c.sparseVector(v, v), null_names = is.null.DN(S@Dimnames),
+  replace_diagonal = { tmp <- S; diag(tmp) <- 5; tmp }
 )
 api <- getNamespaceExports("Matrix")
 if ("Matrix.Version" %in% api) results$version <- Matrix.Version()
 if ("aggregateT" %in% api) results$aggregated <- aggregateT(as(S, "TsparseMatrix"))
 if ("signPerm" %in% api) results$sign <- signPerm(c(3L, 1L, 2L))
+if ("qr.X" %in% api) results$qr_reconstruct <- qr.X(qr(as(M, "CsparseMatrix")))
 if (identical(packages, "Matrix")) {
   saveRDS(results, reference)
 } else {
@@ -61,6 +69,11 @@ if (identical(packages, "Matrix")) {
 message(paste(packages, collapse = " then "), " passed ", length(results), " workflows")
 if (!identical(packages, "amatrix")) quit(save = "no")
 
+public <- api[!startsWith(api, ".")]
+missing_exports <- setdiff(public, getNamespaceExports("amatrix"))
+if (length(missing_exports)) stop("Missing Matrix exports: ", paste(missing_exports, collapse = ", "))
+message("All ", length(public), " public Matrix names are available")
+
 helpers <- c("rowScale", "colScale", "dimScale", "fac2Sparse", "facmul",
              "mat2triplet", "anyDuplicatedT", "qr2rankMatrix", "invPerm",
              "MatrixClass", "T2graph", "graph2T", "formatSparseM", "formatSpMatrix",
@@ -71,6 +84,17 @@ for (name in intersect(helpers, api)) {
   stopifnot(identical(getExportedValue("amatrix", name), getExportedValue("Matrix", name)))
 }
 message(length(intersect(helpers, api)), " specialized helper bindings matched Matrix")
+
+# Retain the installed generic and method tables. Some Matrix versions
+# export qr.X or uniqTsparse only during part of their support window.
+generics <- c("all.equal", "format", "head", "tail", "image", "print", "toeplitz",
+              "unname", "update", "zapsmall", "diag<-", "qr.X", "is.null.DN",
+              "c.sparseVector", "uniqTsparse", "Arith", "Compare", "Logic",
+              "Math", "Math2", "Ops", "Summary", "cbind2", "rbind2", "coerce",
+              "show", "crossprod", "tcrossprod", "cBind", "rBind")
+for (name in intersect(generics, api)) {
+  stopifnot(identical(getExportedValue("amatrix", name), getExportedValue("Matrix", name)))
+}
 
 wrapped <- with_amatrix(policy = "cpu", precision = "strict", wrap = TRUE, code = {
   x <- Matrix(as.matrix(M), sparse = FALSE)

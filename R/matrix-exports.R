@@ -7,6 +7,11 @@
 #'
 #' The version query, triplet aggregation, factor expansion and permutation
 #' helpers are re-exported when supplied by the installed Matrix version.
+#' The installed version also determines whether \code{qr.X} has a sparse
+#' method and whether \code{uniqTsparse} is deprecated. Prefer
+#' \code{asUniqueT} when available. The legacy \code{cBind} and \code{rBind}
+#' bindings preserve Matrix's defunct diagnostics. Use \code{cbind} and
+#' \code{rbind} in working code.
 #'
 #' @examples
 #' x <- sparseMatrix(i = 1:2, j = 2:1, x = c(3, 4))
@@ -20,6 +25,49 @@
 #' @exportMethod diff
 #' @exportMethod rcond
 #' @exportMethod chol2inv
+#' @importMethodsFrom Matrix all.equal format head tail image print toeplitz unname update zapsmall diag<-
+#' @exportMethod all.equal
+#' @exportMethod format
+#' @exportMethod head
+#' @exportMethod tail
+#' @exportMethod image
+#' @exportMethod print
+#' @exportMethod toeplitz
+#' @exportMethod unname
+#' @exportMethod update
+#' @exportMethod zapsmall
+#' @exportMethod diag<-
+#' @aliases all.equal format head tail image print toeplitz unname update zapsmall diag<-
+#' @rawNamespace if ("qr.X" %in% getNamespaceExports("Matrix")) {
+#'   importMethodsFrom(Matrix,qr.X)
+#'   exportMethods(qr.X)
+#' }
+#' @aliases qr.X
+#' @importFrom Matrix is.null.DN c.sparseVector
+#' @export is.null.DN c.sparseVector
+#' @aliases is.null.DN c.sparseVector
+#' @rawNamespace if ("uniqTsparse" %in% getNamespaceExports("Matrix")) {
+#'   importFrom(Matrix,uniqTsparse)
+#'   export(uniqTsparse)
+#' }
+#' @aliases uniqTsparse
+#' @rawNamespace if ("cBind" %in% getNamespaceExports("Matrix")) {
+#'   importFrom(Matrix,cBind)
+#'   export(cBind)
+#' }
+#' @rawNamespace if ("rBind" %in% getNamespaceExports("Matrix")) {
+#'   importFrom(Matrix,rBind)
+#'   export(rBind)
+#' }
+#' @aliases cBind rBind
+#' @importFrom Matrix Arith Compare Logic Math Math2 Ops Summary cbind2 rbind2 coerce
+#' @export Arith Compare Logic Math Math2 Ops Summary cbind2 rbind2 coerce show
+#' @aliases Arith Compare Logic Math Math2 Ops Summary cbind2 rbind2 coerce show
+#' @rawNamespace if (getRversion() >= "4.4.0") {
+#'   importFrom(Matrix,crossprod,tcrossprod)
+#'   export(crossprod,tcrossprod)
+#' }
+#' @aliases crossprod tcrossprod
 #' @importFrom Matrix sparseMatrix Diagonal bdiag drop0 nnzero rsparsematrix
 #' @importFrom Matrix sparseVector bandSparse sparse.model.matrix forceSymmetric
 #' @importFrom Matrix tril triu rankMatrix Cholesky lu nearPD readMM writeMM

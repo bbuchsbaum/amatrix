@@ -862,7 +862,7 @@ am_qr_info <- function(qr) {
   value
 }
 
-#' @export
+#' @exportS3Method print amDenseQR
 print.amDenseQR <- function(x, ...) {
   qr_obj <- .amatrix_unwrap_qr(x)
   cat(sprintf(

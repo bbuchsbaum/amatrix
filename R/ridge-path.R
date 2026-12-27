@@ -68,7 +68,7 @@ am_ridge_path <- function(X, Y, lambdas, k = NULL, ...) {
   )
 }
 
-#' @export
+#' @exportS3Method print ridge_path
 print.ridge_path <- function(x, ...) {
   cat(sprintf("ridge_path: %d lambda values, k=%d singular values\n",
     length(x$lambdas), x$k))

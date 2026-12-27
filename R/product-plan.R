@@ -291,7 +291,7 @@ amatrix_compile_product <- function(
   plan_fun
 }
 
-#' @export
+#' @exportS3Method print am_product_plan
 print.am_product_plan <- function(x, ...) {
   meta <- .amatrix_product_plan_meta(x)
   backend_label <- if (is.null(meta$backend)) "cpu/host" else meta$backend
