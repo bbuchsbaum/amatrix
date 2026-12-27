@@ -364,6 +364,9 @@
 
 .amatrix_backend_supports_resident_op <- function(backend, method, x = NULL, y = NULL) {
   if (inherits(x, "adgCMatrix") && method %in% c("matmul", "crossprod", "tcrossprod")) {
+    # The resident SpMM interface takes a dense RHS and produces dense
+    # output. A sparse RHS must never go through its upload or host shim.
+    if (inherits(y, "sparseMatrix")) return(FALSE)
     sparse_fn <- if (identical(method, "matmul") && is.function(backend$spmm_resident_key)) {
       backend$spmm_resident_key
     } else if (is.function(backend$spmm_resident)) {

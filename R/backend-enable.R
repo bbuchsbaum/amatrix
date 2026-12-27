@@ -78,6 +78,9 @@
 #' @param backend Optional backend name (\code{"mlx"}, \code{"metal"},
 #'   \code{"arrayfire"}, \code{"opencl"}). Default \code{NULL} tries
 #'   the automatic preference order and adopts the first healthy one.
+#'   When MLX is chosen automatically, large sparse products with a wide
+#'   dense right-hand side can also use Metal. The first such product
+#'   probes Metal in isolation. Naming a backend disables this selection.
 #' @param quiet Logical; suppress the status messages. Default
 #'   \code{FALSE}.
 #'
@@ -150,6 +153,11 @@ amatrix_use_gpu <- function(backend = NULL, quiet = FALSE) {
     }
 
     amatrix_set_default_precision("fast")
+    # Only an unpinned GPU opt-in enables a second device implementation.
+    # Do not load or probe it until a qualifying sparse product is planned.
+    .amatrix_state$auto_spmm <- if (is.null(backend) && identical(name, "mlx")) {
+      c(nnz = 1000000L, width = 64L)
+    }
     if (!is.null(backend)) {
       amatrix_set_default_policy(backend)
     }

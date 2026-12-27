@@ -69,6 +69,34 @@ amatrix_execution_info <- function(
     .amatrix_backend_health_eligible("cpu")
 }
 
+# MLX accelerates dense products, while Metal has a native sparse kernel.
+# Delay discovery of the latter until both the shape and the opt-in match.
+.amatrix_auto_metal_spmm <- function(x, y) {
+  limits <- .amatrix_state$auto_spmm
+  if (is.null(limits) || !inherits(x, "adgCMatrix") ||
+      !isTRUE(x@finalizer_env$auto_spmm) || length(x@x) < limits[["nnz"]] ||
+      !identical(x@preferred_backend, "mlx") || !identical(x@policy, "auto") ||
+      !identical(x@precision, "fast") || !identical(amatrix_default_policy(), "auto") ||
+      !(inherits(y, "dgeMatrix") || (is.matrix(y) && is.numeric(y))) ||
+      ncol(y) < limits[["width"]] || nrow(y) != ncol(x) ||
+      !is.null(getOption("amatrix.mlx.spmm_min_nnz")) ||
+      !.amatrix_optional_backends_enabled() || isTRUE(getOption("amatrix.disable_metal")) ||
+      identical(Sys.getenv("AMATRIX_METAL_PROBE_GPU"), "0")) return(FALSE)
+
+  if (inherits(y, "aMatrix")) {
+    resident <- .amatrix_live_resident_backend(y)
+    if (!is.null(resident) && !identical(resident, "metal")) return(FALSE)
+  }
+  backend <- tryCatch(.amatrix_get_backend("metal"), error = function(e) NULL)
+  if (is.null(backend) || !.amatrix_backend_health_eligible("metal")) return(FALSE)
+  if (.amatrix_backend_available_safe(backend)) return(TRUE)
+  if (!isNamespaceLoaded("amatrix.metal")) return(FALSE)
+  .amatrix_contained_gpu_probe("metal", list(
+    package = "amatrix.metal", probe_env = "AMATRIX_METAL_PROBE_GPU",
+    available_bridge = "amatrix_metal_native_available_bridge", native_probe = TRUE
+  ))
+}
+
 .amatrix_backend_for <- function(x, op, y = NULL) {
   resident_backend <- .amatrix_live_resident_backend(x)
   if (!is.null(resident_backend)) {
@@ -137,6 +165,11 @@ amatrix_execution_info <- function(
 amatrix_backend_plan <- function(x, op, y = NULL) {
   pinned_backend <- .amatrix_live_resident_backend(x)
   preferred <- .amatrix_backend_preference(x, op = op)
+  if (is.null(pinned_backend) && identical(op, "matmul") && .amatrix_auto_metal_spmm(x, y)) {
+    preferred <- unique(c(setdiff(preferred, "cpu"), "metal", "cpu"))
+  }
+  sparse_pair <- inherits(x, "adgCMatrix") && inherits(y, "sparseMatrix") &&
+    op %in% c("matmul", "crossprod", "tcrossprod")
   candidates <- vector("list", length(preferred))
   found <- FALSE
 
@@ -174,7 +207,11 @@ amatrix_backend_plan <- function(x, op, y = NULL) {
       entry$available <- .amatrix_backend_available_safe(backend)
       entry$precision_compatible <- x@precision %in% entry$precision_modes
       if (entry$available && entry$precision_compatible && entry$health_eligible) {
-        entry$supported_cold <- isTRUE(backend$supports(op = op, x = x, y = y))
+        # SpMM denotes sparse-by-dense multiplication. Keep sparse pairs
+        # on the compressed CPU path when that is the driver's interface.
+        dense_rhs_only <- sparse_pair && candidate_name != "cpu" &&
+          "sparse_spmm" %in% entry$features
+        entry$supported_cold <- !dense_rhs_only && isTRUE(backend$supports(op = op, x = x, y = y))
         entry$resident_active <- .amatrix_object_is_resident(x, candidate_name)
         entry$supported_resident <- (
           entry$resident_active &&

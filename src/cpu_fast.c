@@ -14,7 +14,7 @@
 #define AM_SYMBOLS(F) \
     F(Dim) F(Dimnames) F(x) F(p) F(i) F(preferred_backend) F(policy) F(precision) \
     F(object_id) F(finalizer_env) F(host_deferred) F(object_counter) F(session_id) \
-    F(backends) F(builtin_cpu) F(cpu) F(backend_health) F(policies) F(precisions) \
+    F(backends) F(builtin_cpu) F(cpu) F(backend_health) F(policies) F(precisions) F(auto_spmm) \
     F(residency_generation) F(host_only) F(src_id) F(cache_state) F(modified) \
     F(dense_prototype) F(sparse_prototype) F(default_policy) F(cold_limits) F(cpu_buffers) \
     F(calibration) F(calibration_absent_key) F(host_blas_class) \
@@ -197,7 +197,19 @@ static int builtin_cpu(SEXP state, SEXP obj, SEXP op, SEXP y, const am_view *a) 
     }
     /* Host reads and column extraction have no device implementation. */
     if (a == NULL || cpu_first(obj)) return 1;
-    if (a->p != R_NilValue) return sparse_cpu(state, obj, op, y);
+    if (a->p != R_NilValue) {
+        /* A wide dense RHS may justify a second accelerator. Only the
+         * planner can activate it and check health and calibration. */
+        if (op == s_matmul && Rf_isS4(y) &&
+            binding(Rf_getAttrib(obj, s_finalizer_env), s_auto_spmm) != R_NilValue &&
+            Rf_inherits(y, "adgeMatrix")) {
+            SEXP limits = binding(state, s_auto_spmm), dim = Rf_getAttrib(y, s_Dim);
+            if (TYPEOF(limits) == INTSXP && XLENGTH(limits) == 2 &&
+                TYPEOF(dim) == INTSXP && XLENGTH(dim) == 2 &&
+                INTEGER(dim)[1] >= INTEGER(limits)[1]) return 0;
+        }
+        return sparse_cpu(state, obj, op, y);
+    }
     if (y != R_NilValue && Rf_inherits(y, "adgCMatrix")) return sparse_cpu(state, y, op, obj);
     return dense_cpu(state, obj, op, a->dim) || below_limit(state, obj, op, y);
 }
@@ -295,8 +307,15 @@ static SEXP wrap(SEXP state, SEXP data, SEXP dim, SEXP names, SEXP i, SEXP p,
 }
 
 SEXP am_cpu_wrap(SEXP state, SEXP from, SEXP data, SEXP dim, SEXP names, SEXP i, SEXP p) {
-    return wrap(state, data, dim, names, i, p, Rf_getAttrib(from, s_preferred_backend),
-                Rf_getAttrib(from, s_policy), Rf_getAttrib(from, s_precision), R_NilValue);
+    SEXP ans = PROTECT(wrap(state, data, dim, names, i, p, Rf_getAttrib(from, s_preferred_backend),
+                            Rf_getAttrib(from, s_policy), Rf_getAttrib(from, s_precision), R_NilValue));
+    if (p != R_NilValue && ans != R_NilValue) {
+        SEXP automatic = binding(Rf_getAttrib(from, s_finalizer_env), s_auto_spmm);
+        if (automatic != R_NilValue)
+            Rf_defineVar(s_auto_spmm, automatic, Rf_getAttrib(ans, s_finalizer_env));
+    }
+    UNPROTECT(1);
+    return ans;
 }
 
 static int scalar_string(SEXP x) {

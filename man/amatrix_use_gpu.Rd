@@ -9,7 +9,10 @@ amatrix_use_gpu(backend = NULL, quiet = FALSE)
 \arguments{
 \item{backend}{Optional backend name (\code{"mlx"}, \code{"metal"},
 \code{"arrayfire"}, \code{"opencl"}). Default \code{NULL} tries
-the automatic preference order and adopts the first healthy one.}
+the automatic preference order and adopts the first healthy one.
+When MLX is chosen automatically, large sparse products with a wide
+dense right-hand side can also use Metal. The first such product
+probes Metal in isolation. Naming a backend disables this selection.}
 
 \item{quiet}{Logical; suppress the status messages. Default
 \code{FALSE}.}

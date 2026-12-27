@@ -364,6 +364,7 @@ new_adgeMatrix_deferred <- function(
 #' @param policy Single string; backend dispatch policy.
 #' @param precision Single string; \code{"strict"} (double precision) or
 #'   \code{"fast"} (single precision permitted).
+#' @param automatic Whether the user left backend selection to amatrix.
 #'
 #' @return An \code{adgCMatrix} object.
 #'
@@ -372,32 +373,36 @@ new_adgCMatrix <- function(
   x,
   preferred_backend = .amatrix_default_preferred_backend(policy, precision),
   policy = amatrix_default_policy(),
-  precision = amatrix_default_precision()
+  precision = amatrix_default_precision(),
+  automatic = missing(preferred_backend)
 ) {
   base <- .amatrix_sparse_base(x)
   # Verify column pointers and sorted row indices before borrowing slots.
   # Leave unusual storage and metadata to the normal S4 constructor.
+  obj <- NULL
   if (identical(class(base), structure("dgCMatrix", package = "Matrix"))) {
     obj <- .Call(am_adopt_checked, .amatrix_state, base@x, base@Dim, base@Dimnames,
                  base@factors, base@i, base@p, preferred_backend, policy, precision, "")
-    if (!is.null(obj)) return(obj)
-    methods::validObject(base)
+    if (is.null(obj)) methods::validObject(base)
   }
-  object_id <- .amatrix_next_object_id()
-  new(
-    "adgCMatrix",
-    i = base@i,
-    p = base@p,
-    Dim = base@Dim,
-    Dimnames = base@Dimnames,
-    x = base@x,
-    factors = base@factors,
-    preferred_backend = preferred_backend,
-    policy = policy,
-    precision = precision,
-    object_id = object_id,
-    finalizer_env = .amatrix_make_finalizer_env(object_id)
-  )
+  if (is.null(obj)) {
+    object_id <- .amatrix_next_object_id()
+    obj <- new("adgCMatrix", i = base@i, p = base@p, Dim = base@Dim,
+               Dimnames = base@Dimnames, x = base@x, factors = base@factors,
+               preferred_backend = preferred_backend, policy = policy,
+               precision = precision, object_id = object_id,
+               finalizer_env = .amatrix_make_finalizer_env(object_id))
+  }
+  # Preserve the difference between a default preference and an explicit
+  # request for MLX. Never reinterpret the latter as permission to switch.
+  limits <- .amatrix_state$auto_spmm
+  if (!is.null(limits) && length(obj@x) >= limits[["nnz"]] && automatic &&
+      identical(preferred_backend, "mlx") && identical(policy, "auto") &&
+      identical(precision, "fast")) {
+    env <- obj@finalizer_env
+    env$auto_spmm <- TRUE
+  }
+  obj
 }
 
 #' Construct an adlgeMatrix from a matrix or lgeMatrix
@@ -573,7 +578,8 @@ adgCMatrix <- function(
 ) {
   params <- .amatrix_resolve_mode(mode, backend, preferred_backend, policy, precision)
   new_adgCMatrix(x, preferred_backend = params$preferred_backend,
-                 policy = params$policy, precision = params$precision)
+                 policy = params$policy, precision = params$precision,
+                 automatic = is.null(backend) && is.null(preferred_backend))
 }
 
 #' Coerce an object to adgeMatrix
@@ -650,7 +656,8 @@ as_adgCMatrix <- function(
 ) {
   params <- .amatrix_resolve_mode(mode, backend, preferred_backend, policy, precision)
   new_adgCMatrix(x, preferred_backend = params$preferred_backend,
-                 policy = params$policy, precision = params$precision)
+                 policy = params$policy, precision = params$precision,
+                 automatic = is.null(backend) && is.null(preferred_backend))
 }
 
 # Internal constructor for zero-copy transpose views.

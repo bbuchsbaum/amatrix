@@ -8,7 +8,8 @@ new_adgCMatrix(
   x,
   preferred_backend = .amatrix_default_preferred_backend(policy, precision),
   policy = amatrix_default_policy(),
-  precision = amatrix_default_precision()
+  precision = amatrix_default_precision(),
+  automatic = missing(preferred_backend)
 )
 }
 \arguments{
@@ -20,7 +21,10 @@ backend. Defaults to \code{"cpu"}.}
 
 \item{policy}{Single string; backend dispatch policy.}
 
-\item{precision}{Single string; \code{"strict"} or \code{"fast"}.}
+\item{precision}{Single string; \code{"strict"} (double precision) or
+\code{"fast"} (single precision permitted).}
+
+\item{automatic}{Whether the user left backend selection to amatrix.}
 }
 \value{
 An \code{adgCMatrix} object.

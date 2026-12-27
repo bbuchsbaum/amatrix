@@ -299,7 +299,7 @@ amatrix_metal_backend <- function() {
 
   # Cold uploads are expensive. Resident sparse products have separate
   # thresholds and do not pay for a second upload.
-  sparse_min_nnz <- c(amatrix.metal.spmv_min_nnz = 2000000,
+  sparse_min_nnz <- c(amatrix.metal.spmv_min_nnz = Inf,
                       amatrix.metal.spmm_min_nnz = 1000000)
   backend <- list(
     capabilities = function() {
@@ -327,7 +327,7 @@ amatrix_metal_backend <- function() {
         return(FALSE)
       }
 
-      if (is.null(y)) {
+      if (is.null(y) || inherits(y, "sparseMatrix")) {
         return(FALSE)
       }
 
@@ -336,11 +336,13 @@ amatrix_metal_backend <- function() {
       }
 
       nnz <- length(x@x)
-      rhs_width <- .amatrix_metal_rhs_width(y)
+      rhs_width <- .amatrix_metal_product_width(op, y)
       idx <- if (!is.na(rhs_width) && rhs_width <= 1L) 1L else 2L
-      min_nnz <- getOption(names(sparse_min_nnz)[idx], sparse_min_nnz[[idx]])
-
-      nnz >= as.integer(min_nnz)
+      # Cold conversion from CSC plus upload outweighs a narrow product.
+      # An explicit nnz limit still enables forced small runs.
+      override <- getOption(names(sparse_min_nnz)[idx])
+      if (!is.null(override)) return(nnz >= override)
+      !is.na(rhs_width) && rhs_width >= 64L && nnz >= sparse_min_nnz[[idx]]
     },
     matmul = function(x, y) {
       if (inherits(x, "adgCMatrix")) {
@@ -384,6 +386,7 @@ amatrix_metal_backend <- function() {
     supports_resident = function(op, x, y = NULL) {
       if (!amatrix_metal_is_available() ||
           !inherits(x, "adgCMatrix") ||
+          inherits(y, "sparseMatrix") ||
           !(op %in% c("matmul", "crossprod", "tcrossprod")) ||
           !(x@precision %in% amatrix_metal_precision_modes())) {
         return(FALSE)

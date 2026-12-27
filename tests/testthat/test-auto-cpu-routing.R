@@ -124,6 +124,19 @@ test_that("replacing the CPU registration disables the native shortcut", {
   expect_identical(b$calls$rowSums, 1L)
 })
 
+test_that("MLX cold products must cover both launch and transfer costs", {
+  local_cold_routing()
+  for (n in c(1536L, 2048L, 3072L)) {
+    a <- adgeMatrix(matrix(0, n, n), precision = "fast", backend = "mlx")
+    ok <- function(width) .amatrix_uncalibrated_ok(a, "matmul", "mlx", matrix(0, n, width))
+    expect_false(ok(256L))
+    expect_true(ok(512L))
+    expect_identical(ok(384L), n >= 2048L)
+    expect_identical(ok(320L), n >= 3072L)
+    expect_true(.amatrix_uncalibrated_ok(a, "crossprod", "mlx"))
+  }
+})
+
 test_that("an unrelated device buffer does not disable CPU kernels for the session", {
   state <- local_cold_routing()
   calls <- new.env(parent = emptyenv())
