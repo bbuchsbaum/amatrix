@@ -72,29 +72,13 @@ if (!identical(packages, "amatrix")) quit(save = "no")
 public <- api[!startsWith(api, ".")]
 missing_exports <- setdiff(public, getNamespaceExports("amatrix"))
 if (length(missing_exports)) stop("Missing Matrix exports: ", paste(missing_exports, collapse = ", "))
-message("All ", length(public), " public Matrix names are available")
-
-helpers <- c("rowScale", "colScale", "dimScale", "fac2Sparse", "facmul",
-             "mat2triplet", "anyDuplicatedT", "qr2rankMatrix", "invPerm",
-             "MatrixClass", "T2graph", "graph2T", "formatSparseM", "formatSpMatrix",
-             "printSpMatrix", "printSpMatrix2", "abIseq", "abIseq1", "rep2abI",
-             "Matrix.Version", "aggregateT", "asUniqueT", "isUniqueT", "expand1",
-             "expand2", "asPerm", "invertPerm", "isPerm", "signPerm")
-for (name in intersect(helpers, api)) {
-  stopifnot(identical(getExportedValue("amatrix", name), getExportedValue("Matrix", name)))
-}
-message(length(intersect(helpers, api)), " specialized helper bindings matched Matrix")
-
-# Retain the installed generic and method tables. Some Matrix versions
-# export qr.X or uniqTsparse only during part of their support window.
-generics <- c("all.equal", "format", "head", "tail", "image", "print", "toeplitz",
-              "unname", "update", "zapsmall", "diag<-", "qr.X", "is.null.DN",
-              "c.sparseVector", "uniqTsparse", "Arith", "Compare", "Logic",
-              "Math", "Math2", "Ops", "Summary", "cbind2", "rbind2", "coerce",
-              "show", "crossprod", "tcrossprod", "cBind", "rBind")
-for (name in intersect(generics, api)) {
-  stopifnot(identical(getExportedValue("amatrix", name), getExportedValue("Matrix", name)))
-}
+# A name alone is insufficient. Masking a generic can change dispatch even
+# when simple calls return the right answer.
+mismatch <- public[!vapply(public, function(name) {
+  identical(getExportedValue("amatrix", name), getExportedValue("Matrix", name))
+}, logical(1))]
+if (length(mismatch)) stop("Different Matrix bindings: ", paste(mismatch, collapse = ", "))
+message("All ", length(public), " public bindings matched Matrix")
 
 wrapped <- with_amatrix(policy = "cpu", precision = "strict", wrap = TRUE, code = {
   # Check the installed version's tolerances, triangular expansion, default

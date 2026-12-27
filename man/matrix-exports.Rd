@@ -2,6 +2,7 @@
 % Please edit documentation in R/matrix-exports.R
 \name{matrix-exports}
 \alias{matrix-exports}
+\alias{det}
 \alias{all.equal}
 \alias{format}
 \alias{head}

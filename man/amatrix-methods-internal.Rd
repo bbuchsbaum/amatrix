@@ -68,7 +68,6 @@
 \alias{crossprod,matrix,adgeMatrix-method}
 \alias{crossprod,numeric,adgCMatrix-method}
 \alias{crossprod,numeric,adgeMatrix-method}
-\alias{det,Matrix-method}
 \alias{determinant,KronMatrix,ANY-method}
 \alias{determinant,adgeMatrix,logical-method}
 \alias{determinant,adgeMatrix,missing-method}

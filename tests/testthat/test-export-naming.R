@@ -6,7 +6,7 @@
 #   class constructors / coercions and a few fixed names listed below
 #
 # The point is twofold: users can discover the API by completing two prefixes,
-# and attaching amatrix can never mask a function from another package.
+# and amatrix introduces no new conflicts beyond Matrix's own bindings.
 
 # Re-exported S4 generics are defined in Matrix, so getGenerics() in
 # amatrix does not enumerate them. Require those exact bindings.
@@ -17,7 +17,7 @@
   getNamespaceExports("Matrix")
 )
 .matrix_shared <- c("Arith", "Compare", "Logic", "Math", "Math2", "Ops", "Summary",
-                    "cbind2", "rbind2", "coerce", "show", "crossprod", "tcrossprod")
+                    "cbind2", "rbind2", "coerce", "show", "crossprod", "tcrossprod", "det")
 
 test_that("every exported function follows the naming policy", {
   exports <- getNamespaceExports("amatrix")
@@ -62,7 +62,7 @@ test_that("every exported function follows the naming policy", {
   )
 })
 
-test_that("attaching amatrix masks nothing from base or the recommended packages", {
+test_that("amatrix adds no masking beyond Matrix's own bindings", {
   exports <- getNamespaceExports("amatrix")
   generics <- methods::getGenerics(asNamespace("amatrix"))@.Data
   plain <- setdiff(exports, generics)
@@ -75,6 +75,9 @@ test_that("attaching amatrix masks nothing from base or the recommended packages
   for (name in .matrix_shared) {
     expect_identical(getExportedValue("amatrix", name), getExportedValue("Matrix", name))
   }
+  # Matrix runs the base det function in its namespace for S4 dispatch.
+  expect_identical(formals(amatrix::det), formals(base::det))
+  expect_identical(body(amatrix::det), body(base::det))
   plain <- setdiff(plain, c(.matrix_generics, .matrix_shared))
   for (pkg in c("base", "stats", "utils", "methods", "graphics", "grDevices", "Matrix")) {
     clash <- intersect(plain, getNamespaceExports(pkg))

@@ -18,7 +18,9 @@
 #' nnzero(x + Diagonal(2))
 #' crossprod(as_adgCMatrix(x))
 #' @name matrix-exports
-#' @importFrom Matrix determinant
+#' @importFrom Matrix det determinant
+#' @export det
+#' @aliases det
 #' @importMethodsFrom Matrix summary diff rcond chol2inv drop
 #' @exportMethod summary
 #' @exportMethod determinant
@@ -120,9 +122,3 @@
 #'   sparseVector bandSparse sparse.model.matrix forceSymmetric
 #'   tril triu rankMatrix Cholesky lu nearPD readMM writeMM
 NULL
-
-# base::det calls the S3 determinant in base's namespace. Give Matrix
-# inputs an S4 entry point even when only amatrix is attached.
-#' @exportMethod det
-#' @noRd
-setMethod("det", "Matrix", function(x, ...) Matrix::det(x, ...))
