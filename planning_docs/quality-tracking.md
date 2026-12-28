@@ -248,6 +248,21 @@ Rscript --vanilla -e 'source("tools/benchmark-matrix-core.R")' --paired --tiny -
 Rscript --vanilla tools/benchmark-matrix-setup.R
 ```
 
+To check every case, save the paired CSV from each process and summarize
+files from one mode at a time. Set the same `AMATRIX_BENCH_ROUNDS` for
+both commands. Omit `--tiny` on both to check only the original 28 cases.
+The optional `--require-faster` flag gives a nonzero exit status if any
+case has a median paired ratio at or below 1. The full CSV is still
+written. Missing or duplicate measurements fail validation.
+
+```sh
+export AMATRIX_BENCH_ROUNDS=10
+for run in 1 2 3 4 5 6; do
+  Rscript --vanilla tools/benchmark-matrix-core.R --paired --tiny --scoped > "scoped-$run.csv"
+done
+Rscript --vanilla tools/summarize-matrix-core.R --tiny --require-faster scoped-[1-6].csv > summary.csv
+```
+
 The [original, unpaired comparison](benchmarks/matrix-legacy-20261228.csv)
 used `Rscript tools/benchmark-matrix-core.R` without flags, three fresh
 processes per revision and 250 or 40 iterations per size. At `e1acc16`

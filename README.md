@@ -107,8 +107,11 @@ storage format, BLAS and GPU transfer costs can change the outcome.
 
 To compare preconstructed inputs on your machine, install the package and
 run `Rscript tools/benchmark-matrix-core.R --paired --tiny` with the
-optional `bench` package installed. Add `--scoped` to time a single
-`with_amatrix(wrap = TRUE)` block and `--auto` to permit float32. See the
+optional `bench` package installed. Add `--scoped` to time calls defined
+inside one `with_amatrix(wrap = TRUE)` block and `--auto` to permit
+float32. Save the CSV output and run
+`Rscript tools/summarize-matrix-core.R --tiny --require-faster run.csv`
+to flag any case where Matrix ties or wins. See the
 [measured timings and limits](planning_docs/quality-tracking.md#36-cpu-comparison-with-matrix)
 for the test conditions and the separate GPU comparison.
 
