@@ -97,13 +97,16 @@ upper triangle until an operation needs the full matrix. Sparse pairs
 stay compressed. Use `amatrix_materialize_host()` to get a regular
 `dgeMatrix` or `dgCMatrix` from a wrapped result.
 
-On an M3 Max with Matrix 1.7-3 and Apple Accelerate, one wrapped block
-beat Matrix on median time in all 98 tested operation and size combinations
-with preconstructed inputs. Median speedup was 2.39× in strict mode and
-1.94× in automatic mode. Ordinary wrapped S4 calls won 88 of 98, with
-small dense `rowSums()` and `colMeans()` still slower at sizes 1 through 16.
-These measurements exclude wrapping and first dispatch. Construction,
-storage format, BLAS and GPU transfer costs can change the outcome.
+On an M3 Max with Matrix 1.7-3 and Apple Accelerate, ordinary wrapped S4
+calls beat Matrix in all 28 original cases at sizes 32 and 512. Adding
+sizes 1 through 16 brought the total to 89 wins, one tie and eight losses.
+The losses were dense `rowSums()` and `colMeans()` at sizes 1 through 8.
+
+Inside one wrapped block, amatrix won all 98 cases in both strict and
+automatic modes. Median paired speedups were 2.38× and 2.03× respectively.
+The closest result was a 0.8% advantage for the automatic 512 × 512 dense
+product. These measurements exclude wrapping and first dispatch. Machine
+load, storage format, BLAS and GPU transfer costs can change the outcome.
 
 To compare preconstructed inputs on your machine, install the package and
 run `Rscript tools/benchmark-matrix-core.R --paired --tiny` with the

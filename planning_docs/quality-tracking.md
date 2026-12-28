@@ -212,19 +212,23 @@ calculation avoids repeated S4 lookup in those operations.
 
 | Paired comparison | Cases faster than Matrix | Median speedup | Smallest speedup | Rounds faster |
 |---|---:|---:|---:|---:|
-| S4, strict, original sizes | 28/28 | 1.67× | 1.024× | 1,596/1,680 |
-| S4, strict, all sizes | 88/98 | 1.58× | 0.859× | 5,202/5,880 |
-| Scoped, strict, all sizes | 98/98 | 2.39× | 1.049× | 5,837/5,880 |
-| Scoped, automatic, all sizes | 98/98 | 1.94× | 1.109× | 5,846/5,880 |
+| S4, strict, original sizes | 28/28 | 1.59× | 1.042× | 1,566/1,680 |
+| S4, strict, all sizes | 89/98 | 1.41× | 0.946× | 5,259/5,880 |
+| Scoped, strict, all sizes | 98/98 | 2.38× | 1.037× | 5,819/5,880 |
+| Scoped, automatic, all sizes | 98/98 | 2.03× | 1.008× | 5,786/5,880 |
 
-These are local timings. For example, the strict S4 512 × 512 dense
-product beat Matrix in 37 of 60 rounds. Both scoped modes won all 4,200
-rounds at sizes 1 through 16. Automatic mode permits float32, with MLX
-available on this machine. The planner can leave work on the CPU.
-The separate routing measurements below check which devices ran.
+Dense S4 row sums and column means at sizes 1 through 8 took an extra
+0.04–0.08 µs per call on the separate time medians. Column means at
+size 16 tied on the paired ratio. At sizes 1 through 16 the scoped
+methods won 4,200/4,200 strict rounds and 4,197/4,200 automatic rounds.
+The 512 × 512 dense product was close in all modes. It won 34, 35 and
+31 of 60 rounds for S4, scoped strict and scoped automatic respectively.
+These results can change with system load. Automatic mode permits
+float32, with MLX available on this machine. The planner can leave work
+on the CPU. The separate routing measurements below check which devices ran.
 
 [Paired results](benchmarks/matrix-core-20261228.csv) combine six fresh
-processes per mode, three at `e1acc16` and three at `c57d168`. Each ran
+processes per mode at `68e54de`. Each ran
 ten rounds per case, alternating call order. Each round used the median
 of 500 iterations for sizes through 32 or 40 iterations at size 512.
 The first dispatch and correctness check are outside the timer. Inputs
@@ -344,8 +348,8 @@ with Matrix above use a speedup threshold of 1.0.
 
 ### 3.8 Compatibility checks
 
-The [December 28 compatibility run](https://github.com/bbuchsbaum/amatrix/actions/runs/52355501856)
-at `4e266c6` passed all 21 jobs. Each row ran on Ubuntu, macOS and
+The [December 28 compatibility run](https://github.com/bbuchsbaum/amatrix/actions/runs/52366395008)
+at `86d3700` passed all 21 jobs. Each row ran on Ubuntu, macOS and
 Windows. The last column lists the Matrix version tested after switching
 to the bundled library without rebuilding amatrix.
 
@@ -367,8 +371,11 @@ exercise the Matrix API on CPU. GPU timings above apply to the local Mac.
 Run `Rscript --vanilla tools/check-matrix-compatibility.R` after installation.
 It checks fresh sessions with each attachment order, exact classes for
 unwrapped results, exported functions, S4 metadata, and a package that
-imports classes, methods and helpers through amatrix. Versions expose
-different helpers. For Matrix 1.5-4.1 and 1.6-1.1 the zero-row self-product
+imports classes, methods and helpers through amatrix. It also compares
+1,920 wrapped products with named and unnamed vectors on either side.
+Older releases can preserve names in sparse outer products and reject
+`sparseResult` on dense summaries. The tests use each installed release
+as the reference. For Matrix 1.5-4.1 and 1.6-1.1 the zero-row self-product
 test uses base R as the numeric reference because the Matrix method
 can call BLAS with an invalid leading dimension.
 
@@ -376,8 +383,9 @@ can call BLAS with an invalid leading dimension.
 amatrix against R's bundled Matrix. To test a different combination, pass
 two library directories, first the one containing amatrix and then the
 one containing Matrix. The test compares each inherited method to the
-active implementation and runs Matrix operations before loading amatrix,
-while it is loaded and after unloading. Scripts using explicit
+active implementation, validates all four wrapped double and logical
+classes against the live hierarchy, and runs Matrix operations before
+loading amatrix, while it is loaded and after unloading. Scripts using explicit
 `Matrix::` calls retain Matrix dispatch. Wrapped subclasses can have
 different exact classes and storage from structured Matrix results.
 
