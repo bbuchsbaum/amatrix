@@ -3003,39 +3003,33 @@ am_set_dimnames <- function(x, value) {
 }
 
 .am_metric_backend_spec <- function(X, Y = NULL, preferred_backend = NULL) {
-  if (!is.null(preferred_backend)) {
-    return(list(
-      name = preferred_backend,
-      precision = amatrix_default_precision(),
-      policy = amatrix_default_policy()
-    ))
-  }
-
-  template <- NULL
-  if (inherits(X, "aMatrix")) {
-    template <- X
-  } else if (!is.null(Y) && inherits(Y, "aMatrix")) {
-    template <- Y
-  }
-
-  if (is.null(template)) {
+  left <- inherits(X, "aMatrix")
+  right <- inherits(Y, "aMatrix")
+  if (!left && !right) {
     precision <- amatrix_default_precision()
     policy <- amatrix_default_policy()
-    # The direct accelerator bridges use float32 and bypass the planner.
-    return(list(
-      name = if (identical(precision, "strict")) "cpu" else policy,
-      precision = precision,
-      policy = policy
-    ))
+    name <- if (is.null(preferred_backend)) policy else preferred_backend
+  } else {
+    template <- if (left) X else Y
+    policy <- template@policy
+    precision <- template@precision
+    if (left && right) {
+      if (identical(Y@policy, "cpu")) policy <- "cpu"
+      if (identical(Y@precision, "strict")) precision <- "strict"
+    }
+    name <- preferred_backend
   }
 
-  list(
-    name = if (identical(template@precision, "strict") || identical(template@policy, "cpu")) {
-      "cpu"
-    } else template@preferred_backend,
-    precision = template@precision,
-    policy = template@policy
-  )
+  # Both direct bridges compute in float32. A device preference cannot
+  # relax either operand's precision or an explicit CPU policy.
+  if (identical(precision, "strict") || identical(policy, "cpu")) {
+    name <- "cpu"
+  } else if (is.null(name)) {
+    name <- .amatrix_backend_for(template, "tcrossprod", y = if (left) Y else X)$name
+  } else if (!.amatrix_backend_health_eligible(name)) {
+    name <- "cpu"
+  }
+  list(name = name, precision = precision, policy = policy)
 }
 
 .am_metric_wrap_dense_operand <- function(x, spec) {
@@ -3307,7 +3301,8 @@ am_dist_matrix <- function(X, Y = NULL,
 #' @param degree Polynomial degree for \code{"polynomial"}.
 #' @param coef Constant term for \code{"polynomial"}: \eqn{(\mathrm{coef} + x^\top y)^{\mathrm{degree}}}.
 #' @param preferred_backend Optional backend name to override the default
-#'   dispatch (e.g., \code{"mlx"}, \code{"opencl"}).
+#'   dispatch (e.g., \code{"mlx"}, \code{"opencl"}). An explicit CPU policy or
+#'   strict precision on either operand keeps the calculation on the CPU.
 #' @param zero_diag When \code{TRUE} and \code{Y} is \code{NULL}, set the
 #'   diagonal of the kernel matrix to zero.
 #' @return Numeric matrix [m, n] of kernel values.
@@ -3343,17 +3338,23 @@ am_kernel_matrix <- function(X, Y = NULL,
   # Resident path: compute on GPU and store directly, skipping CPU round-trip.
   # Returns an adgeMatrix with a live resident key bound, so the next GPU op
   # uses the in-device array without re-uploading.
-  if (!is.null(preferred_backend)) {
-    backend <- .amatrix_get_backend(preferred_backend)
-    if (!is.null(backend) && is.function(backend[["kernel_resident"]])) {
-      out_key    <- .amatrix_next_resident_key(preferred_backend)
+  if (!is.null(preferred_backend) && !spec$name %in% c("auto", "cpu")) {
+    backend <- .amatrix_get_backend(spec$name)
+    if (is.function(backend[["kernel_resident"]]) && .amatrix_backend_available_safe(backend) &&
+        spec$precision %in% backend$precision_modes()) {
+      out_key    <- .amatrix_next_resident_key(spec$name)
+      bound <- FALSE
+      on.exit(if (!bound) try(backend$resident_drop(out_key), silent = TRUE), add = TRUE)
       result_mat <- backend$kernel_resident(
         out_key, X_mat, Y_mat, kernel,
         as.double(sigma), as.integer(degree), as.double(coef),
         isTRUE(zero_diag) && is.null(Y_mat)
       )
-      obj <- new_adgeMatrix(result_mat, preferred_backend = preferred_backend)
-      return(.amatrix_bind_resident(obj, preferred_backend, out_key))
+      obj <- new_adgeMatrix(result_mat, preferred_backend = spec$name,
+                            policy = spec$policy, precision = spec$precision)
+      result <- .amatrix_bind_resident(obj, spec$name, out_key)
+      bound <- TRUE
+      return(result)
     }
   }
 

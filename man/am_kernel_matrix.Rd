@@ -29,7 +29,8 @@ am_kernel_matrix(
 \item{coef}{Constant term for \code{"polynomial"}: \eqn{(\mathrm{coef} + x^\top y)^{\mathrm{degree}}}.}
 
 \item{preferred_backend}{Optional backend name to override the default
-dispatch (e.g., \code{"mlx"}, \code{"opencl"}).}
+dispatch (e.g., \code{"mlx"}, \code{"opencl"}). An explicit CPU policy or
+strict precision on either operand keeps the calculation on the CPU.}
 
 \item{zero_diag}{When \code{TRUE} and \code{Y} is \code{NULL}, set the
 diagonal of the kernel matrix to zero.}

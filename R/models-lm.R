@@ -888,9 +888,8 @@ am_covariance <- function(X, center = TRUE, sample = TRUE, weights = NULL, block
   # Fused GPU path: center + XtX + scale in one MLX lazy graph.
   # Only available when weights and block_size are NULL (unweighted, non-blockwise).
   if (is.null(weights) && is.null(block_size)) {
-    bk_name <- X_arg@preferred_backend
-    bk <- tryCatch(.amatrix_get_backend(bk_name), error = function(e) NULL)
-    if (!is.null(bk) && is.function(bk[["covariance"]]) && isTRUE(bk$supports("covariance", X_arg))) {
+    bk <- .amatrix_covariance_backend(X_arg)
+    if (!is.null(bk)) {
       x_mat <- as.matrix(amatrix_materialize_host(X_arg))
       cov_mat <- bk$covariance(x_mat, center = center, denom = denom)
       return(adgeMatrix(
@@ -920,6 +919,14 @@ am_covariance <- function(X, center = TRUE, sample = TRUE, weights = NULL, block
     policy = X_arg@policy,
     precision = X_arg@precision
   )
+}
+
+# The fused kernel is optional. Apply the same precision, health, policy and
+# calibration checks as a product before passing a host matrix to the driver.
+.amatrix_covariance_backend <- function(x) {
+  if (identical(x@policy, "cpu")) return(NULL)
+  backend <- .amatrix_backend_for(x, "covariance")$backend
+  if (is.function(backend[["covariance"]])) backend else NULL
 }
 
 #' Compute a correlation matrix

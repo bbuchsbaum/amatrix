@@ -177,7 +177,7 @@ am_sinkhorn <- function(
 }
 
 .amatrix_sinkhorn_resident_backend <- function(x) {
-  if (!inherits(x, "adgeMatrix")) {
+  if (!inherits(x, "adgeMatrix") || identical(x@policy, "cpu")) {
     return(NULL)
   }
 
@@ -190,10 +190,14 @@ am_sinkhorn <- function(
   }
 
   backend <- tryCatch(.amatrix_get_backend(backend_name), error = function(e) NULL)
-  if (is.null(backend) || !.amatrix_backend_available_safe(backend) || !.amatrix_backend_residency_capable(backend)) {
+  if (is.null(backend) || !.amatrix_backend_health_eligible(backend_name) ||
+      !.amatrix_backend_available_safe(backend) || !.amatrix_backend_residency_capable(backend) ||
+      !(x@precision %in% backend$precision_modes())) {
     return(NULL)
   }
 
+  # This loop acquires a handle before running the kernels. An individual
+  # cold broadcast may disallow an implicit upload (notably on OpenCL).
   required_ops <- c("broadcast_ewise", "rowSums", "colSums")
   supports <- vapply(
     required_ops,

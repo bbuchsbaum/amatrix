@@ -647,10 +647,23 @@ run_dense_case <- function(requested_backend, op, size_label, variant) {
 
   if (identical(op, "sinkhorn")) {
     probe_x <- make_dense_operand(sink_host, requested_backend)
-    dispatch <- compute_dispatch_info(probe_x, "matmul", requested_backend = requested_backend)
+    # Sinkhorn chooses a set of resident primitives together. A backend
+    # implementing matmul alone cannot execute this algorithm.
+    resident <- amatrix:::.amatrix_sinkhorn_resident_backend(probe_x)
+    chosen <- resident %||% "cpu"
+    supported <- identical(chosen, requested_backend)
+    dispatch <- list(
+      dispatch_probe_op = "sinkhorn",
+      requested_supported = supported,
+      requested_support_reason = if (!supported) "resident op unsupported" else
+        if (is.null(resident)) "cold supported" else "resident supported",
+      dispatch_backend = chosen,
+      dispatch_path = if (is.null(resident)) "cold" else "resident"
+    )
     release_residency(probe_x)
   } else {
-    probe_x <- make_dense_operand(if (op %in% c("chol", "solve_rhs", "eigen_sym")) SPD else X, requested_backend)
+    probe_input <- switch(op, chol = , solve_rhs = , eigen_sym = SPD, dist = Xs, X)
+    probe_x <- make_dense_operand(probe_input, requested_backend)
     probe_y <- switch(
       op,
       matmul = make_dense_operand(B_host, requested_backend),
@@ -661,15 +674,14 @@ run_dense_case <- function(requested_backend, op, size_label, variant) {
       op,
       matmul = "matmul",
       crossprod = "crossprod",
-      covariance = "crossprod",
-      dist = "crossprod",
+      covariance = if (is.null(amatrix:::.amatrix_covariance_backend(probe_x))) "crossprod" else "covariance",
+      dist = "tcrossprod",
       chol = "chol",
       solve_rhs = "solve",
       eigen_sym = "eigen",
-      many_lm = "matmul",
+      many_lm = "qr",
       rsvd = "rsvd",
-      svd = "svd",
-      sinkhorn = "matmul"
+      svd = "svd"
     )
     dispatch <- compute_dispatch_info(probe_x, dispatch_op, y = probe_y, requested_backend = requested_backend)
     release_residency(probe_x)
@@ -689,8 +701,8 @@ run_dense_case <- function(requested_backend, op, size_label, variant) {
     requested_support_reason = dispatch$requested_support_reason,
     dispatch_backend = dispatch$dispatch_backend,
     dispatch_path = dispatch$dispatch_path,
-    nrow = if (identical(op, "sinkhorn")) size$sink_n else if (identical(op, "eigen_sym")) size$p else size$n,
-    ncol = if (identical(op, "sinkhorn")) size$sink_n else size$p,
+    nrow = nrow(probe_x),
+    ncol = ncol(probe_x),
     rhs_width = switch(op, matmul = ncol(B_host), solve_rhs = ncol(SPD_rhs), many_lm = ncol(Y), sinkhorn = size$sink_n, 0L)
   )
 
