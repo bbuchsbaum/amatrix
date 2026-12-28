@@ -13,6 +13,10 @@ typedef struct {
 } am_view;
 
 void am_cpu_init(void);
+#if defined(__APPLE__) && defined(__aarch64__)
+void am_gemv_init(void);
+int am_parallel_gemv(SEXP data, SEXP rhs, double *out, size_t m, size_t k);
+#endif
 int am_valid_csc(const am_view *v);
 SEXP am_cpu_wrap(SEXP state, SEXP from, SEXP data, SEXP dim, SEXP names, SEXP i, SEXP p);
 SEXP am_sparse_product(SEXP state, SEXP x, const am_view *a, const am_view *b,

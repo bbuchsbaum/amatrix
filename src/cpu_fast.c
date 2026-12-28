@@ -33,6 +33,9 @@ static SEXP cls_dense, cls_sparse, name_cpu, name_auto;
 static SEXP opt_min_elements, opt_blas, opt_cache_lu;
 
 void am_cpu_init(void) {
+#if defined(__APPLE__) && defined(__aarch64__)
+    am_gemv_init();
+#endif
 #define INSTALL(name) s_##name = Rf_install(#name);
     AM_SYMBOLS(INSTALL)
 #undef INSTALL
@@ -699,8 +702,18 @@ SEXP am_cpu_product(SEXP state, SEXP x, SEXP y, SEXP op) {
                     F77_CALL(dsymv)("U", &a.nr, &one, upper, &a.nr, REAL_RO(b.data),
                                     &inc, &zero, out, &inc FCONE);
                 } else {
-                    F77_CALL(dgemv)(ta ? "T" : "N", &a.nr, &a.nc, &one, REAL_RO(a.data),
-                                    &a.nr, REAL_RO(b.data), &inc, &zero, out, &inc FCONE);
+                    int handled = 0;
+#if defined(__APPLE__) && defined(__aarch64__)
+                    /* Smaller products already fit in cache on the host
+                     * and don't reliably repay the cost of dispatch. */
+                    handled = !kind && m >= 1792 && m <= 4096 && k >= 1024 && k <= 4096 &&
+                              m * k >= 2048 * 2048 &&
+                              Rf_asLogical(binding(state, s_accelerate_narrow)) == TRUE &&
+                              am_parallel_gemv(a.data, b.data, out, m, k);
+#endif
+                    if (!handled)
+                        F77_CALL(dgemv)(ta ? "T" : "N", &a.nr, &a.nc, &one, REAL_RO(a.data),
+                                        &a.nr, REAL_RO(b.data), &inc, &zero, out, &inc FCONE);
                 }
             } else if (!kind && n <= 8 && m >= 1024 && m <= 4096 && k >= 1024 && k <= 4096 &&
                        Rf_asLogical(binding(state, s_accelerate_narrow)) == TRUE) {
