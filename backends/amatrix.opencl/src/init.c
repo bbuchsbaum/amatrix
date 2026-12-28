@@ -44,6 +44,7 @@ extern SEXP amatrix_opencl_ewise_resident_bridge(SEXP lhs_key, SEXP rhs, SEXP op
 extern SEXP amatrix_opencl_broadcast_ewise_resident_bridge(SEXP lhs_key, SEXP v, SEXP margin, SEXP op, SEXP out_key);
 extern SEXP amatrix_opencl_broadcast_ewise_resident_inplace_bridge(SEXP lhs_key, SEXP v, SEXP margin, SEXP op);
 extern SEXP amatrix_opencl_sum_axis_resident_bridge(SEXP x_key, SEXP axis);
+extern SEXP amatrix_opencl_sinkhorn_steps_bridge(SEXP key, SEXP count, SEXP floor_r);
 extern SEXP amatrix_opencl_sum_axis_resident_key_bridge(SEXP x_key, SEXP axis, SEXP out_key);
 
 static const R_CallMethodDef call_methods[] = {
@@ -89,6 +90,7 @@ static const R_CallMethodDef call_methods[] = {
     {"amatrix_opencl_broadcast_ewise_resident_bridge", (DL_FUNC) &amatrix_opencl_broadcast_ewise_resident_bridge, 5},
     {"amatrix_opencl_broadcast_ewise_resident_inplace_bridge", (DL_FUNC) &amatrix_opencl_broadcast_ewise_resident_inplace_bridge, 4},
     {"amatrix_opencl_sum_axis_resident_bridge", (DL_FUNC) &amatrix_opencl_sum_axis_resident_bridge, 2},
+    {"amatrix_opencl_sinkhorn_steps_bridge", (DL_FUNC) &amatrix_opencl_sinkhorn_steps_bridge, 3},
     {"amatrix_opencl_sum_axis_resident_key_bridge", (DL_FUNC) &amatrix_opencl_sum_axis_resident_key_bridge, 3},
     {NULL, NULL, 0}
 };

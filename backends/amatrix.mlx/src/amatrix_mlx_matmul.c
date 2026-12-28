@@ -1,4 +1,5 @@
 #include <R.h>
+#include <float.h>
 #include <Rinternals.h>
 #include <R_ext/Altrep.h>
 #include <R_ext/Rdynload.h>
@@ -960,7 +961,7 @@ static mlx_array amatrix_mlx_matrix_from_r_layout(SEXP x, bool column_major) {
   int ncol = INTEGER(dim)[1];
   int shape[2] = {column_major ? ncol : nrow, column_major ? nrow : ncol};
   size_t size = (size_t)nrow * (size_t)ncol;
-  const double *data = REAL(x);
+  const double *data = (const double *)DATAPTR_RO(x);
 
   /* Resolve the R pointer before allocating native memory. MLX owns the
    * cast buffer and can call free on any thread. Never lend it R storage. */
@@ -2016,53 +2017,33 @@ static SEXP amatrix_mlx_ewise_real(SEXP lhs, SEXP rhs, SEXP op) {
   return result;
 }
 
-static SEXP amatrix_mlx_sum_axis_real(SEXP x, SEXP axis) {
-  mlx_stream stream;
-  mlx_array ax = mlx_array_new();
-  mlx_array out = mlx_array_new();
-  int axis_val = INTEGER(axis)[0];
-  SEXP result = R_NilValue;
-
+static SEXP amatrix_mlx_sum_axis_real(SEXP x, SEXP axis, bool resident) {
+  int axis_val = asInteger(axis);
+  if (axis_val != 0 && axis_val != 1) error("invalid mlx reduction axis");
   amatrix_mlx_install_error_handler();
-
+  /* A key refers to an owned array. Borrow it across the reduction without
+   * downloading the input or releasing the registry's reference. */
+  mlx_array ax = resident ? amatrix_mlx_array_from_resident_key(x)
+                          : amatrix_mlx_matrix_from_r(x);
+  if (mlx_array_ndim(ax) != 2) {
+    if (!resident) amatrix_mlx_free_array_if_needed(ax);
+    error("mlx reduction requires a matrix");
+  }
+  mlx_stream stream;
   if (!amatrix_mlx_gpu_stream_ok(&stream)) {
+    if (!resident) amatrix_mlx_free_array_if_needed(ax);
     error("mlx GPU stream is unavailable");
   }
-
-  ax = amatrix_mlx_matrix_from_r(x);
-
-  if (mlx_sum_axis(&out, ax, axis_val, false, stream) != 0) {
-    mlx_stream_free(stream);
-    amatrix_mlx_free_array_if_needed(ax);
+  mlx_array out = mlx_array_new();
+  int failed = mlx_sum_axis(&out, ax, axis_val, false, stream) ||
+               mlx_array_dtype(out) != MLX_FLOAT32 || mlx_array_eval(out);
+  mlx_stream_free(stream);
+  if (!resident) amatrix_mlx_free_array_if_needed(ax);
+  if (failed) {
     amatrix_mlx_free_array_if_needed(out);
     error("mlx_sum_axis failed");
   }
-
-  if (mlx_synchronize(stream) != 0) {
-    mlx_stream_free(stream);
-    amatrix_mlx_free_array_if_needed(ax);
-    amatrix_mlx_free_array_if_needed(out);
-    error("mlx_synchronize failed");
-  }
-
-  if (mlx_array_dtype(out) != MLX_FLOAT32) {
-    mlx_stream_free(stream);
-    amatrix_mlx_free_array_if_needed(ax);
-    amatrix_mlx_free_array_if_needed(out);
-    error("mlx sum result must be float32");
-  }
-
-  if (mlx_array_eval(out) != 0) {
-    mlx_stream_free(stream);
-    amatrix_mlx_free_array_if_needed(ax);
-    amatrix_mlx_free_array_if_needed(out);
-    error("mlx_array_eval failed");
-  }
-
-  result = make_r_numeric_vector_from_float(mlx_array_data_float32(out), (int) mlx_array_size(out));
-
-  mlx_stream_free(stream);
-  amatrix_mlx_free_array_if_needed(ax);
+  SEXP result = make_r_numeric_vector_from_float(mlx_array_data_float32(out), (int) mlx_array_size(out));
   amatrix_mlx_free_array_if_needed(out);
   return result;
 }
@@ -2690,7 +2671,62 @@ SEXP amatrix_mlx_broadcast_ewise_resident_bridge(SEXP lhs_key, SEXP v, SEXP marg
 #endif
 }
 
+/* The caller owns a private input key. Queue both normalizations, preserving
+ * reduced dimensions for broadcasting, and synchronize once per batch. */
+SEXP amatrix_mlx_sinkhorn_steps_bridge(SEXP key, SEXP count, SEXP floor_r) {
+#ifdef HAVE_MLXC
+  int steps = asInteger(count);
+  double eps = asReal(floor_r);
+  if (steps < 1 || steps > 32 || !R_FINITE(eps) || eps < FLT_MIN || eps > FLT_MAX)
+    error("invalid mlx sinkhorn controls");
+  mlx_array src = amatrix_mlx_array_from_resident_key(key);
+  if (mlx_array_ndim(src) != 2 || mlx_array_dim(src, 0) < 1 ||
+      mlx_array_dim(src, 0) != mlx_array_dim(src, 1))
+    error("mlx sinkhorn requires a non-empty square matrix");
+
+  amatrix_mlx_install_error_handler();
+  mlx_stream stream;
+  if (!amatrix_mlx_gpu_stream_ok(&stream))
+    error("mlx GPU stream is unavailable");
+
+  mlx_array floor_val = mlx_array_new_float32((float)eps);
+  mlx_array work = mlx_array_new();
+  int failed = mlx_array_set(&work, src);
+  for (int phase = 0; !failed && phase < 2 * steps; ++phase) {
+    mlx_array sum = mlx_array_new(), denom = mlx_array_new(), next = mlx_array_new();
+    failed = mlx_sum_axis(&sum, work, 1 - phase % 2, true, stream) ||
+             mlx_maximum(&denom, sum, floor_val, stream) ||
+             mlx_divide(&next, work, denom, stream);
+    amatrix_mlx_free_array_if_needed(sum);
+    amatrix_mlx_free_array_if_needed(denom);
+    amatrix_mlx_free_array_if_needed(work);
+    work = next;
+  }
+  if (!failed) failed = mlx_array_eval(work);
+  amatrix_mlx_free_array_if_needed(floor_val);
+  mlx_stream_free(stream);
+  if (failed) {
+    amatrix_mlx_free_array_if_needed(work);
+    error("mlx sinkhorn normalization failed");
+  }
+  amatrix_mlx_registry_reserve(CHAR(asChar(key)))->array = work;
+  return ScalarLogical(TRUE);
+#else
+  error("mlx sinkhorn requires mlx-c");
+  return R_NilValue;
+#endif
+}
+
 /* ── Key-chain helpers for sinkhorn (stay on device) ──────────────────── */
+
+SEXP amatrix_mlx_sum_axis_resident_bridge(SEXP key, SEXP axis) {
+#ifdef HAVE_MLXC
+  return amatrix_mlx_sum_axis_real(key, axis, true);
+#else
+  error("mlx resident reduction requires mlx-c");
+  return R_NilValue;
+#endif
+}
 
 SEXP amatrix_mlx_sum_axis_resident_key_bridge(SEXP x_key, SEXP axis, SEXP out_key) {
 #ifdef HAVE_MLXC
@@ -3318,7 +3354,7 @@ SEXP amatrix_mlx_sum_axis_bridge(SEXP x, SEXP axis) {
   }
 
 #ifdef HAVE_MLXC
-  return amatrix_mlx_sum_axis_real(x, axis);
+  return amatrix_mlx_sum_axis_real(x, axis, false);
 #else
   error("mlx sum bridge requires mlx-c");
 #endif

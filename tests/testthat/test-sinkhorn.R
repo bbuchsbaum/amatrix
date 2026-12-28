@@ -122,6 +122,7 @@ test_that("sinkhorn validates shape and positivity constraints", {
 })
 
 test_that("sinkhorn uses resident sweep kernels when the backend supports them", {
+  withr::local_options(amatrix.defer_host = TRUE)
   counter <- new.env(parent = emptyenv())
   backend <- .sinkhorn_recording_backend(counter)
 
@@ -145,6 +146,7 @@ test_that("sinkhorn uses resident sweep kernels when the backend supports them",
 })
 
 test_that("sinkhorn runs on OpenCL fast matrices when the backend is available", {
+  withr::local_options(amatrix.defer_host = TRUE)
   spec <- .sinkhorn_backend_spec("opencl")
   skip_if_backend_package_missing(spec)
 
@@ -168,6 +170,7 @@ test_that("sinkhorn runs on OpenCL fast matrices when the backend is available",
 })
 
 test_that("sinkhorn runs on MLX fast matrices when the backend is available", {
+  withr::local_options(amatrix.defer_host = TRUE)
   spec <- .sinkhorn_backend_spec("mlx")
   skip_if_backend_package_missing(spec)
   skip_if_not(isTRUE(backend_package_available(spec)), "mlx backend not available")
@@ -190,3 +193,71 @@ test_that("sinkhorn runs on MLX fast matrices when the backend is available", {
     expect_equal(base::colSums(mat), rep(1, ncol(mat)), tolerance = 5e-5)
   })
 })
+
+.sinkhorn_reference <- function(x, iterations, eps) {
+  for (i in seq_len(iterations)) {
+    x <- x / pmax(base::rowSums(x), eps)
+    x <- t(t(x) / pmax(base::colSums(x), eps))
+  }
+  x
+}
+
+test_that("host sweeps match base reductions for named, sparse-support and integer inputs", {
+  named <- .sinkhorn_positive_matrix(67L, 317L)
+  dimnames(named) <- list(rows = paste0("r", seq_len(67L)), cols = paste0("c", seq_len(67L)))
+  for (x in list(named, matrix(17L), matrix(c(1L, 0L, 2L, 7L), 2),
+                 matrix(c(1e-60, 2e-60, 3e-60, 4e-60), 2))) {
+    original <- serialize(x, NULL)
+    for (k in c(1L, 17L, 37L, 70L)) {
+      eps <- if (k == 1L) 2 else 1e-15
+      ref <- .sinkhorn_reference(x, k, eps)
+      z <- am_sinkhorn(x, max_iter = k, tol = 0, check_every = 17L,
+                       backend = "cpu", eps = eps, return_info = TRUE)
+      expect_identical(z$iterations, k)
+      expect_false(z$converged)
+      expect_equal(as.matrix(z$result), ref, tolerance = 1e-12)
+      expect_equal(z$row_error, max(abs(base::rowSums(ref) - 1)), tolerance = 1e-12)
+      expect_equal(z$col_error, max(abs(base::colSums(ref) - 1)), tolerance = 1e-12)
+    }
+    expect_identical(serialize(x, NULL), original)
+  }
+  expect_identical(am_sinkhorn(named, backend = "cpu", check_every = 47L,
+                               return_info = TRUE)$iterations, 47L)
+})
+
+for (target in c("mlx", "opencl")) {
+  test_that(paste("Sinkhorn protects", target, "input keys and honors floors and check boundaries"), {
+    spec <- .sinkhorn_backend_spec(target)
+    skip_if_backend_package_missing(spec)
+    skip_if_not(isTRUE(backend_package_available(spec)), paste(target, "backend not available"))
+    with_optional_backend_available(spec, {
+      .register_optional_backend(spec)(overwrite = TRUE)
+      for (x in list(matrix(c(0.02, 0.04, 0.12, 0.09), 2),
+                     .sinkhorn_positive_matrix(67L, 318L))) {
+        rownames(x) <- paste0("id", seq_len(nrow(x)))
+        h <- resident_handle(adgeMatrix(x, preferred_backend = target, precision = "fast"))
+        pinned <- as_adgeMatrix.resident_handle(h, defer_host = TRUE)
+        before <- as.matrix(pinned)
+        k <- if (nrow(x) == 2L) 1L else 70L
+        eps <- if (k == 1L) 2 else 1e-15
+        ref <- .sinkhorn_reference(x, k, eps)
+        z <- am_sinkhorn(pinned, max_iter = k, tol = 0, eps = eps, return_info = TRUE)
+        expect_identical(z$backend, target)
+        expect_identical(z$iterations, k)
+        expect_equal(as.matrix(z$result), ref, tolerance = 1e-4)
+        expect_equal(z$row_error, max(abs(base::rowSums(ref) - 1)), tolerance = 1e-5)
+        expect_equal(z$col_error, max(abs(base::colSums(ref) - 1)), tolerance = 1e-5)
+        amatrix_release_resident(z$result)
+        expect_identical(as.matrix(pinned), before)
+        expect_identical(am_sinkhorn(pinned, eps = 1e-50, return_info = TRUE)$backend, "cpu")
+        if (k > 1L) {
+          early <- am_sinkhorn(pinned, check_every = 47L, tol = 1e-4, return_info = TRUE)
+          expect_identical(early$iterations, 47L)
+          expect_true(early$converged)
+          amatrix_release_resident(early$result)
+        }
+        amatrix_release_resident(pinned)
+      }
+    })
+  })
+}

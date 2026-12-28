@@ -254,8 +254,8 @@ resident_handle <- function(x, backend = NULL) {
 am_sweep_inplace <- function(h, MARGIN, STATS, FUN = "+") {
   .rh_check(h)
   backend <- .rh_backend(h)
-  if (is.function(backend$broadcast_ewise_resident_inplace)) {
-    backend$broadcast_ewise_resident_inplace(
+  if (is.function(backend[["broadcast_ewise_resident_inplace"]])) {
+    backend[["broadcast_ewise_resident_inplace"]](
       h$resident_key,
       as.double(STATS),
       as.integer(MARGIN),
@@ -264,7 +264,7 @@ am_sweep_inplace <- function(h, MARGIN, STATS, FUN = "+") {
     h$owns_key <- identical(.amatrix_update_resident_aliases(h$backend_name, h$resident_key), 0L)
     return(invisible(h))
   }
-  if (!is.function(backend$broadcast_ewise_resident))
+  if (!is.function(backend[["broadcast_ewise_resident"]]))
     stop("backend does not support broadcast_ewise_resident")
 
   old_key <- h$resident_key
@@ -276,7 +276,7 @@ am_sweep_inplace <- function(h, MARGIN, STATS, FUN = "+") {
   on.exit(if (!committed) .rh_drop_key(backend, new_key), add = TRUE)
   err <- NULL
   tryCatch(
-    backend$broadcast_ewise_resident(
+    backend[["broadcast_ewise_resident"]](
       old_key,
       as.double(STATS),
       as.integer(MARGIN),
@@ -385,8 +385,8 @@ am_ewise_inplace <- function(h, rhs, op) {
 am_rh_rowSums <- function(h) {
   .rh_check(h)
   backend <- .rh_backend(h)
-  if (is.function(backend$rowSums_resident))
-    return(backend$rowSums_resident(h$resident_key))
+  if (is.function(backend[["rowSums_resident"]]))
+    return(backend[["rowSums_resident"]](h$resident_key))
   base::rowSums(as.matrix(h))
 }
 
@@ -411,8 +411,8 @@ am_rh_rowSums <- function(h) {
 am_rh_colSums <- function(h) {
   .rh_check(h)
   backend <- .rh_backend(h)
-  if (is.function(backend$colSums_resident))
-    return(backend$colSums_resident(h$resident_key))
+  if (is.function(backend[["colSums_resident"]]))
+    return(backend[["colSums_resident"]](h$resident_key))
   base::colSums(as.matrix(h))
 }
 

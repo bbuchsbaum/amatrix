@@ -813,19 +813,19 @@ amatrix_mlx_svd <- function(x, nu, nv) {
 }
 
 amatrix_mlx_rowSums_resident <- function(x_key, na.rm = FALSE, dims = 1L) {
-  x_host <- amatrix_mlx_resident_materialize(x_key)
   if (isTRUE(na.rm) || !identical(dims, 1L)) {
-    return(base::rowSums(x_host, na.rm = na.rm, dims = dims))
+    return(base::rowSums(amatrix_mlx_resident_materialize(x_key), na.rm = na.rm, dims = dims))
   }
-  amatrix_mlx_axis_sums(x_host, axis = 1L)
+  .Call("amatrix_mlx_sum_axis_resident_bridge", as.character(x_key), 1L,
+        PACKAGE = "amatrix.mlx")
 }
 
 amatrix_mlx_colSums_resident <- function(x_key, na.rm = FALSE, dims = 1L) {
-  x_host <- amatrix_mlx_resident_materialize(x_key)
   if (isTRUE(na.rm) || !identical(dims, 1L)) {
-    return(base::colSums(x_host, na.rm = na.rm, dims = dims))
+    return(base::colSums(amatrix_mlx_resident_materialize(x_key), na.rm = na.rm, dims = dims))
   }
-  amatrix_mlx_axis_sums(x_host, axis = 0L)
+  .Call("amatrix_mlx_sum_axis_resident_bridge", as.character(x_key), 0L,
+        PACKAGE = "amatrix.mlx")
 }
 
 amatrix_mlx_solve_resident <- function(a_key, b_key = NULL, out_key) {
@@ -1323,6 +1323,10 @@ amatrix_mlx_backend <- function() {
     },
     colSums_resident = function(x_key, na.rm = FALSE, dims = 1L) {
       amatrix_mlx_colSums_resident(x_key, na.rm = na.rm, dims = dims)
+    },
+    sinkhorn_steps = function(key, count, eps) {
+      .Call("amatrix_mlx_sinkhorn_steps_bridge", as.character(key), as.integer(count),
+            as.double(eps), PACKAGE = "amatrix.mlx")
     },
     rowSums_resident_key = function(x_key, out_key, na.rm = FALSE, dims = 1L) {
       amatrix_mlx_rowSums_resident_key(x_key, out_key)

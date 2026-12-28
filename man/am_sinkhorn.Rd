@@ -21,7 +21,9 @@ yet supported in this surface.}
 
 \item{max_iter}{Maximum number of Sinkhorn iterations.}
 
-\item{tol}{Convergence tolerance on the maximum row/column sum error.}
+\item{tol}{Convergence tolerance on the maximum row/column sum error.
+Zero runs all iterations. With \code{return_info = TRUE}, errors are
+measured on the final result even when early stopping is disabled.}
 
 \item{check_every}{Check convergence every \code{check_every} iterations.}
 
@@ -30,8 +32,10 @@ yet supported in this surface.}
 \item{mode}{Execution mode used when coercing a plain matrix. Default
 \code{"fast"} allows accelerated backends to use lower precision.}
 
-\item{backend}{Backend name used when coercing a plain matrix. Ignored when
-\code{A} is already an \code{adgeMatrix}.}
+\item{backend}{Backend name used when coercing a plain matrix. With a fast
+session, sufficiently large plain inputs may use an eligible resident
+backend automatically. Exact mode, small automatic workloads and unsafe
+float32 ranges stay on the CPU. Ignored for an \code{adgeMatrix}.}
 
 \item{return_info}{When \code{TRUE}, return convergence metadata alongside
 the scaled matrix.}
@@ -44,8 +48,10 @@ By default, an \code{adgeMatrix}. With \code{return_info = TRUE}, a
 \description{
 Alternates row and column normalization until the matrix is approximately
 doubly stochastic. When the chosen backend supports resident broadcast and
-reduction kernels, the hot loop stays on device via \code{resident_handle}
-and returns a deferred \code{adgeMatrix} bound to the resident result.
+reduction kernels, the iterations run on a private device buffer.
+The result stays resident and its Matrix slots are readable by default.
+Setting \code{options(amatrix.defer_host = TRUE)} requests device-only
+storage until materialization. The input is never modified.
 }
 \examples{
 A <- abs(matrix(rnorm(16), nrow = 4)) + 0.1

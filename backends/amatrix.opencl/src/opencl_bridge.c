@@ -1,4 +1,5 @@
 #include <R.h>
+#include <float.h>
 #include <Rinternals.h>
 #include <R_ext/Error.h>
 #include <R_ext/Lapack.h>
@@ -1557,6 +1558,21 @@ static int amatrix_opencl_ensure_custom_kernels(void) {
     "  }\n"
     "}\n"
     "#define AMATRIX_REDUCE_WG 64\n"
+    "__kernel void sinkhorn_axis(__global float* a, const int n, const int axis, const float eps) {\n"
+    "  size_t group = get_group_id(0), lid = get_local_id(0);\n"
+    "  size_t start = axis ? group * n : group, step = axis ? 1 : n;\n"
+    "  __local float scratch[AMATRIX_REDUCE_WG];\n"
+    "  float acc = 0.0f;\n"
+    "  for (size_t j = lid; j < n; j += AMATRIX_REDUCE_WG) acc += a[start + j * step];\n"
+    "  scratch[lid] = acc;\n"
+    "  barrier(CLK_LOCAL_MEM_FENCE | CLK_GLOBAL_MEM_FENCE);\n"
+    "  for (int stride = AMATRIX_REDUCE_WG / 2; stride; stride >>= 1) {\n"
+    "    if (lid < stride) scratch[lid] += scratch[lid + stride];\n"
+    "    barrier(CLK_LOCAL_MEM_FENCE);\n"
+    "  }\n"
+    "  float denom = fmax(scratch[0], eps);\n"
+    "  for (size_t j = lid; j < n; j += AMATRIX_REDUCE_WG) a[start + j * step] /= denom;\n"
+    "}\n"
     "__kernel void row_sum(__global const float* a, const int nrow, const int ncol, __global float* out) {\n"
     "  const int row = (int)get_group_id(0);\n"
     "  const int lid = (int)get_local_id(0);\n"
@@ -4250,6 +4266,48 @@ SEXP amatrix_opencl_broadcast_ewise_resident_inplace_bridge(SEXP lhs_key, SEXP v
     UNPROTECT(3);
     return R_NilValue;
   }
+}
+
+/* One work group owns an entire row or column. The in-order queue separates
+ * the axes, so no other group reads the values this group overwrites. */
+SEXP amatrix_opencl_sinkhorn_steps_bridge(SEXP key, SEXP count, SEXP floor_r) {
+#ifdef HAVE_CLBLAST
+  int steps = asInteger(count);
+  double eps = asReal(floor_r);
+  if (steps < 1 || steps > 32 || !R_FINITE(eps) || eps < FLT_MIN || eps > FLT_MAX)
+    error("invalid opencl sinkhorn controls");
+  if (!amatrix_opencl_try_init()) return ScalarLogical(FALSE);
+  amatrix_opencl_entry *x = amatrix_opencl_lookup_entry(CHAR(asChar(key)));
+  if (!x->on_device || x->buffer == NULL) return ScalarLogical(FALSE);
+  int n = x->nrow;
+  if (n <= 0 || n != x->ncol)
+    error("opencl sinkhorn requires a non-empty square matrix");
+  if (!amatrix_opencl_ensure_custom_kernels()) return ScalarLogical(FALSE);
+
+  cl_int err = CL_SUCCESS;
+  cl_kernel kernel = clCreateKernel(g_custom_program, "sinkhorn_axis", &err);
+  if (err != CL_SUCCESS || kernel == NULL) return ScalarLogical(FALSE);
+  size_t local = AMATRIX_OPENCL_REDUCE_WG, global = (size_t)n * local;
+  float floor_val = (float)eps;
+  cl_event done = NULL;
+  err = clSetKernelArg(kernel, 0, sizeof(cl_mem), &x->buffer);
+  err |= clSetKernelArg(kernel, 1, sizeof(int), &n);
+  err |= clSetKernelArg(kernel, 3, sizeof(float), &floor_val);
+  for (int phase = 0; err == CL_SUCCESS && phase < 2 * steps; ++phase) {
+    int axis = phase % 2;
+    err = clSetKernelArg(kernel, 2, sizeof(int), &axis);
+    if (err == CL_SUCCESS)
+      err = clEnqueueNDRangeKernel(g_queue, kernel, 1, NULL, &global, &local,
+                                   0, NULL, phase + 1 == 2 * steps ? &done : NULL);
+  }
+  if (err == CL_SUCCESS) err = clWaitForEvents(1, &done);
+  if (done != NULL) clReleaseEvent(done);
+  clReleaseKernel(kernel);
+  if (err != CL_SUCCESS) error("opencl sinkhorn normalization failed (%d)", (int)err);
+  return ScalarLogical(TRUE);
+#else
+  return ScalarLogical(FALSE);
+#endif
 }
 
 SEXP amatrix_opencl_sum_axis_resident_bridge(SEXP x_key, SEXP axis) {

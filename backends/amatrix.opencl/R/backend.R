@@ -1521,6 +1521,10 @@ amatrix_opencl_backend <- function() {
     rowSums_resident = function(x_key, na.rm = FALSE, dims = 1L) {
       amatrix_opencl_rowSums_resident(x_key, na.rm = na.rm, dims = dims)
     },
+    sinkhorn_steps = function(key, count, eps) {
+      .Call("amatrix_opencl_sinkhorn_steps_bridge", as.character(key), as.integer(count),
+            as.double(eps), PACKAGE = "amatrix.opencl")
+    },
     rowSums_resident_key = function(x_key, out_key, na.rm = FALSE, dims = 1L) {
       amatrix_opencl_rowSums_resident_key(x_key, out_key, na.rm = na.rm, dims = dims)
     },

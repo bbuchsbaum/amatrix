@@ -2,19 +2,25 @@
 #'
 #' Alternates row and column normalization until the matrix is approximately
 #' doubly stochastic. When the chosen backend supports resident broadcast and
-#' reduction kernels, the hot loop stays on device via \code{resident_handle}
-#' and returns a deferred \code{adgeMatrix} bound to the resident result.
+#' reduction kernels, the iterations run on a private device buffer.
+#' The result stays resident and its Matrix slots are readable by default.
+#' Setting \code{options(amatrix.defer_host = TRUE)} requests device-only
+#' storage until materialization. The input is never modified.
 #'
 #' @param A A dense numeric matrix or \code{adgeMatrix}. Sparse inputs are not
 #'   yet supported in this surface.
 #' @param max_iter Maximum number of Sinkhorn iterations.
 #' @param tol Convergence tolerance on the maximum row/column sum error.
+#'   Zero runs all iterations. With \code{return_info = TRUE}, errors are
+#'   measured on the final result even when early stopping is disabled.
 #' @param check_every Check convergence every \code{check_every} iterations.
 #' @param eps Floor applied to row/column sums before division.
 #' @param mode Execution mode used when coercing a plain matrix. Default
 #'   \code{"fast"} allows accelerated backends to use lower precision.
-#' @param backend Backend name used when coercing a plain matrix. Ignored when
-#'   \code{A} is already an \code{adgeMatrix}.
+#' @param backend Backend name used when coercing a plain matrix. With a fast
+#'   session, sufficiently large plain inputs may use an eligible resident
+#'   backend automatically. Exact mode, small automatic workloads and unsafe
+#'   float32 ranges stay on the CPU. Ignored for an \code{adgeMatrix}.
 #' @param return_info When \code{TRUE}, return convergence metadata alongside
 #'   the scaled matrix.
 #'
@@ -49,12 +55,23 @@ am_sinkhorn <- function(
     stop("return_info must be TRUE or FALSE", call. = FALSE)
   }
 
-  prepared <- .amatrix_sinkhorn_prepare_input(A, mode = mode, backend = backend)
+  first_check <- if (tol > 0) min(check_every, max_iter) else max_iter
+  prepared <- .amatrix_sinkhorn_prepare_input(A, mode = mode, backend = backend,
+                                              first_check = first_check)
 
+  host <- prepared$host
+  if (!is.numeric(host)) stop("A must be numeric", call. = FALSE)
+  if (!is.double(host)) storage.mode(host) <- "double"
+  checked <- .Call(am_sinkhorn_validate, host)
   resident_backend <- .amatrix_sinkhorn_resident_backend(prepared$arg)
+  if (!length(host) ||
+      (isTRUE(resident_backend %in% c("mlx", "opencl")) &&
+       (!checked[[2L]] || eps < 2^-126 || eps > (2 - 2^-23) * 2^127))) {
+    resident_backend <- NULL
+  }
   fit <- if (!is.null(resident_backend)) {
     .amatrix_sinkhorn_resident(
-      prepared$arg,
+      prepared$arg, host, resident_backend, diagnostics = return_info,
       max_iter = max_iter,
       tol = tol,
       check_every = check_every,
@@ -62,7 +79,7 @@ am_sinkhorn <- function(
     )
   } else {
     .amatrix_sinkhorn_host(
-      prepared$host,
+      host, initial = checked[[1L]],
       meta = prepared$meta,
       max_iter = max_iter,
       tol = tol,
@@ -79,15 +96,11 @@ am_sinkhorn <- function(
 }
 
 .amatrix_sinkhorn_validate_count <- function(value, name) {
-  if (!is.numeric(value) || length(value) != 1L || is.na(value) ||
-      value > .Machine$integer.max) {
+  if (!is.numeric(value) || length(value) != 1L || !is.finite(value) ||
+      value < 1 || value > .Machine$integer.max || value != trunc(value)) {
     stop(sprintf("%s must be a single positive integer", name), call. = FALSE)
   }
-  value <- as.integer(value)
-  if (value <= 0L) {
-    stop(sprintf("%s must be a single positive integer", name), call. = FALSE)
-  }
-  value
+  as.integer(value)
 }
 
 .amatrix_sinkhorn_validate_positive <- function(value, name, allow_zero = FALSE) {
@@ -104,14 +117,13 @@ am_sinkhorn <- function(
   as.double(value)
 }
 
-.amatrix_sinkhorn_prepare_input <- function(A, mode, backend) {
+.amatrix_sinkhorn_prepare_input <- function(A, mode, backend, first_check) {
   if (inherits(A, "adgCMatrix") || inherits(A, "sparseMatrix")) {
     stop("sinkhorn() currently requires a dense matrix or adgeMatrix", call. = FALSE)
   }
 
   if (inherits(A, "adgeMatrix")) {
     host <- as.matrix(A)
-    .amatrix_sinkhorn_validate_host(host)
     return(list(
       host = host,
       arg = A,
@@ -128,7 +140,6 @@ am_sinkhorn <- function(
   }
 
   host <- as.matrix(A)
-  .amatrix_sinkhorn_validate_host(host)
   params <- .amatrix_resolve_mode(
     mode = mode,
     backend = backend,
@@ -138,7 +149,12 @@ am_sinkhorn <- function(
   )
 
   arg <- NULL
-  if (!is.null(backend) && !identical(params$preferred_backend, "cpu")) {
+  # A cold dispatch must pay for upload and host readback. Require at least
+  # five 512-square sweeps of work before the first scheduled check.
+  auto <- identical(params$precision, "fast") &&
+    identical(amatrix_default_precision(), "fast") &&
+    nrow(host) >= 512L && as.double(length(host)) * first_check >= 5 * 512^2
+  if ((!is.null(backend) || auto) && !identical(params$preferred_backend, "cpu")) {
     arg <- new_adgeMatrix(
       host,
       preferred_backend = params$preferred_backend,
@@ -152,28 +168,6 @@ am_sinkhorn <- function(
     arg = arg,
     meta = params
   )
-}
-
-.amatrix_sinkhorn_validate_host <- function(host) {
-  if (!is.numeric(host)) {
-    stop("A must be numeric", call. = FALSE)
-  }
-  if (length(dim(host)) != 2L) {
-    stop("A must be two-dimensional", call. = FALSE)
-  }
-  if (!identical(nrow(host), ncol(host))) {
-    stop("sinkhorn() currently requires a square matrix", call. = FALSE)
-  }
-  if (!.amatrix_all_finite(host)) {
-    stop("A must contain only finite non-missing values", call. = FALSE)
-  }
-  if (any(host < 0)) {
-    stop("A must be elementwise non-negative", call. = FALSE)
-  }
-  if (any(base::rowSums(host) <= 0) || any(base::colSums(host) <= 0)) {
-    stop("A must have strictly positive row sums and column sums", call. = FALSE)
-  }
-  invisible(host)
 }
 
 .amatrix_sinkhorn_resident_backend <- function(x) {
@@ -223,111 +217,57 @@ am_sinkhorn <- function(
   )
 }
 
-.amatrix_sinkhorn_host <- function(host, meta, max_iter, tol, check_every, eps) {
-  work <- host
-  converged <- FALSE
-  row_error <- Inf
-  col_error <- Inf
-
-  for (iter in seq_len(max_iter)) {
-    row_scale <- pmax(base::rowSums(work), eps)
-    work <- work / row_scale
-
-    col_scale <- pmax(base::colSums(work), eps)
-    work <- t(t(work) / col_scale)
-
-    if ((iter %% check_every) == 0L || iter == max_iter) {
-      row_error <- max(abs(base::rowSums(work) - 1))
-      col_error <- max(abs(base::colSums(work) - 1))
-      if (max(row_error, col_error) < tol) {
-        converged <- TRUE
-        break
-      }
-    }
-  }
-
-  result <- new_adgeMatrix(
-    work,
+.amatrix_sinkhorn_host <- function(host, initial, meta, max_iter, tol, check_every, eps) {
+  fit <- .Call(am_sinkhorn_host, host, initial, max_iter, tol, check_every, eps)
+  result <- .amatrix_new_dense(
+    fit[[1L]], dim = dim(host), dimnames = base::dimnames(host),
     preferred_backend = meta$preferred_backend,
     policy = meta$policy,
     precision = meta$precision
   )
-
   .amatrix_sinkhorn_finish(
     result = result,
-    iterations = iter,
-    converged = converged,
-    row_error = row_error,
-    col_error = col_error,
+    iterations = fit[[2L]],
+    converged = max(fit[[3L]], fit[[4L]]) < tol,
+    row_error = fit[[3L]],
+    col_error = fit[[4L]],
     backend = "cpu",
     method = "host"
   )
 }
 
-.amatrix_sinkhorn_resident <- function(A, max_iter, tol, check_every, eps) {
-  backend_name <- .amatrix_sinkhorn_resident_backend(A)
-  if (is.null(backend_name)) {
-    stop("resident sinkhorn path requires resident row/col reductions and broadcast kernels", call. = FALSE)
-  }
-
-  h <- resident_handle(A, backend = backend_name)
-  # Register cleanup immediately after acquiring the handle. Only drop a key the
-  # handle actually owns: when resident_handle reused an already-resident
-  # matrix's buffer (owns_key = FALSE) that buffer belongs to the caller's
-  # object and must not be freed here.
+.amatrix_sinkhorn_resident <- function(A, host, backend_name, diagnostics,
+                                        max_iter, tol, check_every, eps) {
+  # The input is already available for validation. Upload it into an owned
+  # key so a mutable sweep can never overwrite a caller's resident matrix.
+  h <- resident_handle(host, backend = backend_name)
   on.exit({
-    if (exists("h", inherits = FALSE) && isTRUE(h$active) &&
-        isTRUE(h$owns_key) && !is.null(h$resident_key)) {
-      backend <- tryCatch(.amatrix_get_backend(h$backend_name), error = function(e) NULL)
-      if (!is.null(backend) && is.function(backend$resident_drop) &&
-          isTRUE(backend$resident_has(h$resident_key))) {
-        try(backend$resident_drop(h$resident_key), silent = TRUE)
-      }
-      h$active <- FALSE
-      h$resident_key <- NULL
+    if (isTRUE(h$active) && isTRUE(h$owns_key)) {
+      try(.rh_drop_key(.rh_backend(h), h$resident_key), silent = TRUE)
     }
   }, add = TRUE)
+  h$precision <- A@precision
+  h$policy <- A@policy
+  h$dimnames <- A@Dimnames
   backend <- .rh_backend(h)
-  has_vector_chain <- is.function(backend$rowSums_resident_key) &&
-    is.function(backend$colSums_resident_key) &&
-    is.function(backend$broadcast_ewise_resident_key)
-
+  steps <- backend[["sinkhorn_steps"]]
+  iter <- 0L
+  row_error <- col_error <- Inf
   converged <- FALSE
-  row_error <- Inf
-  col_error <- Inf
-
-  for (iter in seq_len(max_iter)) {
-    row_done <- FALSE
-    col_done <- FALSE
-
-    if (isTRUE(has_vector_chain)) {
-      row_key <- .rh_axis_sums_key(h, 1L)
-      if (is.null(row_key)) {
-        has_vector_chain <- FALSE
-      } else {
-        .rh_sweep_inplace_key(h, 1L, row_key, "/", drop_stats = TRUE)
-        row_done <- TRUE
-
-        col_key <- .rh_axis_sums_key(h, 2L)
-        if (is.null(col_key)) {
-          has_vector_chain <- FALSE
-        } else {
-          .rh_sweep_inplace_key(h, 2L, col_key, "/", drop_stats = TRUE)
-          col_done <- TRUE
-        }
+  while (iter < max_iter) {
+    # Bound the size of a lazy device graph and keep R interruptible.
+    batch <- min(32L, max_iter - iter)
+    if (tol > 0) batch <- min(batch, check_every - iter %% check_every)
+    if (!is.function(steps) || !isTRUE(steps(h$resident_key, batch, eps))) {
+      # Older backends cannot floor a resident vector of divisors.
+      for (i in seq_len(batch)) {
+        am_sweep_inplace(h, 1L, pmax(am_rh_rowSums(h), eps), "/")
+        am_sweep_inplace(h, 2L, pmax(am_rh_colSums(h), eps), "/")
       }
     }
-
-    if (!isTRUE(row_done)) {
-      row_scale <- pmax(am_rh_rowSums(h), eps)
-      am_sweep_inplace(h, 1L, row_scale, "/")
-    }
-    if (!isTRUE(col_done)) {
-      col_scale <- pmax(am_rh_colSums(h), eps)
-      am_sweep_inplace(h, 2L, col_scale, "/")
-    }
-
-    if (tol > 0 && ((iter %% check_every) == 0L || iter == max_iter)) {
+    iter <- iter + batch
+    if ((tol > 0 && (iter %% check_every == 0L || iter == max_iter)) ||
+        (diagnostics && iter == max_iter)) {
       row_error <- max(abs(am_rh_rowSums(h) - 1))
       col_error <- max(abs(am_rh_colSums(h) - 1))
       if (max(row_error, col_error) < tol) {
@@ -336,9 +276,16 @@ am_sinkhorn <- function(
       }
     }
   }
-
-  result <- as_adgeMatrix.resident_handle(h, defer_host = TRUE)
-
+  # Match the normal product contract. A read-through slot is safe for
+  # inherited Matrix methods, a device-only placeholder requires opt-in.
+  if (is.null(getOption("amatrix.defer_host")) && is.function(backend[["resident_view"]])) {
+    resident <- list(backend = backend_name, resident_key = h$resident_key)
+    result <- .amatrix_resident_wrap(A, resident, h$dim)
+    h$active <- h$owns_key <- FALSE
+    h$resident_key <- NULL
+  } else {
+    result <- as_adgeMatrix.resident_handle(h, defer_host = .amatrix_defer_host_active(backend))
+  }
   .amatrix_sinkhorn_finish(
     result = result,
     iterations = iter,
