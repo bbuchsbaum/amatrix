@@ -1,6 +1,27 @@
 #include <R.h>
 #include <Rinternals.h>
 #include <math.h>
+#include <string.h>
+
+/* Check the entire input list before forcing even one binding. Use R's
+ * duplicate test for equivalent encodings. All scoped function names
+ * are ASCII, so a byte comparison is sufficient for masking. */
+SEXP am_scope_masked(SEXP inputs, SEXP keys) {
+    if (TYPEOF(inputs) != STRSXP || TYPEOF(keys) != STRSXP ||
+        !XLENGTH(inputs) || Rf_any_duplicated(inputs, FALSE))
+        Rf_error("wrap needs distinct, nonempty input names");
+    int masked = 0;
+    for (R_xlen_t i = 0; i < XLENGTH(inputs); ++i) {
+        SEXP name = STRING_ELT(inputs, i);
+        if (name == NA_STRING || !CHAR(name)[0])
+            Rf_error("wrap needs distinct, nonempty input names");
+        for (R_xlen_t j = 0; !masked && j < XLENGTH(keys); ++j) {
+            SEXP key = STRING_ELT(keys, j);
+            masked = name == key || !strcmp(CHAR(name), CHAR(key));
+        }
+    }
+    return Rf_ScalarLogical(masked);
+}
 
 /* Check a real payload without allocating a logical vector as large as the
  * input. Never request a writable pointer from a shared matrix or a lazy

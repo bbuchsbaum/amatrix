@@ -37,19 +37,19 @@ static void *matrix_pointer(SEXP x, Rboolean writable) {
     return REAL(copy);
 }
 
-SEXP am_host_matrix(SEXP data, SEXP dim, SEXP names) {
-    if (TYPEOF(data) != REALSXP || TYPEOF(dim) != INTSXP || XLENGTH(dim) != 2 ||
-        INTEGER(dim)[0] < 0 || INTEGER(dim)[1] < 0 ||
-        (double) INTEGER(dim)[0] * INTEGER(dim)[1] != XLENGTH(data) ||
-        TYPEOF(names) != VECSXP || XLENGTH(names) != 2)
-        Rf_error("invalid dense matrix storage");
+/* dim == NULL strips the dimensions for a new @x slot. For foreign
+ * ALTREPs the input may itself be a lazy view into mutable storage.
+ * Snapshot those inputs, as as.double() did before wrapping. */
+static SEXP host_view(SEXP data, SEXP dim) {
     R_xlen_t len = XLENGTH(data);
     SEXP out;
     int wrapped = ALTREP(data) && R_altrep_inherits(data, host_matrix);
     /* A previously returned writable pointer can still refer to a private
      * copy. Keep that copy private even when the caller rewraps the data. */
-    if (len < 2048 || (wrapped && R_altrep_data2(data) != R_NilValue)) {
-        out = PROTECT(Rf_allocMatrix(REALSXP, INTEGER(dim)[0], INTEGER(dim)[1]));
+    if (len < 2048 || (wrapped && R_altrep_data2(data) != R_NilValue) ||
+        (dim == R_NilValue && ALTREP(data) && !wrapped)) {
+        out = PROTECT(dim == R_NilValue ? Rf_allocVector(REALSXP, len) :
+                      Rf_allocMatrix(REALSXP, INTEGER(dim)[0], INTEGER(dim)[1]));
         if (len) memcpy(REAL(out), DATAPTR_RO(data), (size_t) len * sizeof(double));
     } else {
         /* Finish a pending download or Gram expansion during as.matrix().
@@ -57,8 +57,25 @@ SEXP am_host_matrix(SEXP data, SEXP dim, SEXP names) {
         if (wrapped) data = R_altrep_data1(data);
         (void) DATAPTR_RO(data);
         out = PROTECT(R_new_altrep(host_matrix, data, R_NilValue));
-        Rf_setAttrib(out, R_DimSymbol, dim);
+        if (dim != R_NilValue) Rf_setAttrib(out, R_DimSymbol, dim);
     }
+    UNPROTECT(1);
+    return out;
+}
+
+SEXP am_host_vector(SEXP data) {
+    if (TYPEOF(data) != REALSXP || !Rf_isMatrix(data) || Rf_isObject(data))
+        Rf_error("expected a plain double matrix");
+    return host_view(data, R_NilValue);
+}
+
+SEXP am_host_matrix(SEXP data, SEXP dim, SEXP names) {
+    if (TYPEOF(data) != REALSXP || TYPEOF(dim) != INTSXP || XLENGTH(dim) != 2 ||
+        INTEGER(dim)[0] < 0 || INTEGER(dim)[1] < 0 ||
+        (double) INTEGER(dim)[0] * INTEGER(dim)[1] != XLENGTH(data) ||
+        TYPEOF(names) != VECSXP || XLENGTH(names) != 2)
+        Rf_error("invalid dense matrix storage");
+    SEXP out = PROTECT(host_view(data, dim));
     if (VECTOR_ELT(names, 0) != R_NilValue || VECTOR_ELT(names, 1) != R_NilValue ||
         Rf_getAttrib(names, R_NamesSymbol) != R_NilValue)
         Rf_setAttrib(out, R_DimNamesSymbol, names);

@@ -66,7 +66,12 @@
   if (is.null(dimnames)) {
     dimnames <- vector("list", 2L)
   }
-  x_data <- as.double(data)
+  # A base matrix needs an attribute-free @x. Keep ordinary double
+  # storage alive without copying it or retaining unrelated attributes.
+  x_data <- if (length(data) >= 2048L && is.matrix(data) && !is.object(data) &&
+                length(attributes(data)) == 1L + !is.null(base::dimnames(data))) {
+    .Call(am_host_vector, data)
+  } else as.double(data)
   dim <- as.integer(dim)
   obj <- .Call(am_adopt_checked, .amatrix_state, x_data, dim, dimnames, factors,
                NULL, NULL, preferred_backend, policy, precision, src_id)
@@ -234,6 +239,29 @@
   stop("x must be a base matrix or lgCMatrix")
 }
 
+# Only for an authoritative host slot. Resolve device writes before entry.
+.amatrix_from_dge <- function(x, preferred_backend, policy, precision, src_id = "") {
+  # A plain numeric slot is already flat. Use the same checked
+  # constructor directly, retaining the general S4 path for factors
+  # or unusual storage.
+  data <- x@x
+  if (is.null(attributes(data))) {
+    obj <- .Call(am_adopt_checked, .amatrix_state, data, x@Dim, x@Dimnames, x@factors,
+                 NULL, NULL, preferred_backend, policy, precision, src_id)
+    if (!is.null(obj)) return(obj)
+  }
+  .amatrix_new_dense(
+    data = data,
+    dim = x@Dim,
+    dimnames = x@Dimnames,
+    factors = x@factors,
+    preferred_backend = preferred_backend,
+    policy = policy,
+    precision = precision,
+    src_id = src_id
+  )
+}
+
 #' Construct an adgeMatrix from a matrix or dgeMatrix
 #'
 #' Wraps a base R matrix or \code{Matrix::dgeMatrix} in an
@@ -266,16 +294,7 @@ new_adgeMatrix <- function(
     if (inherits(x, "adgeMatrix") && .amatrix_host_slot_stale(x)) {
       x <- amatrix_materialize_dense(x)
     }
-    return(.amatrix_new_dense(
-      data = x@x,
-      dim = x@Dim,
-      dimnames = x@Dimnames,
-      factors = x@factors,
-      preferred_backend = preferred_backend,
-      policy = policy,
-      precision = precision,
-      src_id = src_id
-    ))
+    return(.amatrix_from_dge(x, preferred_backend, policy, precision, src_id))
   }
 
   if (is.matrix(x)) {

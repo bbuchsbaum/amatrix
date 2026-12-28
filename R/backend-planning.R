@@ -1,6 +1,7 @@
 .amatrix_backend_health_eligible <- function(name) {
-  health <- .amatrix_backend_health_get(name)
-  !identical(health$status, "unhealthy")
+  # A missing record means unprobed. This predicate needs neither the
+  # reporting defaults nor a new health registry just to read that state.
+  !identical(.amatrix_state$backend_health[[name]]$status, "unhealthy")
 }
 
 #' Collect full dispatch information for an aMatrix object

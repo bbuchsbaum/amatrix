@@ -69,6 +69,32 @@ test_that("existing inputs enter a scope once and use its device policy", {
   expect_identical(list(x, y, s, d, kept), inputs)
 })
 
+test_that("device discovery is shared only within each group of new inputs", {
+  withr::local_options(amatrix.optional_backends = FALSE)
+  backend <- amatrix_test_backend(precision_modes = "fast")
+  probes <- 0L
+  backend$available <- function() {
+    probes <<- probes + 1L
+    TRUE
+  }
+  amatrix_with_test_backend({
+    a <- matrix(1:6, 2)
+    b <- Matrix::Matrix(a, sparse = FALSE)
+    s <- Matrix::Matrix(a, sparse = TRUE)
+    d <- Matrix::Diagonal(3)
+    probes <- 0L
+    for (i in 1:2) {
+      outputs <- with_amatrix(policy = "auto", precision = "fast", wrap = c("a", "b", "s"),
+                              code = list(a, b, s))
+      expect_true(all(vapply(outputs, function(z) z@preferred_backend == "mlx", logical(1L))))
+      expect_identical(probes, i)
+    }
+    keep <- outputs[[1L]]
+    with_amatrix(policy = "auto", precision = "fast", wrap = c("d", "keep"), code = NULL)
+    expect_identical(probes, 2L)
+  }, backend = backend, name = "mlx")
+})
+
 test_that("named scopes resolve just the requested bindings and keep local assignments", {
   reads <- 0L
   makeActiveBinding("chosen", function() {
@@ -89,6 +115,12 @@ test_that("named scopes resolve just the requested bindings and keep local assig
   expect_identical(ans[[1]], ans[[2]])
   expect_identical(ans[[3]], base::rowSums(rowSums))
   expect_identical(rowSums, matrix(1:6, 2))
+  expect_error(with_amatrix(wrap = c("chosen", "chosen"), code = NULL), "input names")
+  expect_error(with_amatrix(wrap = c("chosen", NA_character_), code = NULL), "input names")
+  expect_identical(reads, 1L)
+  `input 1` <- matrix(1:6, 2)
+  expect_identical(with_amatrix(policy = "cpu", wrap = c(alias = "input 1"),
+                                code = rowSums(`input 1`)), c(9, 12))
 })
 
 test_that("invalid named inputs and code errors restore the calling defaults", {
@@ -153,11 +185,24 @@ test_that("scoped products and margin shortcuts agree with ordinary dispatch", {
 test_that("scoped products and summaries honor user-defined functions", {
   rowSums <- function(x) "custom sums"
   crossprod <- function(x) "custom product"
+  as.matrix <- function(x) "custom read"
   `%*%` <- function(x, y) "custom operator"
   expect_identical(with_amatrix(wrap = TRUE, code = {
     x <- Matrix(matrix(1:6, 2), sparse = FALSE)
-    c(rowSums(x), crossprod(x), x %*% x)
-  }), c("custom sums", "custom product", "custom operator"))
+    c(rowSums(x), crossprod(x), as.matrix(x), x %*% x)
+  }), c("custom sums", "custom product", "custom read", "custom operator"))
+})
+
+test_that("scoped reads handle other classes and extra arguments through their methods", {
+  a <- matrix(1:6, 2, dimnames = list(letters[1:2], NULL))
+  s <- Matrix::Matrix(a, sparse = TRUE)
+  d <- data.frame(a, row.names = LETTERS[1:2])
+  z <- with_amatrix(policy = "cpu", wrap = c("a", "s"), code = {
+    list(as.matrix(a), as.matrix(s), as.matrix(d, rownames.force = TRUE),
+         as.matrix(Matrix::Diagonal(3)), as.matrix(t(a)))
+  })
+  expect_equal(z, list(a, as.matrix(s), as.matrix(d, rownames.force = TRUE),
+                       diag(3), t(a)))
 })
 
 test_that("scoped Matrix inputs preserve structural and numerical storage choices", {

@@ -2455,6 +2455,15 @@ SEXP amatrix_mlx_native_available_bridge(void) {
 #endif
 }
 
+/* An unset or empty flag needs the isolated first probe in R. Check
+ * the live environment on every call: a disabled session must never
+ * enter the driver, and clearing the flag must re-enable isolation. */
+SEXP amatrix_mlx_configured_available_bridge(void) {
+  const char *probe = getenv("AMATRIX_MLX_PROBE_GPU");
+  if (!probe || !*probe) return ScalarLogical(NA_LOGICAL);
+  return amatrix_mlx_native_available_bridge();
+}
+
 SEXP amatrix_mlx_bridge_info_bridge(void) {
   SEXP out = PROTECT(allocVector(VECSXP, 3));
   SEXP names = PROTECT(allocVector(STRSXP, 3));

@@ -2,6 +2,27 @@ test_that("mlx backend registers with amatrix", {
   expect_true("mlx" %in% amatrix::amatrix_backend_names())
 })
 
+test_that("configured availability checks honor the current probe flag", {
+  old <- Sys.getenv("AMATRIX_MLX_PROBE_GPU", unset = NA_character_)
+  opts <- options(amatrix.mlx.available = NULL)
+  on.exit({
+    options(opts)
+    if (is.na(old)) Sys.unsetenv("AMATRIX_MLX_PROBE_GPU") else
+      Sys.setenv(AMATRIX_MLX_PROBE_GPU = old)
+  }, add = TRUE)
+  Sys.unsetenv("AMATRIX_MLX_PROBE_GPU")
+  expect_identical(.Call(amatrix_mlx_configured_available_bridge), NA)
+  Sys.setenv(AMATRIX_MLX_PROBE_GPU = "0")
+  expect_identical(.Call(amatrix_mlx_configured_available_bridge), FALSE)
+  expect_false(amatrix_mlx_native_available())
+  expect_false(amatrix_mlx_is_available())
+  options(amatrix.mlx.available = TRUE)
+  expect_true(amatrix_mlx_is_available())
+  expect_false(amatrix_mlx_native_available())
+  Sys.setenv(AMATRIX_MLX_PROBE_GPU = "")
+  expect_identical(.Call(amatrix_mlx_configured_available_bridge), NA)
+})
+
 test_that("mlx backend advertises dense-first capabilities", {
   backend <- amatrix_mlx_backend()
 

@@ -1,0 +1,1 @@
+{"actor":"bbuchsbaum","entity":"bd-01MAZ6G12GYFAG1JGK66AN7F9F","kind":"note","note_kind":"note","op":"20261228T210242.530069Z-p97262-c0001-r9621-h90aef8","text":"test-regression-mlx-probe-error.R failed before the fix. Errors now fail closed without loading the driver. All 195 hardware-backed package assertions pass.","ts":"2026-12-28T21:02:42.530069Z","v":1}

@@ -6,7 +6,7 @@
   policy = amatrix_default_policy(),
   precision = amatrix_default_precision()
 ) {
-  if (is.null(policy) || !nzchar(policy) || identical(policy, "auto")) {
+  if (identical(policy, "auto") || is.null(policy) || !nzchar(policy)) {
     if (identical(precision, "fast")) {
       return(.amatrix_default_fast_backend())
     }
@@ -23,8 +23,11 @@
 
 .amatrix_fast_candidate <- function(name, backend) {
   if (is.null(backend) || !.amatrix_backend_health_eligible(name)) return(FALSE)
-  tryCatch(isTRUE(backend$available()) && "fast" %in% backend$precision_modes(),
-           error = function(e) FALSE)
+  tryCatch({
+    if (!isTRUE(backend$available())) return(FALSE)
+    modes <- backend$precision_modes()
+    identical(modes, "fast") || "fast" %in% modes
+  }, error = function(e) FALSE)
 }
 
 .amatrix_default_fast_backend <- function() {
@@ -281,7 +284,7 @@ amatrix_set_default_precision <- function(precision) {
 #' @param wrap If \code{TRUE}, evaluate \code{code} in a local scope where
 #'   \code{Matrix()}, \code{sparseMatrix()}, \code{rsparsematrix()}, \code{bandSparse()} and
 #'   \code{bdiag()} automatically wrap general double dense and compressed-column
-#'   results. Local product and margin summary functions avoid repeated
+#'   results. Local product, margin summary and \code{as.matrix()} functions avoid repeated
 #'   method lookup for these objects. Other storage classes and explicitly qualified calls such as
 #'   \code{Matrix::Matrix()} retain their Matrix behavior. Assignments in the
 #'   block stay local. Return the objects you want to keep from the block.
@@ -312,10 +315,7 @@ amatrix_set_default_precision <- function(precision) {
 with_amatrix <- function(policy = NULL, precision = NULL, code, wrap = FALSE) {
   inputs <- NULL
   if (is.character(wrap)) {
-    if (!length(wrap) || anyNA(wrap) || any(!nzchar(wrap)) || anyDuplicated(wrap)) {
-      stop("wrap needs distinct, nonempty input names", call. = FALSE)
-    }
-    inputs <- unname(wrap)
+    inputs <- if (is.null(attributes(wrap))) wrap else as.vector(wrap, mode = "character")
     wrap <- TRUE
   } else if (!is.logical(wrap) || length(wrap) != 1L || is.na(wrap)) {
     stop("wrap must be TRUE, FALSE or a character vector of input names", call. = FALSE)
@@ -347,8 +347,14 @@ with_amatrix <- function(policy = NULL, precision = NULL, code, wrap = FALSE) {
   }
   caller <- parent.frame()
   scope <- bindings$local
-  visible <- mget(names(scope), envir = caller, mode = "function",
-                  ifnotfound = list(NULL), inherits = TRUE)
+  keys <- names(scope)
+  masked <- !is.null(inputs) && .Call(am_scope_masked, inputs, keys)
+  if (masked) {
+    visible <- .amatrix_masked_functions(keys, inputs, caller)
+  } else {
+    visible <- mget(keys, envir = caller, mode = "function",
+                    ifnotfound = list(NULL), inherits = TRUE)
+  }
   if (!identical(visible, bindings$original)) {
     for (name in names(visible)) {
       fn <- visible[[name]]
@@ -359,22 +365,64 @@ with_amatrix <- function(policy = NULL, precision = NULL, code, wrap = FALSE) {
     }
   }
   if (!is.null(inputs)) {
-    # Resolve the requested bindings once in the caller. The extra level
-    # lets a matrix named e.g. rowSums coexist with the scoped function.
-    values <- mget(inputs, envir = caller, inherits = TRUE)
-    caller <- list2env(scope, parent = caller)
-    for (name in inputs) values[[name]] <- .amatrix_scope_input(values[[name]], name)
-    scope <- values
+    values <- .amatrix_scope_inputs(mget(inputs, envir = caller, inherits = TRUE))
+    if (masked) {
+      # A matrix named e.g. rowSums can coexist with the scoped function
+      # when function lookup can continue in the parent environment.
+      caller <- list2env(scope, parent = caller)
+      scope <- values
+    } else {
+      scope <- c(scope, values)
+    }
   }
   eval(substitute(code), envir = scope, enclos = caller)
 }
 
-.amatrix_scope_input <- function(x, name) {
-  if (is.matrix(x) && !is.object(x) && (is.double(x) || is.integer(x))) {
-    return(new_adgeMatrix(x))
+.amatrix_masked_functions <- function(keys, inputs, caller) {
+  # mode = "function" would force an active input binding just to skip
+  # its non-function value. Start the lookup one environment above it.
+  visible <- vector("list", length(keys))
+  names(visible) <- keys
+  for (key in keys) {
+    env <- caller
+    if (key %in% inputs) {
+      while (!identical(env, emptyenv()) && !exists(key, envir = env, inherits = FALSE))
+        env <- parent.env(env)
+      if (identical(env, emptyenv())) next
+      env <- parent.env(env)
+    }
+    visible[key] <- list(get0(key, envir = env, mode = "function", inherits = TRUE))
   }
-  if (is(x, "Matrix")) return(.amatrix_wrap_general(x))
-  stop(sprintf("wrap input '%s' must be a numeric matrix or Matrix object", name), call. = FALSE)
+  visible
+}
+
+.amatrix_scope_inputs <- function(values,
+                                  policy = amatrix_default_policy(),
+                                  precision = amatrix_default_precision(),
+                                  preferred = .amatrix_default_preferred_backend(policy, precision)) {
+  # The default argument is a shared promise. Discover the device once,
+  # and only when a named input actually needs a new wrapper.
+  for (i in seq_along(values)) {
+    x <- values[[i]]
+    if (isS4(x)) {
+      storage <- class(x)[[1L]]
+      if (storage == "dgeMatrix") {
+        values[[i]] <- .amatrix_from_dge(x, preferred, policy, precision)
+        next
+      }
+      if (storage == "dgCMatrix") {
+        values[[i]] <- new_adgCMatrix(x, preferred, policy, precision, automatic = TRUE)
+        next
+      }
+      if (is(x, "Matrix")) next
+    } else if (!is.object(x) && is.matrix(x) && (is.double(x) || is.integer(x))) {
+      values[[i]] <- new_adgeMatrix(x, preferred, policy, precision)
+      next
+    }
+    stop(sprintf("wrap input '%s' must be a numeric matrix or Matrix object", names(values)[i]),
+         call. = FALSE)
+  }
+  values
 }
 
 .amatrix_scope_bindings <- function() {
@@ -455,6 +503,13 @@ with_amatrix <- function(policy = NULL, precision = NULL, code, wrap = FALSE) {
   colMeans = .amatrix_scoped_margin(Matrix::colMeans, 3L),
   crossprod = .amatrix_scoped_cross(Matrix::crossprod, 1L),
   tcrossprod = .amatrix_scoped_cross(Matrix::tcrossprod, 2L),
+  as.matrix = list(generic = Matrix::as.matrix, run = function(x, ...) {
+    if (nargs() == 1L) {
+      value <- .Call(am_cpu_read, .amatrix_state, x, NULL)
+      if (!is.null(value)) return(value)
+    }
+    Matrix::as.matrix(x, ...)
+  }),
   `%*%` = list(generic = base::`%*%`, run = function(x, y) {
     value <- .Call(am_cpu_product, .amatrix_state, x, y, 0L)
     if (!is.null(value)) return(value)

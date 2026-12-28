@@ -123,7 +123,7 @@ SEXP am_dense_gram(SEXP state, SEXP data, SEXP dim, SEXP transpose) {
     /* One contiguous clear is faster than touching each half-column
      * separately. No uninitialized storage even in the private vector. */
     if (n >= 96) memset(out, 0, (size_t) len * sizeof(double));
-    F77_CALL(dsyrk)("U", trans ? "N" : "T", &n, &k, &one, REAL(data),
+    F77_CALL(dsyrk)("U", trans ? "N" : "T", &n, &k, &one, REAL_RO(data),
                     &rows, &zero, out, &n FCONE FCONE);
     if (n >= 96) {
       SEXP size = PROTECT(Rf_ScalarInteger(n));

@@ -172,6 +172,15 @@ stopifnot(identical(class(M)[[1L]], "dgeMatrix"), identical(class(S)[[1L]], "dgC
           identical(b, matrix(1:6, 3, 2)),
           isTRUE(all.equal(existing[[1]], as.matrix(results$product), tolerance = 1e-10)),
           isTRUE(all.equal(existing[[2]], as.matrix(M) %*% b, tolerance = 1e-10)))
+local({
+  reads <- 0L
+  makeActiveBinding("rowSums", function() {
+    reads <<- reads + 1L
+    matrix(seq_len(6L) + reads, 2L)
+  }, environment())
+  sums <- with_amatrix(policy = "cpu", wrap = "rowSums", code = rowSums(rowSums))
+  stopifnot(identical(reads, 1L), identical(sums, c(12, 15)))
+})
 message("Named dense, sparse and base inputs matched Matrix")
 
 # The placeholder must stay compact through a version-3 RDS round-trip
@@ -351,6 +360,11 @@ local({
   amatrix_gc()
   h <- matrix(rnorm(256L^2), 256L)
   x <- adgeMatrix(h, mode = "exact")
+  saved_input <- h + 0
+  h[1L] <- -500
+  stopifnot(is.null(attributes(x@x)), identical(as.matrix(x), saved_input),
+            identical(as.matrix(unserialize(serialize(x, NULL))), saved_input))
+  h <- saved_input
   keep <- (x %*% x)@x
   base_copy <- as.matrix(x * 2)
   view <- as.matrix(x)

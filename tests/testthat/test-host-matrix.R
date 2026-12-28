@@ -25,6 +25,41 @@ test_that("a dense conversion has base matrix semantics on both sides of the cop
   }
 })
 
+test_that("a borrowed base matrix and its attribute-free dense slot detach on write", {
+  set.seed(68431)
+  for (n in c(31L, 32L, 65L)) {
+    original <- matrix(rnorm(n * 64L), n, dimnames = list(paste0("id", seq_len(n)), NULL))
+    ref <- original + 0
+    x <- as_adgeMatrix(original, mode = "exact")
+    y <- with_amatrix(policy = "cpu", wrap = "original", code = original)
+    expect_true(validObject(x))
+    expect_null(attributes(x@x))
+    expect_identical(x@x, as.double(ref))
+    expect_identical(as.matrix(y), ref)
+    expect_equal(as.matrix(crossprod(x)), crossprod(ref), tolerance = 1e-10)
+    expect_equal(colMeans(x), base::colMeans(ref), tolerance = 1e-10)
+    rhs <- matrix(rnorm(64L * 3L), 64L)
+    expect_equal(as.matrix(x %*% adgeMatrix(rhs, mode = "exact")),
+                 ref %*% rhs, tolerance = 1e-10)
+    original[1L] <- 19
+    rownames(original)[1L] <- "changed"
+    expect_identical(as.matrix(x), ref)
+    base_copy <- as.matrix(x)
+    rewrapped <- adgeMatrix(base_copy, mode = "exact")
+    base_copy[3L] <- 82
+    x@x[2L] <- -27
+    expect_identical(as.matrix(y), ref)
+    expect_identical(as.matrix(rewrapped), ref)
+    expect_identical(base_copy[2L], ref[2L])
+    expect_identical(original[2L], ref[2L])
+    for (version in 2:3) {
+      restored <- unserialize(serialize(y, NULL, version = version))
+      expect_true(validObject(restored))
+      expect_identical(as.matrix(restored), ref)
+    }
+  }
+})
+
 test_that("a base matrix keeps its backing workspace alive after wrapper collection", {
   withr::local_options(list(amatrix.cpu_workspace_mb = 4))
   on.exit(amatrix_gc(), add = TRUE)

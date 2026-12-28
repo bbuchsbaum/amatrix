@@ -16,6 +16,7 @@ extern SEXP amatrix_mlx_qr_coef_key_bridge(SEXP q_key, SEXP r, SEXP y);
 extern SEXP amatrix_mlx_tsqr_coef_resident_bridge(SEXP q_keys, SEXP block_rows, SEXP top_q_key, SEXP top_r_key, SEXP y);
 extern SEXP amatrix_mlx_tsqr_coef_key_bridge(SEXP q_keys, SEXP block_rows, SEXP top_q_key, SEXP r, SEXP y);
 extern SEXP amatrix_mlx_native_available_bridge(void);
+extern SEXP amatrix_mlx_configured_available_bridge(void);
 extern SEXP amatrix_mlx_bridge_info_bridge(void);
 extern SEXP amatrix_mlx_resident_has_bridge(SEXP key);
 extern SEXP amatrix_mlx_resident_store_bridge(SEXP key, SEXP x);
@@ -55,6 +56,7 @@ extern SEXP amatrix_mlx_spmm_resident_key_bridge(SEXP sp_key_r, SEXP y_key_r, SE
 
 static const R_CallMethodDef call_methods[] = {
     {"amatrix_mlx_native_available_bridge", (DL_FUNC) &amatrix_mlx_native_available_bridge, 0},
+    {"amatrix_mlx_configured_available_bridge", (DL_FUNC) &amatrix_mlx_configured_available_bridge, 0},
     {"amatrix_mlx_bridge_info_bridge", (DL_FUNC) &amatrix_mlx_bridge_info_bridge, 0},
     {"amatrix_mlx_matmul_bridge", (DL_FUNC) &amatrix_mlx_matmul_bridge, 2},
     {"amatrix_mlx_crossprod_bridge", (DL_FUNC) &amatrix_mlx_crossprod_bridge, 2},

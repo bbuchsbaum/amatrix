@@ -99,6 +99,24 @@ test_that("narrow dense products preserve full dot products and output orientati
                tolerance = 1e-10)
 })
 
+test_that("compressed input validation checks full columns and empty intervals", {
+  s <- Matrix::sparseMatrix(i = c(1:65, 66L), j = c(rep(2L, 65), 4L),
+                            x = as.double(1:66), dims = c(66L, 5L))
+  expect_identical(amatrix_materialize_host(adgCMatrix(s, mode = "exact")), s)
+  for (k in c(1L, 2L, 4L, 8L, 16L, 32L, 33L, 64L, 65L, 66L)) {
+    for (v in c(-1L, NA_integer_, 66L, if (k > 1L && k < 66L) s@i[k - 1L])) {
+      invalid <- s
+      invalid@i[k] <- v
+      expect_error(adgCMatrix(invalid, mode = "exact"))
+    }
+  }
+  for (v in c(-1L, 67L, NA_integer_)) {
+    invalid <- s
+    invalid@p[3L] <- v
+    expect_error(adgCMatrix(invalid, mode = "exact"))
+  }
+})
+
 test_that("sparse cancellation preserves explicit zeros and canonical CSC slots", {
   a <- sparseMatrix(i = c(1, 2, 1, 3), j = c(1, 1, 2, 2), x = c(2, 0, -2, 1))
   b <- sparseMatrix(i = c(1, 2, 1), j = c(1, 1, 2), x = c(1, 1, 0))
@@ -215,6 +233,23 @@ test_that("wrapping host storage preserves validation, metadata and copy safety"
     expect_identical(named@factors, m@factors)
   }
   expect_identical(new_adgeMatrix(h, src_id = "origin")@src_id, "origin")
+})
+
+test_that("sparse vector blocks handle complete runs, tails, and cancellation", {
+  for (m in c(8L, 9L, 15L, 16L, 17L)) {
+    a <- sparseMatrix(i = rep(seq_len(m), 4L), j = rep(c(1L, 2L, 4L, 6L), each = m),
+                      x = rep(c(2^53, 1, -(2^53), 3), each = m), dims = c(m, 6L))
+    s <- adgCMatrix(a, mode = "exact")
+    v <- rep(1, 6)
+    expect_identical((s %*% v)@x, (a %*% v)@x)
+    for (k in seq_len(m)) {
+      bad <- s
+      bad@i[m + k] <- if (k %% 2L) NA_integer_ else m
+      expect_null(.Call(am_cpu_product, .amatrix_state, bad, v, 0L))
+    }
+    a@x[c(1L, 8L, m + 1L, 2L * m)] <- c(NA, NaN, -Inf, Inf)
+    expect_equal((adgCMatrix(a, mode = "exact") %*% v)@x, (a %*% v)@x)
+  }
 })
 
 test_that("sparse vector products check every offset and row before use", {

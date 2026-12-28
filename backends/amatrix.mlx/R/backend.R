@@ -31,27 +31,19 @@ amatrix_mlx_precision_modes <- function() {
 }
 
 amatrix_mlx_native_available <- function() {
-  env <- Sys.getenv("AMATRIX_MLX_PROBE_GPU", unset = "")
-  if (identical(env, "0")) {
-    return(FALSE)
-  }
-  if (!nzchar(env)) {
-    # First probe of the session: run it in a disposable child process via
-    # the core registry helper so a Metal-init crash degrades to CPU
-    # instead of aborting this session. On success the helper exports
-    # AMATRIX_MLX_PROBE_GPU=1, so this branch runs at most once.
-    contained <- tryCatch({
-      core <- asNamespace("amatrix")
-      core$.amatrix_contained_gpu_probe(
-        "mlx",
-        core$.amatrix_optional_backend_specs()[["mlx"]]
-      )
-    }, error = function(e) TRUE)
-    if (!isTRUE(contained)) {
-      return(FALSE)
-    }
-  }
-  .Call("amatrix_mlx_native_available_bridge")
+  ready <- .Call(amatrix_mlx_configured_available_bridge)
+  if (!is.na(ready)) return(ready)
+  # No session decision yet. Probe in a disposable child process before
+  # creating a stream in this process. Success sets AMATRIX_MLX_PROBE_GPU.
+  contained <- tryCatch({
+    core <- asNamespace("amatrix")
+    core$.amatrix_contained_gpu_probe(
+      "mlx",
+      core$.amatrix_optional_backend_specs()[["mlx"]]
+    )
+  }, error = function(e) FALSE)
+  if (!isTRUE(contained)) return(FALSE)
+  .Call(amatrix_mlx_native_available_bridge)
 }
 
 # Explicitly activate the Metal GPU probe for the current session,

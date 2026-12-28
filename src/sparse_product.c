@@ -10,7 +10,7 @@ typedef struct {
 } csc;
 
 static csc compressed(const am_view *v) {
-    return (csc) {INTEGER(v->p), INTEGER(v->i), REAL(v->data)};
+    return (csc) {INTEGER(v->p), INTEGER(v->i), REAL_RO(v->data)};
 }
 
 static csc transpose(csc a, int m, int n) {
@@ -211,13 +211,17 @@ static int sparse_vector(double *restrict out, csc a, const double *b, unsigned 
         int end = a.p[j+1];
         if (end < k || end > nnz) return 0;
         double scale = b[j];
-        for (; k <= end - 4; k += 4) {
-            unsigned r = a.i[k], s = a.i[k+1], t = a.i[k+2], u = a.i[k+3];
-            if ((r >= m) | (s >= m) | (t >= m) | (u >= m)) return 0;
-            out[r] += scale * a.x[k];
-            out[s] += scale * a.x[k+1];
-            out[t] += scale * a.x[k+2];
-            out[u] += scale * a.x[k+3];
+        for (; k <= end - 8; k += 8) {
+            /* Validate and scale a contiguous run before touching out.
+             * Keep scatter updates in order, including on repeated rows. */
+            int bad = 0;
+            double values[8];
+            for (int h = 0; h < 8; ++h) {
+                bad |= (unsigned) a.i[k+h] >= m;
+                values[h] = scale * a.x[k+h];
+            }
+            if (bad) return 0;
+            for (int h = 0; h < 8; ++h) out[a.i[k+h]] += values[h];
         }
         for (; k < end; ++k) {
             if ((unsigned) a.i[k] >= m) return 0;
@@ -238,15 +242,15 @@ SEXP am_sparse_product(SEXP state, SEXP x, const am_view *a, const am_view *b,
     int m = a->nr, n = b->nc;
     SEXP data = PROTECT(am_cpu_alloc(state, (R_xlen_t) m * n));
     if (vector) {
-        if (!sparse_vector(REAL(data), compressed(a), REAL(b->data), m, a->nc)) {
+        if (!sparse_vector(REAL(data), compressed(a), REAL_RO(b->data), m, a->nc)) {
             UNPROTECT(1);
             return R_NilValue;
         }
     } else if (m && n) {
         if (a->p == R_NilValue)
-            dense_sparse(REAL(data), REAL(a->data), compressed(b), m, n);
+            dense_sparse(REAL(data), REAL_RO(a->data), compressed(b), m, n);
         else
-            sparse_dense(REAL(data), compressed(a), REAL(b->data), m, a->nc, n);
+            sparse_dense(REAL(data), compressed(a), REAL_RO(b->data), m, a->nc, n);
     }
     SEXP ans = am_cpu_wrap(state, x, data, dim, names, R_NilValue, R_NilValue);
     UNPROTECT(1);
