@@ -476,12 +476,19 @@ with_amatrix <- function(policy = NULL, precision = NULL, code, wrap = FALSE) {
 # dispatch for subclasses, extra arguments and device-backed objects.
 .amatrix_scoped_margin <- function(generic, kind) {
   force(kind)
-  list(generic = generic, run = function(x, ...) {
+  list(generic = generic, run = function(x, na.rm, ...) {
     if (nargs() == 1L) {
       value <- .Call(am_cpu_reduce, .amatrix_state, x, kind)
       if (!is.null(value)) return(value)
+    } else if (!missing(na.rm) && !...length() && isS4(x)) {
+      # Leave na.rm lazy for methods on unrelated S4 classes.
+      cls <- class(x)[[1L]]
+      if (cls == "adgeMatrix" || cls == "adgCMatrix") {
+        value <- .Call(am_margin_options, .amatrix_state, x, kind, na.rm, 1L)
+        if (!is.null(value)) return(value)
+      }
     }
-    generic(x, ...)
+    if (missing(na.rm)) generic(x, ...) else generic(x, na.rm = na.rm, ...)
   })
 }
 

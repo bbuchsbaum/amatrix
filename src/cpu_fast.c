@@ -24,7 +24,7 @@
     F(calibration) F(calibration_absent_key) F(host_blas_class) F(accelerate_narrow) \
     F(product_labels) F(solve_cache) F(unnamed_inverse) F(solve_rhs_names) \
     F(matmul) F(crossprod) F(tcrossprod) F(ewise) F(rowSums) F(colSums) \
-    F(margin_fallback) F(resident_entry) F(cold_support) F(auto)
+    F(margin_fallback) F(empty_mean) F(nan_as_missing) F(resident_entry) F(cold_support) F(auto)
 
 #define DECLARE(name) static SEXP s_##name;
 AM_SYMBOLS(DECLARE)
@@ -837,9 +837,55 @@ static void column_sums(double *restrict out, const double *x, int m, int n) {
     }
 }
 
-/* op = 0 rowSums, 1 colSums, 2 rowMeans, 3 colMeans. Leave missing-value
- * rules, empty means and sparseResult to the installed Matrix methods. */
-static SEXP cpu_reduce(SEXP state, SEXP x, int kind) {
+/* The first pass has checked the compressed offsets or row indices it
+ * used. Only revisit non-finite results when na.rm was explicitly true.
+ * Count from the full margin so unstored sparse zeros stay in the mean. */
+static void omit_missing(double *out, const am_view *a, int cols, int mean, double empty) {
+    const double *x = REAL_RO(a->data);
+    if (cols) {
+        const int *p = a->p == R_NilValue ? NULL : INTEGER(a->p);
+        for (int j = 0; j < a->nc; ++j) {
+            if (isfinite(out[j])) {
+                if (mean) out[j] /= a->nr;
+                continue;
+            }
+            R_xlen_t start = p ? p[j] : (R_xlen_t) j * a->nr;
+            R_xlen_t end = p ? p[j+1] : start + a->nr;
+            int n = a->nr;
+            double sum = 0;
+            for (R_xlen_t k = start; k < end; ++k) {
+                if (isnan(x[k])) --n;
+                else sum += x[k];
+            }
+            out[j] = !mean ? sum : (n ? sum / n : empty);
+        }
+    } else {
+        int *count = mean ? (int *) R_alloc(a->nr, sizeof(int)) : NULL;
+        if (mean) for (int r = 0; r < a->nr; ++r) count[r] = a->nc;
+        memset(out, 0, (size_t) a->nr * sizeof(double));
+        if (a->p == R_NilValue) {
+            for (int j = 0; j < a->nc; ++j, x += a->nr) {
+                for (int r = 0; r < a->nr; ++r) {
+                    if (!isnan(x[r])) out[r] += x[r];
+                    else if (mean) --count[r];
+                }
+            }
+        } else {
+            const int *i = INTEGER(a->i);
+            int nnz = (int) XLENGTH(a->i);
+            for (int k = 0; k < nnz; ++k) {
+                if (!isnan(x[k])) out[i[k]] += x[k];
+                else if (mean) --count[i[k]];
+            }
+        }
+        if (mean) for (int r = 0; r < a->nr; ++r)
+            out[r] = count[r] ? out[r] / count[r] : empty;
+    }
+}
+
+/* op = 0 rowSums, 1 colSums, 2 rowMeans, 3 colMeans. Leave empty
+ * margins and sparseResult to the installed Matrix methods. */
+static SEXP cpu_reduce(SEXP state, SEXP x, int kind, int remove) {
     am_view a;
     if (kind < 0 || kind > 3 || !view(x, &a) || !a.nr || !a.nc ||
         !builtin_cpu(state, x, (kind & 1) ? s_colSums : s_rowSums, R_NilValue, &a)) return R_NilValue;
@@ -908,12 +954,25 @@ static SEXP cpu_reduce(SEXP state, SEXP x, int kind) {
     }
     int finite = 1;
     for (int i = 0; i < len; ++i) finite &= isfinite(out[i]);
-    if (!finite) {
-        UNPROTECT(1);
-        return R_NilValue;
+    if (!finite && remove) {
+        double empty = kind >= 2 ? Rf_asReal(binding(state, s_empty_mean)) : 0;
+        omit_missing(out, &a, cols, kind >= 2, empty);
+    } else {
+        /* Recent Matrix versions propagate an input NA or NaN as NA.
+         * A computed NaN can also mean Inf - Inf, so ask Matrix in that
+         * case and when the installed version distinguishes input NaNs. */
+        if (!finite) {
+            int known = Rf_asLogical(binding(state, s_nan_as_missing)) == TRUE;
+            for (int i = 0; known && i < len; ++i)
+                if (isnan(out[i]) && !ISNA(out[i])) known = 0;
+            if (!known) {
+                UNPROTECT(1);
+                return R_NilValue;
+            }
+        }
+        if (kind >= 2)
+            for (int i = 0; i < len; ++i) out[i] /= count;
     }
-    if (kind >= 2)
-        for (int i = 0; i < len; ++i) out[i] /= count;
     SEXP names = VECTOR_ELT(a.names, cols);
     if (names != R_NilValue) Rf_setAttrib(ans, R_NamesSymbol, names);
     UNPROTECT(1);
@@ -922,7 +981,17 @@ static SEXP cpu_reduce(SEXP state, SEXP x, int kind) {
 
 SEXP am_cpu_reduce(SEXP state, SEXP x, SEXP op) {
     if (TYPEOF(op) != INTSXP || XLENGTH(op) != 1) return R_NilValue;
-    return cpu_reduce(state, x, INTEGER(op)[0]);
+    return cpu_reduce(state, x, INTEGER(op)[0], 0);
+}
+
+SEXP am_margin_options(SEXP state, SEXP x, SEXP op, SEXP remove, SEXP dims) {
+    if (TYPEOF(op) != INTSXP || XLENGTH(op) != 1 ||
+        TYPEOF(remove) != LGLSXP || XLENGTH(remove) != 1 || Rf_isObject(remove) ||
+        LOGICAL(remove)[0] == NA_LOGICAL || Rf_getAttrib(remove, R_DimSymbol) != R_NilValue ||
+        (TYPEOF(dims) != INTSXP && TYPEOF(dims) != REALSXP) || XLENGTH(dims) != 1 ||
+        Rf_isObject(dims) || Rf_asReal(dims) != 1 ||
+        Rf_getAttrib(dims, R_DimSymbol) != R_NilValue) return R_NilValue;
+    return cpu_reduce(state, x, INTEGER(op)[0], LOGICAL(remove)[0]);
 }
 
 /* The one-argument methods avoid passing state and a selector through R
@@ -952,7 +1021,7 @@ SEXP am_margin_context(SEXP state, SEXP active) {
 static SEXP default_reduce(SEXP x, int kind) {
     SEXP state = PROTECT(margin_ref ? R_WeakRefKey(margin_ref) : R_NilValue);
     if (state == R_NilValue) Rf_error("amatrix is no longer loaded");
-    SEXP ans = cpu_reduce(state, x, kind);
+    SEXP ans = cpu_reduce(state, x, kind, 0);
     if (ans != R_NilValue) {
         UNPROTECT(1);
         return ans;

@@ -1253,7 +1253,10 @@ am_gemm <- function(A, B, C = NULL, alpha = 1.0, beta = 1.0,
 #'
 #' @export
 am_rowsums <- function(x, na.rm = FALSE, dims = 1L) {
-  .amatrix_rowSums(x, na.rm, dims)
+  if (nargs() == 1L) return(.Call(am_default_rowSums, x))
+  value <- .Call(am_margin_options, .amatrix_state, x, 0L, na.rm, dims)
+  if (!is.null(value)) return(value)
+  .am_rowsums_impl(x, na.rm, dims)
 }
 
 .am_rowsums_impl <- function(x, na.rm = FALSE, dims = 1L) {
@@ -1276,7 +1279,10 @@ am_rowsums <- function(x, na.rm = FALSE, dims = 1L) {
 #' @rdname am_rowsums
 #' @export
 am_colsums <- function(x, na.rm = FALSE, dims = 1L) {
-  .amatrix_colSums(x, na.rm, dims)
+  if (nargs() == 1L) return(.Call(am_default_colSums, x))
+  value <- .Call(am_margin_options, .amatrix_state, x, 1L, na.rm, dims)
+  if (!is.null(value)) return(value)
+  .am_colsums_impl(x, na.rm, dims)
 }
 
 .am_colsums_impl <- function(x, na.rm = FALSE, dims = 1L) {
@@ -2126,7 +2132,10 @@ am_trace_estim <- function(A = NULL, k = 30L, seed = NULL,
 #'
 #' @export
 am_rowmeans <- function(x, na.rm = FALSE) {
-  .amatrix_rowMeans(x, na.rm)
+  if (nargs() == 1L) return(.Call(am_default_rowMeans, x))
+  value <- .Call(am_margin_options, .amatrix_state, x, 2L, na.rm, 1L)
+  if (!is.null(value)) return(value)
+  .am_rowmeans_impl(x, na.rm)
 }
 
 .am_rowmeans_impl <- function(x, na.rm = FALSE) {
@@ -2134,8 +2143,8 @@ am_rowmeans <- function(x, na.rm = FALSE) {
     return(Matrix::rowMeans(amatrix_materialize_host(x), na.rm = na.rm))
   }
   if (inherits(x, "adgeMatrix")) {
-    if (isTRUE(na.rm)) {
-      return(base::rowMeans(as.matrix(amatrix_materialize_host(x)), na.rm = TRUE))
+    if (isTRUE(na.rm) || !ncol(x)) {
+      return(Matrix::rowMeans(amatrix_materialize_host(x), na.rm = na.rm))
     }
     return(am_rowsums(x, na.rm = na.rm) / ncol(x))
   }
@@ -2146,7 +2155,10 @@ am_rowmeans <- function(x, na.rm = FALSE) {
 #' @rdname am_rowmeans
 #' @export
 am_colmeans <- function(x, na.rm = FALSE) {
-  .amatrix_colMeans(x, na.rm)
+  if (nargs() == 1L) return(.Call(am_default_colMeans, x))
+  value <- .Call(am_margin_options, .amatrix_state, x, 3L, na.rm, 1L)
+  if (!is.null(value)) return(value)
+  .am_colmeans_impl(x, na.rm)
 }
 
 .am_colmeans_impl <- function(x, na.rm = FALSE) {
@@ -2154,8 +2166,8 @@ am_colmeans <- function(x, na.rm = FALSE) {
     return(Matrix::colMeans(amatrix_materialize_host(x), na.rm = na.rm))
   }
   if (inherits(x, "adgeMatrix")) {
-    if (isTRUE(na.rm)) {
-      return(base::colMeans(as.matrix(amatrix_materialize_host(x)), na.rm = TRUE))
+    if (isTRUE(na.rm) || !nrow(x)) {
+      return(Matrix::colMeans(amatrix_materialize_host(x), na.rm = na.rm))
     }
     return(am_colsums(x, na.rm = na.rm) / nrow(x))
   }

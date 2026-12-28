@@ -171,6 +171,9 @@ local({
     a <- if (sparse) adgCMatrix(original, mode = "exact") else adgeMatrix(original, mode = "exact")
     host <- amatrix_materialize_host(a)
     target <- class(original)[[1L]]
+    for (f in list(rowSums, colSums, rowMeans, colMeans)) {
+      stopifnot(identical(f(a, na.rm = TRUE), f(original, na.rm = TRUE)))
+    }
     plain <- as(a, target)
     stopifnot(identical(host, original), validObject(plain),
               identical(attr(plain, "amatrix_metadata"),

@@ -29,6 +29,7 @@ SEXP am_cpu_solve(SEXP state, SEXP x, SEXP y, SEXP planned);
 SEXP am_dense_lu(SEXP state, SEXP symbol, SEXP cache, SEXP a, SEXP b, int n, int p);
 SEXP am_cpu_arith(SEXP state, SEXP x, SEXP y, SEXP op);
 SEXP am_cpu_reduce(SEXP state, SEXP x, SEXP op);
+SEXP am_margin_options(SEXP state, SEXP x, SEXP op, SEXP remove, SEXP dims);
 SEXP am_margin_context(SEXP state, SEXP active);
 SEXP am_default_rowSums(SEXP x);
 SEXP am_default_colSums(SEXP x);

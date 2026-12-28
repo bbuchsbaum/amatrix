@@ -22,6 +22,13 @@ stopifnot(identical(probe(), expected))
 # The class graph is also cached at install time. A stale indirect
 # superclass can break validObject even when every generic still works.
 check_wrappers <- function() {
+  incomplete <- matrix(c(NA, NaN, NA, 3), 2L)
+  for (wrap in list(ext$adgeMatrix, ext$adgCMatrix)) {
+    z <- wrap(incomplete, mode = "exact")
+    host <- ext$amatrix_materialize_host(z)
+    stopifnot(identical(Matrix::rowMeans(z, na.rm = TRUE), Matrix::rowMeans(host, na.rm = TRUE)),
+              identical(Matrix::colMeans(z, na.rm = TRUE), Matrix::colMeans(host, na.rm = TRUE)))
+  }
   m <- matrix(c(2, 0, 1, 0, 0, 3), 3)
   objects <- list(dgeMatrix = ext$adgeMatrix(m, mode = "exact"),
                   dgCMatrix = ext$adgCMatrix(m, mode = "exact"),

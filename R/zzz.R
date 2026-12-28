@@ -74,6 +74,11 @@
   # labelled after a product. Probe once using an ordinary host object.
   probe <- .amatrix_plain_dge(c(1, 2), c(2L, 1L), list(rows = NULL, cols = "x"))
   .amatrix_state$product_labels <- !is.null(names(Matrix::crossprod(probe)@Dimnames))
+  # A mean with no observations is NA on early Matrix 1.5 and NaN on
+  # later releases. Use the package loaded now, including after an upgrade.
+  probe@x <- c(NaN, NA_real_)
+  .amatrix_state$empty_mean <- Matrix::colMeans(probe, na.rm = TRUE)[[1L]]
+  .amatrix_state$nan_as_missing <- identical(Matrix::rowSums(probe)[[1L]], NA_real_)
   # The inverse and matrix-RHS naming rules changed in separate releases,
   # both before Matrix started carrying axis labels through multiplication.
   matrix_version <- package_version(getNamespaceVersion("Matrix"))
