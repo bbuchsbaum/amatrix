@@ -9,7 +9,7 @@ test_that("portable double products cover tile, panel and transpose boundaries",
     expect_true(validObject(a))
     expect_equal(as.matrix(a), as.matrix(b), tolerance = 1e-10)
   }
-  for (dims in list(c(31, 33, 32), c(32, 32, 32), c(37, 41, 43),
+  for (dims in list(c(31, 33, 32), c(32, 32, 32), c(36, 33, 64), c(37, 41, 43),
                     c(127, 128, 129), c(129, 131, 133), c(139, 257, 132))) {
     m <- dims[1L]
     k <- dims[2L]
@@ -19,6 +19,7 @@ test_that("portable double products cover tile, panel and transpose boundaries",
     x <- make(a)
     y <- make(b)
     check(x %*% y, a %*% b)
+    if (m == k) check(x %*% x, a %*% a)
     check(crossprod(make(t(a)), y), crossprod(t(a), b))
     check(tcrossprod(x, make(t(b))), tcrossprod(a, t(b)))
     g <- crossprod(x)

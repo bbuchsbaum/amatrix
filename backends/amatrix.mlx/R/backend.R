@@ -58,7 +58,11 @@ amatrix_mlx_enable_gpu_probe <- function() {
 }
 
 amatrix_mlx_is_available <- function() {
-  isTRUE(getOption("amatrix.mlx.available", FALSE)) || isTRUE(amatrix_mlx_native_available())
+  forced <- getOption("amatrix.mlx.available")
+  if (!is.null(forced) && isTRUE(forced)) return(TRUE)
+  # The native probe already returns one non-missing logical. Check it on
+  # each call so disabling GPU access affects existing backend objects too.
+  amatrix_mlx_native_available()
 }
 
 amatrix_mlx_bridge_info <- function() {

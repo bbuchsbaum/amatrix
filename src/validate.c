@@ -23,6 +23,17 @@ SEXP am_scope_masked(SEXP inputs, SEXP keys) {
     return Rf_ScalarLogical(masked);
 }
 
+/* The caller has just resolved the same set of function names, in order.
+ * A different pointer is only a miss: R handles equivalent functions,
+ * missing constructors, base generics and local replacements as before. */
+SEXP am_scope_matches(SEXP visible, SEXP original) {
+    if (TYPEOF(visible) != VECSXP || TYPEOF(original) != VECSXP ||
+        XLENGTH(visible) != XLENGTH(original)) return Rf_ScalarLogical(FALSE);
+    for (R_xlen_t i = 0; i < XLENGTH(visible); ++i)
+        if (VECTOR_ELT(visible, i) != VECTOR_ELT(original, i)) return Rf_ScalarLogical(FALSE);
+    return Rf_ScalarLogical(TRUE);
+}
+
 /* Check a real payload without allocating a logical vector as large as the
  * input. Never request a writable pointer from a shared matrix or a lazy
  * device result. Read pointerless ALTREP vectors in bounded regions. */

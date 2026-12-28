@@ -57,6 +57,8 @@ measure_outputs <- function(i) {
     sparse_host = amatrix_materialize_host(sparse),
     dense_as = methods::as(dense, "dgeMatrix"),
     sparse_as = methods::as(sparse, "dgCMatrix"),
+    dense_labelled = methods::as(labelled_dense, "dgeMatrix"),
+    sparse_labelled = methods::as(labelled_sparse, "dgCMatrix"),
     sparse_named_summary = rowSums(sparse, sparseResult = TRUE),
     iterations = 300L, check = FALSE
   )
@@ -74,8 +76,13 @@ if ("--outputs" %in% args) {
   S <- methods::as(D, "CsparseMatrix")
   dense <- as_adgeMatrix(D)
   sparse <- as_adgCMatrix(S)
+  labelled_dense <- dense
+  labelled_sparse <- sparse
+  names(labelled_dense@Dimnames) <- names(labelled_sparse@Dimnames) <- c("rows", "cols")
   stopifnot(identical(amatrix_materialize_host(dense), D),
             identical(amatrix_materialize_host(sparse), S),
+            identical(methods::as(labelled_dense, "dgeMatrix")@Dimnames, labelled_dense@Dimnames),
+            identical(methods::as(labelled_sparse, "dgCMatrix")@Dimnames, labelled_sparse@Dimnames),
             identical(as.matrix(methods::as(dense, "dgeMatrix")), m),
             identical(as.matrix(methods::as(sparse, "dgCMatrix")), m),
             identical(rowSums(sparse, sparseResult = TRUE), rowSums(S, sparseResult = TRUE)))

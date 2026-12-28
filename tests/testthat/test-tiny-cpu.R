@@ -2,6 +2,8 @@
 # straddle BLAS vector promotions, sparse panel widths and bitset boundaries.
 test_that("plain Matrix results keep storage, metadata and independent slots", {
   for (m in list(matrix(numeric(), 0L, 3L),
+                 matrix(as.double(1:6), 3L,
+                        dimnames = list(rows = letters[1:3], columns = c("a", "b"))),
                  matrix(c(NA, 2, 0, 5, 0, -1), 3L,
                         dimnames = list(letters[1:3], c("a", "b"))))) {
     d <- new("dgeMatrix", Dim = dim(m), Dimnames = if (is.null(dimnames(m)))
@@ -12,6 +14,7 @@ test_that("plain Matrix results keep storage, metadata and independent slots", {
       host <- amatrix_materialize_host(x)
       expect_identical(host, original)
       out <- methods::as(x, class(original)[[1L]])
+      expect_identical(.Call(am_cpu_materialize, .amatrix_state, x, TRUE), original)
       expect_identical(attr(out, "amatrix_metadata"), .amatrix_extract_metadata(x))
       attr(out, "amatrix_metadata") <- NULL
       expect_identical(out, original)

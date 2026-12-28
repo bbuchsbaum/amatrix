@@ -355,7 +355,7 @@ with_amatrix <- function(policy = NULL, precision = NULL, code, wrap = FALSE) {
     visible <- mget(keys, envir = caller, mode = "function",
                     ifnotfound = list(NULL), inherits = TRUE)
   }
-  if (!identical(visible, bindings$original)) {
+  if (!.Call(am_scope_matches, visible, bindings$original)) {
     for (name in names(visible)) {
       fn <- visible[[name]]
       # Constructors can be absent in a namespace-only call. The operators
@@ -414,7 +414,9 @@ with_amatrix <- function(policy = NULL, precision = NULL, code, wrap = FALSE) {
         values[[i]] <- new_adgCMatrix(x, preferred, policy, precision, automatic = TRUE)
         next
       }
-      if (is(x, "Matrix")) next
+      # A concrete wrapper already has an identity and a dispatch policy.
+      # Avoid walking its full S4 class hierarchy on every nested block.
+      if (storage == "adgeMatrix" || storage == "adgCMatrix" || is(x, "Matrix")) next
     } else if (!is.object(x) && is.matrix(x) && (is.double(x) || is.integer(x))) {
       values[[i]] <- new_adgeMatrix(x, preferred, policy, precision)
       next

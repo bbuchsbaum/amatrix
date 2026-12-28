@@ -341,6 +341,11 @@ local({
   on.exit(state$host_blas_class <- old)
   state$host_blas_class <- "reference"
   make <- function(x) adgeMatrix(x, mode = "exact")
+  compact <- make(matrix(rnorm(32L * 32L), 32L))
+  compare(compact %*% compact, host(compact) %*% host(compact))
+  left <- make(matrix(rnorm(36L * 33L), 36L))
+  right <- make(matrix(rnorm(33L * 64L), 33L))
+  compare(left %*% right, host(left) %*% host(right))
   a <- matrix(rnorm(133L * 257L), 133L)
   b <- matrix(rnorm(257L * 131L), 257L)
   x <- make(a)

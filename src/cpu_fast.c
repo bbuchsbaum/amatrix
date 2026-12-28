@@ -424,9 +424,11 @@ static int canonical_storage(SEXP data, SEXP dim, SEXP names, SEXP factors, SEXP
     if (TYPEOF(data) != REALSXP || Rf_isObject(data) ||
         TYPEOF(dim) != INTSXP || XLENGTH(dim) != 2 || Rf_isObject(dim) ||
         TYPEOF(names) != VECSXP || XLENGTH(names) != 2 || Rf_isObject(names) ||
-        Rf_getAttrib(names, R_NamesSymbol) != R_NilValue ||
         TYPEOF(factors) != VECSXP || XLENGTH(factors) || Rf_isObject(factors) ||
         Rf_getAttrib(factors, R_NamesSymbol) != R_NilValue) return 0;
+    SEXP labels = Rf_getAttrib(names, R_NamesSymbol);
+    if (labels != R_NilValue && (TYPEOF(labels) != STRSXP || XLENGTH(labels) != 2 ||
+                                 Rf_isObject(labels))) return 0;
     int m = INTEGER(dim)[0], n = INTEGER(dim)[1];
     if (m < 0 || n < 0) return 0;
     for (int j = 0; j < 2; ++j) {
