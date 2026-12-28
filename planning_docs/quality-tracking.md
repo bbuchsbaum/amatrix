@@ -103,11 +103,11 @@ Backends are probed systematically from the checkout:
 - `metal` for sparse products only
 - `arrayfire` only when explicitly enabled for benchmark runs and not hard-gated by platform safety policy
 
-`mlx` is intentionally excluded from the canonical per-group worker harness by
-default because isolated worker launch is still unstable on Apple Silicon.
-Benchmark MLX with dedicated top-level runners such as
-`tools/benchmark-mlx-native-rsvd.R`, or explicitly re-enable worker-mode MLX
-only for crash-probing via `AMATRIX_BENCHMARK_MLX_WORKERS=1`.
+On Apple Silicon, `mlx` workers are enabled by default. Set
+`AMATRIX_BENCHMARK_MLX_WORKERS=0` to disable them. For a specific installed
+build, set `AMATRIX_BENCHMARK_LIBRARY` to its library directory. The worker
+checks that the loaded package matches that path. The default uses the
+source checkout.
 
 Each backend/op family runs in its own `Rscript` worker. That isolates hard
 backend failures: a segfault or native abort is recorded as a `crash` incident
@@ -198,34 +198,173 @@ the crossover point.
 
 ### 3.6 CPU comparison with Matrix
 
-Run `Rscript tools/benchmark-matrix-core.R` in a fresh process for each
-installed version. Set `R_LIBS` to the library under test. This measures
-preconstructed operands with strict CPU dispatch. The canonical regression
-harness above also measures construction and backend selection.
+The comparison uses preconstructed operands. Plain `Matrix()` and
+`sparseMatrix()` re-exports still run Matrix's own code. The amatrix
+measurements use general double objects that have already been wrapped.
+The separate setup benchmark below includes construction.
 
-On 2026-12-27, with R 4.5.1, Matrix 1.7-3 and Apple Accelerate, the following
-were the median times in microseconds for 512 × 512 inputs at seed 42.
-Sparse inputs had 1% density. Each amatrix column summarizes three fresh
-processes, with 40 iterations per process after first dispatch. The Matrix
-column summarizes the reference runs in all six processes. These are local
-observations, sensitive to machine load, with no new routing thresholds.
+On an Apple M3 Max with R 4.5.1, Matrix 1.7-3 and Apple Accelerate, the
+ordinary wrapped S4 methods had lower median times in all 28 original
+cases (14 operations at 32 × 32 and 512 × 512). Extending the comparison
+to sizes 1, 2, 4, 8 and 16 exposed a small fixed cost for dense row sums
+and column means. A single `with_amatrix(wrap = TRUE)` block around the
+calculation avoids repeated S4 lookup in those operations.
 
-| Operation | Before (6d2fa89) | Revised | Matrix |
+| Paired comparison | Cases faster than Matrix | Median speedup | Smallest speedup | Rounds faster |
+|---|---:|---:|---:|---:|
+| S4, strict, original sizes | 28/28 | 1.67× | 1.024× | 1,596/1,680 |
+| S4, strict, all sizes | 88/98 | 1.58× | 0.859× | 5,202/5,880 |
+| Scoped, strict, all sizes | 98/98 | 2.39× | 1.049× | 5,837/5,880 |
+| Scoped, automatic, all sizes | 98/98 | 1.94× | 1.109× | 5,846/5,880 |
+
+These are local timings. For example, the strict S4 512 × 512 dense
+product beat Matrix in 37 of 60 rounds. Both scoped modes won all 4,200
+rounds at sizes 1 through 16. Automatic mode permits float32, with MLX
+available on this machine. The planner can leave work on the CPU.
+The separate routing measurements below check which devices ran.
+
+[Paired results](benchmarks/matrix-core-20261228.csv) combine six fresh
+processes per mode, three at `e1acc16` and three at `c57d168`. Each ran
+ten rounds per case, alternating call order. Each round used the median
+of 500 iterations for sizes through 32 or 40 iterations at size 512.
+The first dispatch and correctness check are outside the timer. Inputs
+use seed 42, general dense storage even at size 1, and compressed sparse
+storage at 1% density for the original sizes or 1/n for the added sizes.
+The script compares values and attributes after conversion to ordinary
+matrices with tolerances of 1e-10 in strict mode and 1e-4 in automatic mode.
+Case speedup is the median of paired Matrix/amatrix time ratios. Reported
+times and R allocation counts are separate medians. Device allocations
+are outside R's allocation counter.
+
+Install the package and `bench`, set `R_LIBS` to the library under test,
+and run each command in a fresh process. On Apple Silicon use a top-level
+`Rscript -e` entry for MLX workers.
+
+```sh
+export AMATRIX_BENCH_ROUNDS=10
+Rscript --vanilla tools/benchmark-matrix-core.R --paired --tiny
+Rscript --vanilla tools/benchmark-matrix-core.R --paired --tiny --scoped
+Rscript --vanilla -e 'source("tools/benchmark-matrix-core.R")' --paired --tiny --scoped --auto
+Rscript --vanilla tools/benchmark-matrix-setup.R
+```
+
+The [original, unpaired comparison](benchmarks/matrix-legacy-20261228.csv)
+used `Rscript tools/benchmark-matrix-core.R` without flags, three fresh
+processes per revision and 250 or 40 iterations per size. At `e1acc16`
+the median across cases was 7.66× faster than amatrix at `eb6c612` and
+1.71× faster than Matrix. Compare revisions on the same machine since
+BLAS and memory bandwidth affect the largest products.
+
+| 512 × 512 operation | amatrix eb6c612 (µs) | amatrix e1acc16 (µs) | Matrix (µs) |
 |---|---:|---:|---:|
-| Dense product | 585 | 553 | 523 |
-| Dense crossprod | 933 | 595 | 447 |
-| Dense by sparse | 2341 | 1234 | 1063 |
-| Sparse by dense | 1056 | 572 | 563 |
-| Sparse product | 1931 | 143 | 104 |
-| Sparse crossprod | 571 | 223 | 153 |
-| Sparse scaling | 833 | 42 | 15 |
+| Dense product | 670 | 615 | 658 |
+| Dense crossprod | 652 | 474 | 626 |
+| Dense by sparse | 1,501 | 438 | 1,581 |
+| Sparse by dense | 655 | 445 | 656 |
+| Sparse product | 145 | 46 | 116 |
+| Sparse crossprod | 244 | 57 | 163 |
+| Sparse scaling | 42 | 3.9 | 16 |
 
-R allocation for dense by sparse fell from 20,977,400 to 2,097,760 bytes.
-Sparse crossprod fell from 4,281,856 to 249,784 bytes. Matrix uses symmetric
-storage for self products. The wrapped result stores both triangles so
-subsequent operations can use general matrix methods. At 32 × 32 the fixed
-dispatch cost remains visible. For example, sparse multiplication took
-33 microseconds compared with Matrix's 3.5 microseconds.
+The setup test includes entering and leaving the scope. Across seven
+rounds of 700 iterations, an empty wrapped block fell from 38.6 µs to
+5.9 µs after the scope changes. A complete block that builds a 4 × 4
+matrix and calls `colMeans()` went from 84.8 µs to 52.0 µs. Matrix took
+77.6 µs in the latter run. Keep loops inside one block to share that cost.
+
+### 3.7 Automatic GPU routing and host reads
+
+[Routing results](benchmarks/matrix-routing-20261228.csv) use
+`amatrix_use_gpu()` once, host inputs and ordinary product syntax.
+The timer includes the final host read. A cold product releases its
+inputs before each run. Reuse retains them, a chain computes two
+products, and a Gram product computes `crossprod(x)`. Each result is
+released after timing. The recorded device is the one holding the result.
+No measured operation fell back. Maximum relative Frobenius error against
+Matrix was 1.41e-6 or less across the two read modes.
+
+| Output via `as.matrix()` on both sides | Cases faster | Median speedup | Individual wins |
+|---|---:|---:|---:|
+| CPU | 33/33 | 1.18× | 1,906/1,995 |
+| MLX dense | 37/37 | 1.98× | 956/999 |
+| Metal sparse by dense | 8/8 | 9.77× | 213/216 |
+| All devices | 78/78 | 1.66× | 3,075/3,210 |
+
+With raw numeric slots, amatrix won 66/78 cases, including all 45 GPU
+cases. This path checks for deferred data and forces a download when
+needed. The 12 slower cases used CPU products, including three at size
+32 and several narrow products. The smallest speedup was 0.871×.
+Matrix can leave one triangle of a self-product implicit. Prefer
+`as.matrix()` when the caller needs all entries of a result.
+
+Repeat each group in three fresh processes. Set `AMATRIX_ROUTE_AS_MATRIX=1`
+for full matrix output and unset it for slot reads. Each process uses
+seed 42, 101 paired repetitions for size 32 and nine for larger inputs.
+The CSV gives the median of the three within-process median ratios.
+
+```sh
+route() { Rscript --vanilla -e 'source("tools/benchmark-matrix-routing.R")'; }
+export AMATRIX_ROUTE_AS_MATRIX=1
+AMATRIX_ROUTE_SIZES=32,512,1024,1152,1280,1408 route
+AMATRIX_ROUTE_SIZES=1536,2048,3072 AMATRIX_ROUTE_WIDTHS=1,8,64,192,256,320,384,448,512,1024 route
+AMATRIX_ROUTE_SIZES=4096 AMATRIX_ROUTE_SPARSE_NNZ=1000000 AMATRIX_ROUTE_WIDTHS=1,16,64,128,256,512 route
+```
+
+[Sinkhorn results](benchmarks/sinkhorn-20261228.csv) compare the previous
+and revised amatrix kernels. Each input is a square matrix of exponentiated
+standard normals, seed 9827 + n. Each call runs 25 iterations at zero
+tolerance, returns diagnostics, reads the full host matrix and releases
+the result. Medians include garbage collection. At size 2048 the CPU
+time fell from 1,587 to 229 ms, MLX from 111 to 35 ms and OpenCL from
+150 to 40 ms. The benchmark explicitly selected each backend. Automatic
+routing was checked separately at sizes 128, 512 and 1024.
+
+The separate `tools/benchmark-regression.R` run on December 28 selected
+CPU, MLX and Metal. Of 432 backend and workload combinations, 288 ran
+successfully (144 CPU, 88 MLX, 56 Metal) and 144 were unsupported.
+There were no CPU fallbacks. Of the completed cases, 258 matched a row
+in the local `tools/baseline.csv`. The largest time ratio was 1.067,
+below the 1.20 regression threshold. The other 30 had no baseline.
+That threshold measures changes in amatrix over time. The comparisons
+with Matrix above use a speedup threshold of 1.0.
+
+### 3.8 Compatibility checks
+
+The [December 28 compatibility run](https://github.com/bbuchsbaum/amatrix/actions/runs/52355501856)
+at `4e266c6` passed all 21 jobs. Each row ran on Ubuntu, macOS and
+Windows. The last column lists the Matrix version tested after switching
+to the bundled library without rebuilding amatrix.
+
+| R | Selected Matrix | Workflows per attachment order | Matrix functions and classes | Bundled Matrix |
+|---|---|---:|---:|---|
+| 4.3.3 | 1.5-4.1 | 61 | 281 | 1.6-5 |
+| 4.3.2 | 1.6-1.1 | 64 | 304 | 1.6-1.1 |
+| 4.3.3 | 1.6-5 | 66 | 310 | 1.6-5 |
+| 4.5.1 | 1.7-0 | 66 | 310 | 1.7-3 |
+| 4.5.1 | 1.7-3 | 66 | 310 | 1.7-3 |
+| 4.5.1 | 1.7-6 | 66 | 310 | 1.7-3 |
+| 4.6.2 | 1.7-8 | 66 | 310 | 1.7-6 |
+
+Local macOS tests covered all nine build/runtime combinations of the
+three older Matrix releases with x86_64 R 4.3.2 and all 25 combinations
+of 1.6-5 through 1.7-8 shown above with arm64 R 4.5.1. Hosted checks
+exercise the Matrix API on CPU. GPU timings above apply to the local Mac.
+
+Run `Rscript --vanilla tools/check-matrix-compatibility.R` after installation.
+It checks fresh sessions with each attachment order, exact classes for
+unwrapped results, exported functions, S4 metadata, and a package that
+imports classes, methods and helpers through amatrix. Versions expose
+different helpers. For Matrix 1.5-4.1 and 1.6-1.1 the zero-row self-product
+test uses base R as the numeric reference because the Matrix method
+can call BLAS with an invalid leading dimension.
+
+`Rscript --vanilla tools/check-matrix-runtime.R` tests the same installed
+amatrix against R's bundled Matrix. To test a different combination, pass
+two library directories, first the one containing amatrix and then the
+one containing Matrix. The test compares each inherited method to the
+active implementation and runs Matrix operations before loading amatrix,
+while it is loaded and after unloading. Scripts using explicit
+`Matrix::` calls retain Matrix dispatch. Wrapped subclasses can have
+different exact classes and storage from structured Matrix results.
 
 ## 4. Coverage Matrix
 
