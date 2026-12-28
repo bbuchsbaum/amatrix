@@ -152,7 +152,8 @@
   api <- getNamespaceExports("Matrix")
   classes <- ls(ns, pattern = "^[.]__C__", all.names = TRUE)
   own <- vapply(classes, function(key) identical(ns[[key]]@package, "amatrix"), logical(1))
-  subclasses <- substring(classes[own], 7L)
+  parents <- c(adgeMatrix = "dgeMatrix", adgCMatrix = "dgCMatrix",
+               adlgeMatrix = "lgeMatrix", adlgCMatrix = "lgCMatrix")
   # Older R versions save local copies of Matrix class unions when we
   # extend their members. Keep only our own extensions on the live union.
   for (key in classes[!own]) {
@@ -163,9 +164,23 @@
     if (is.null(live)) {
       rm(list = key, envir = ns)
     } else {
-      keep <- intersect(names(old@subclasses), subclasses)
+      # A union can still exist after a base class has left it. Keeping
+      # that subclass link would reintroduce an obsolete superclass.
+      members <- names(parents)[parents %in% names(live@subclasses)]
+      keep <- intersect(names(old@subclasses), members)
       live@subclasses[keep] <- old@subclasses[keep]
       assign(key, live, envir = ns)
+    }
+  }
+  # R also serializes indirect superclasses on our four Matrix subclasses.
+  # Rebuild those definitions when Matrix changed its hierarchy between
+  # installation and loading (for example, removing mMatrix in 1.6).
+  for (cls in names(parents)) {
+    def <- ns[[paste0(".__C__", cls)]]
+    parent <- parents[[cls]]
+    live <- methods::getClassDef(parent, where = asNamespace("Matrix"), inherits = FALSE)
+    if (!setequal(names(def@contains), c("aMatrix", parent, names(live@contains)))) {
+      methods::resetClass(cls, def, where = ns)
     }
   }
   # R caches conditional NAMESPACE imports at installation. Use anchored

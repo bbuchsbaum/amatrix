@@ -186,16 +186,17 @@ for (make in list(adgeMatrix, adgCMatrix)) {
     x <- make(m, mode = "exact")
     h <- amatrix_materialize_host(x)
     for (op in names(ops)) for (k in 0:4) for (left in c(TRUE, FALSE)) {
-      v <- seq_len(k)
-      run <- function(z) {
-        if (left) product(ops[[op]], v, z) else product(ops[[op]], z, v)
+      for (v in list(seq_len(k), setNames(as.double(seq_len(k)), letters[seq_len(k)]))) {
+        run <- function(z) {
+          if (left) product(ops[[op]], v, z) else product(ops[[op]], z, v)
+        }
+        check <- all.equal(run(x), run(h), tolerance = 1e-10)
+        if (!isTRUE(check)) {
+          stop(sprintf("%s %dx%d %s vector length %d, left %s, named %s: %s",
+                       class(x), n, p, op, k, left, !is.null(names(v)), paste(check, collapse = ", ")))
+        }
+        checked <- checked + 1L
       }
-      check <- all.equal(run(x), run(h), tolerance = 1e-10)
-      if (!isTRUE(check)) {
-        stop(sprintf("%s %dx%d %s vector length %d, left %s: %s",
-                     class(x), n, p, op, k, left, paste(check, collapse = ", ")))
-      }
-      checked <- checked + 1L
     }
   }
 }
@@ -350,6 +351,15 @@ for (n in c(1L, 2L, 4L, 8L, 16L, 32L)) {
           actual <- f(a, sparseResult = TRUE)
           stopifnot(identical(class(actual), class(expected)))
           compare(as.numeric(actual), as.numeric(expected))
+        } else {
+          # Matrix 1.5-4.1 rejects this argument on dense matrices.
+          summarize <- function(z) tryCatch(f(z, sparseResult = TRUE), error = identity)
+          expected <- summarize(h)
+          actual <- summarize(a)
+          if (inherits(expected, "error")) {
+            stopifnot(inherits(actual, "error"), grepl("sparseResult", conditionMessage(expected)),
+                      identical(conditionMessage(actual), conditionMessage(expected)))
+          } else compare(actual, expected)
         }
       }
     }

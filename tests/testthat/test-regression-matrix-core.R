@@ -36,13 +36,24 @@ test_that("vector promotion follows Matrix in outer products", {
   }
 })
 
-test_that("row and column summaries accept Matrix sparseResult", {
+test_that("row and column summaries follow Matrix's sparseResult rules", {
   m <- matrix(c(NA, 0, 0, 2, 0, 5), 2, dimnames = list(letters[1:2], LETTERS[1:3]))
   for (x in list(adgeMatrix(m), adgCMatrix(m), t(adgeMatrix(m)))) {
     for (fun in list(rowSums, colSums, rowMeans, colMeans)) {
       for (remove in c(TRUE, FALSE)) {
-        expected <- fun(amatrix_materialize_host(x), na.rm = remove, sparseResult = TRUE)
-        expect_identical(fun(x, na.rm = remove, sparseResult = TRUE), expected)
+        # Matrix 1.5-4.1 rejects sparseResult for dense input.
+        summarize <- function(z) tryCatch(fun(z, na.rm = remove, sparseResult = TRUE),
+                                          error = identity)
+        expected <- summarize(amatrix_materialize_host(x))
+        actual <- summarize(x)
+        if (inherits(expected, "error")) {
+          expect_false(is(x, "adgCMatrix"))
+          expect_match(conditionMessage(expected), "sparseResult")
+          expect_s3_class(actual, "error")
+          expect_identical(conditionMessage(actual), conditionMessage(expected))
+        } else {
+          expect_identical(actual, expected)
+        }
       }
     }
   }
@@ -98,7 +109,13 @@ test_that("Gram products mirror both triangles across tile boundaries", {
       out <- f(x)
       expect_true(validObject(out))
       expect_identical(out@precision, "strict")
-      expect_equal(as.matrix(out), as.matrix(f(host)), tolerance = 1e-10)
+      # Older Matrix calls DSYRK with an invalid leading dimension for
+      # zero rows. The sum over zero rows is zero for every pair of columns.
+      expected <- if (!nrow(m) && identical(f, crossprod) &&
+                      utils::packageVersion("Matrix") <= "1.6-1.1") {
+        matrix(0, ncol(m), ncol(m), dimnames = list(colnames(m), colnames(m)))
+      } else as.matrix(f(host))
+      expect_equal(as.matrix(out), expected, tolerance = 1e-10)
       expect_identical(out@x, as.double(t(as.matrix(out))))
     }
   }

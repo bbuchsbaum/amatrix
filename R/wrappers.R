@@ -3583,6 +3583,10 @@ am_batch_crossprod <- function(A) {
   left <- if (inherits(x, c("aMatrix", "Matrix"))) x@Dimnames else dimnames(x)
   right <- if (inherits(y, c("aMatrix", "Matrix"))) y@Dimnames else dimnames(y)
   dn <- list(left[[i]], right[[j]])
+  if (inherits(x, "adgCMatrix") && is.null(right) && is.null(dim(y)) &&
+      length(y) == ncol(result) && !is.null(names(y))) {
+    dn[2L] <- list(.amatrix_sparse_outer_names(y))
+  }
   if (isTRUE(.amatrix_state$product_labels) &&
       (!is.null(names(left)) || !is.null(names(right)))) {
     names(dn) <- c(names(left)[i] %||% "", names(right)[j] %||% "")

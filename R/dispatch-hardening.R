@@ -15,6 +15,20 @@
 # The temporary object is short-lived (no object_id binding needed beyond the
 # call) and carries no resident key, so no residency leak occurs.
 
+# Older Matrix methods keep names on the free axis of a sparse outer
+# product. Probe the running installation once, only for named vectors.
+# Do not read either operand back from a device to determine its labels.
+.amatrix_sparse_outer_names <- function(v) {
+  if (length(v) == 1L || is.null(names(v))) return(NULL)
+  keep <- .amatrix_state$sparse_outer_names
+  if (is.null(keep)) {
+    probe <- new("dgCMatrix", Dim = c(2L, 1L), p = 0:1, i = 0L, x = 1)
+    keep <- !is.null(colnames(probe %*% c(a = 1, b = 2)))
+    .amatrix_state$sparse_outer_names <- keep
+  }
+  if (keep) names(v)
+}
+
 .amatrix_wrap_for_sparse_rhs <- function(x, y, vector_as = c("row", "col")) {
   stopifnot(inherits(y, "adgCMatrix"))
   vector_as <- match.arg(vector_as)
@@ -23,10 +37,12 @@
     return(x)
   }
 
+  rows <- NULL
   if (is.numeric(x) && is.null(dim(x))) {
     x <- if (identical(vector_as, "row")) {
       matrix(x, nrow = 1L)
     } else {
+      rows <- .amatrix_sparse_outer_names(x)
       matrix(x, ncol = 1L)
     }
   }
@@ -40,12 +56,14 @@
     ))
   }
 
-  new_adgeMatrix(
+  wrapped <- new_adgeMatrix(
     as.matrix(x),
     preferred_backend = y@preferred_backend,
     policy = y@policy,
     precision = y@precision
   )
+  if (!is.null(rows)) wrapped@Dimnames[[1L]] <- rows
+  wrapped
 }
 
 # ── crossprod(matrix, adgeMatrix) ─────────────────────────────────────────────

@@ -19,6 +19,29 @@ probe <- function() {
 expected <- probe()
 ext <- loadNamespace("amatrix", lib.loc = lib)
 stopifnot(identical(probe(), expected))
+# The class graph is also cached at install time. A stale indirect
+# superclass can break validObject even when every generic still works.
+check_wrappers <- function() {
+  m <- matrix(c(2, 0, 1, 0, 0, 3), 3)
+  objects <- list(dgeMatrix = ext$adgeMatrix(m, mode = "exact"),
+                  dgCMatrix = ext$adgCMatrix(m, mode = "exact"),
+                  lgeMatrix = ext$new_adlgeMatrix(m > 0, preferred_backend = "cpu"),
+                  lgCMatrix = ext$new_adlgCMatrix(m > 0, preferred_backend = "cpu"))
+  for (parent in names(objects)) {
+    object <- objects[[parent]]
+    cls <- class(object)[[1L]]
+    stopifnot(methods::validObject(object), methods::is(object, parent),
+              setequal(methods::extends(cls), c(cls, "aMatrix", methods::extends(parent))))
+  }
+  rhs <- c(1, 2)
+  for (x in objects[c("dgeMatrix", "dgCMatrix")]) {
+    product <- x %*% rhs
+    stopifnot(methods::validObject(product), methods::is(product, "adgeMatrix"),
+              identical(product@x, as.numeric(m %*% rhs)))
+  }
+}
+check_wrappers()
+message("Wrapped double and logical class hierarchies matched Matrix")
 before <- ext[[".__T__colSums:base"]]
 ext$.onLoad(lib, "amatrix")
 stopifnot(identical(before, ext[[".__T__colSums:base"]]))
