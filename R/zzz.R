@@ -74,6 +74,11 @@
   # labelled after a product. Probe once using an ordinary host object.
   probe <- .amatrix_plain_dge(c(1, 2), c(2L, 1L), list(rows = NULL, cols = "x"))
   .amatrix_state$product_labels <- !is.null(names(Matrix::crossprod(probe)@Dimnames))
+  # The inverse and matrix-RHS naming rules changed in separate releases,
+  # both before Matrix started carrying axis labels through multiplication.
+  matrix_version <- package_version(getNamespaceVersion("Matrix"))
+  .amatrix_state$unnamed_inverse <- matrix_version < "1.5-3"
+  .amatrix_state$solve_rhs_names <- matrix_version < "1.6-0"
   # Cache the linked library independently of the planner override. Never
   # replace a recognized optimized BLAS with the reference-BLAS kernel.
   .amatrix_state$host_blas_class <- .amatrix_detect_host_blas()

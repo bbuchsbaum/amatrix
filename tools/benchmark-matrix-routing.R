@@ -7,11 +7,18 @@
 # expansion of any symmetric storage. Otherwise read their numeric slots.
 # AMATRIX_ROUTE_NAMED=1 includes a new with_amatrix() block, input wrapping
 # and as.matrix() in every timing. Reuse across blocks is intentionally off.
+# AMATRIX_ROUTE_SOLVE=1 measures well-conditioned general systems, including
+# one-column, narrow and wide matrices. Matrix can reuse its factors.
 suppressPackageStartupMessages(library(amatrix))
 if (!requireNamespace("bench", quietly = TRUE)) stop("Install bench to run this script")
 
 measure_route <- function(n, scenario, repetitions, width = n, sparse_nnz = 0L) {
-  a <- if (sparse_nnz > 0L) {
+  is_solve <- scenario %in% c("solve", "solve-reuse")
+  a <- if (is_solve) {
+    m <- matrix(rnorm(n * n, sd = 0.08 / sqrt(n)), n) + diag(n)
+    m[1L, ] <- -m[1L, ]
+    Matrix(m, sparse = FALSE)
+  } else if (sparse_nnz > 0L) {
     Matrix::rsparsematrix(n, n, nnz = sparse_nnz)
   } else Matrix(matrix(rnorm(n * n), n), sparse = FALSE)
   b <- Matrix(matrix(rnorm(n * width), n), sparse = FALSE)
@@ -26,9 +33,9 @@ measure_route <- function(n, scenario, repetitions, width = n, sparse_nnz = 0L) 
   on.exit(release(), add = TRUE)
   chain <- scenario == "chain"
   gram <- scenario == "gram"
-  cold <- scenario %in% c("cold", "gram")
+  cold <- scenario %in% c("cold", "gram", "solve")
   named <- identical(Sys.getenv("AMATRIX_ROUTE_NAMED"), "1")
-  full <- named || identical(Sys.getenv("AMATRIX_ROUTE_AS_MATRIX"), "1")
+  full <- is_solve || named || identical(Sys.getenv("AMATRIX_ROUTE_AS_MATRIX"), "1")
   plan_product <- function() {
     if (gram) amatrix_backend_plan(x, "crossprod") else amatrix_backend_plan(x, "matmul", y)
   }
@@ -49,6 +56,18 @@ measure_route <- function(n, scenario, repetitions, width = n, sparse_nnz = 0L) 
     list(result = z, data = data)
   }
   release_result <- function(z) amatrix_release_resident(z$result)
+  if (is_solve) {
+    stopifnot(!named, sparse_nnz == 0L)
+    plan_product <- function() amatrix_backend_plan(x, "solve", y)
+    reference <- function() {
+      z <- solve(a, b)
+      list(result = z, data = as.matrix(z))
+    }
+    run <- function() {
+      z <- solve(x, y)
+      list(result = z, data = as.matrix(z))
+    }
+  }
   if (named) {
     stopifnot(scenario != "reuse")
     input_names <- if (gram) "a" else c("a", "b")
@@ -106,6 +125,11 @@ benchmark_routing <- function() {
   # For compressed-by-dense products use AMATRIX_ROUTE_SIZES=4096,
   # AMATRIX_ROUTE_SPARSE_NNZ=1000000 and AMATRIX_ROUTE_WIDTHS=1,16,64,256.
   sparse_nnz <- as.integer(Sys.getenv("AMATRIX_ROUTE_SPARSE_NNZ", "0"))
+  systems <- identical(Sys.getenv("AMATRIX_ROUTE_SOLVE"), "1")
+  if (systems) {
+    if (!nzchar(Sys.getenv("AMATRIX_ROUTE_SIZES"))) sizes <- c(256L, 512L, 768L, 1024L, 1536L, 2048L)
+    if (!length(widths)) widths <- c(1L, 128L, 4096L, 8192L)
+  }
   scenarios <- c("cold", "reuse", "chain", "gram")
   if (identical(Sys.getenv("AMATRIX_ROUTE_NAMED"), "1"))
     scenarios <- setdiff(scenarios, "reuse")
@@ -114,6 +138,11 @@ benchmark_routing <- function() {
   if (sparse_nnz > 0L && !length(widths)) widths <- c(1L, 16L, 64L, 256L)
   results <- lapply(sizes, function(n) {
     message("Measuring ", n, " x ", n)
+    if (systems) {
+      return(do.call(rbind, lapply(widths, function(w) {
+        rbind(measure_route(n, "solve", 9L, w), measure_route(n, "solve-reuse", 9L, w))
+      })))
+    }
     if (sparse_nnz > 0L) {
       return(do.call(rbind, lapply(widths, function(w) {
         do.call(rbind, lapply(intersect(scenarios, c("cold", "reuse")), function(s) {

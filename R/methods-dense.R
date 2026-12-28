@@ -61,11 +61,14 @@ setMethod("%*%", signature(x = "adgeMatrix", y = "adgCMatrix"), am_matmul)
 #
 # numeric %*% adgeMatrix follows base R: a vector of length nrow(A) is a row
 # vector (result 1 x n); if A has a single row the vector is a column instead
-# (outer product). The row-vector case is computed as t(A) %*% x_col through
-# the backend crossprod path and reshaped to 1 x n (only n values move).
+# (outer product). The CPU writes the row directly. Other backends can
+# compute t(A) %*% x_col and reshape the n output values.
 #' @rdname matmul-methods
 #' @aliases %*%,numeric,adgeMatrix-method
 setMethod("%*%", signature(x = "numeric", y = "adgeMatrix"), function(x, y) {
+  v <- as.double(x)
+  value <- .Call(am_cpu_product, .amatrix_state, y, v, 3L)
+  if (!is.null(value)) return(value)
   wrap <- function(m) {
     new_adgeMatrix(m,
       preferred_backend = y@preferred_backend,
@@ -73,13 +76,12 @@ setMethod("%*%", signature(x = "numeric", y = "adgeMatrix"), function(x, y) {
       precision         = y@precision)
   }
   if (length(x) == nrow(y)) {
-    col <- am_crossprod(y, matrix(as.double(x), ncol = 1L))
-    row <- matrix(as.double(as.matrix(col)), nrow = 1L,
-                  dimnames = list(NULL, colnames(y)))
-    return(wrap(row))
+    col <- am_crossprod(y, matrix(v, ncol = 1L))
+    row <- matrix(as.double(as.matrix(col)), nrow = 1L)
+    return(.amatrix_with_product_dimnames(wrap(row), v, 1L, y, 2L))
   }
   if (nrow(y) == 1L) {
-    return(am_matmul(wrap(matrix(as.double(x), ncol = 1L)), y))
+    return(am_matmul(wrap(matrix(v, ncol = 1L)), y))
   }
   stop("non-conformable arguments", call. = FALSE)
 })
@@ -675,8 +677,9 @@ setReplaceMethod("[", signature(x = "adgeMatrix", i = "index", j = "missing", va
 #'   inversion.
 #' @param ... Further arguments passed to the backend.
 #'
-#' @return An \code{adgeMatrix} (or numeric vector when \code{b} is a
-#'   plain vector) containing the solution.
+#' @return An \code{adgeMatrix} containing the solution. For vector
+#'   right-hand sides, Matrix 1.6 and later return a numeric vector and
+#'   Matrix 1.5 returns a one-column matrix. The wrapper follows that choice.
 #'
 #' @examples
 #' A <- adgeMatrix(crossprod(matrix(rnorm(9), 3, 3)) + 3 * diag(3))
@@ -688,6 +691,21 @@ setMethod("solve", signature(a = "adgeMatrix", b = "missing"), function(a, b, ..
 #' @rdname solve-methods
 #' @aliases solve,adgeMatrix,ANY-method
 setMethod("solve", signature(a = "adgeMatrix", b = "ANY"), function(a, b, ...) am_solve(a, b = b, ...))
+
+# Matrix 1.5 defines dgeMatrix methods for numLike, matrix and Matrix.
+# They win over adgeMatrix,ANY, bypassing both materialization and dispatch.
+.amatrix_solve_vector <- function(a, b, ...) {
+  if (.amatrix_state$solve_rhs_names) b <- as.matrix(b)
+  am_solve(a, b = b, ...)
+}
+#' @rdname solve-methods
+setMethod("solve", signature(a = "adgeMatrix", b = "numeric"), .amatrix_solve_vector)
+#' @rdname solve-methods
+setMethod("solve", signature(a = "adgeMatrix", b = "logical"), .amatrix_solve_vector)
+#' @rdname solve-methods
+setMethod("solve", signature(a = "adgeMatrix", b = "matrix"), function(a, b, ...) am_solve(a, b = b, ...))
+#' @rdname solve-methods
+setMethod("solve", signature(a = "adgeMatrix", b = "Matrix"), function(a, b, ...) am_solve(a, b = b, ...))
 
 #' Determinant for adgeMatrix
 #'

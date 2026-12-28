@@ -477,7 +477,9 @@ amatrix_dispatch_op <- function(x, op, method = op, y = NULL, args = list(), fal
     # invoking them here raised an argument error that was then mistaken for a
     # backend fault.
     resident_fn <- backend[[resident_op_name]]
-    unary_key_form <- is.function(resident_fn) && is.null(y) && local({
+    # An invocation with just two keys must never discard user arguments
+    # such as pivot = TRUE in chol().
+    unary_key_form <- is.function(resident_fn) && is.null(y) && !length(args) && local({
       fm <- formals(resident_fn)
       nm <- names(fm)
       length(nm) >= 2L && identical(nm[[2L]], "out_key") &&

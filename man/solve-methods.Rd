@@ -3,11 +3,23 @@
 \name{solve,adgeMatrix,missing-method}
 \alias{solve,adgeMatrix,missing-method}
 \alias{solve,adgeMatrix,ANY-method}
+\alias{solve,adgeMatrix,numeric-method}
+\alias{solve,adgeMatrix,logical-method}
+\alias{solve,adgeMatrix,matrix-method}
+\alias{solve,adgeMatrix,Matrix-method}
 \title{Solve a linear system for adgeMatrix}
 \usage{
 \S4method{solve}{adgeMatrix,missing}(a, b, ...)
 
 \S4method{solve}{adgeMatrix,ANY}(a, b, ...)
+
+\S4method{solve}{adgeMatrix,numeric}(a, b, ...)
+
+\S4method{solve}{adgeMatrix,logical}(a, b, ...)
+
+\S4method{solve}{adgeMatrix,matrix}(a, b, ...)
+
+\S4method{solve}{adgeMatrix,Matrix}(a, b, ...)
 }
 \arguments{
 \item{a}{An \code{adgeMatrix} coefficient matrix.}
@@ -18,8 +30,9 @@ inversion.}
 \item{...}{Further arguments passed to the backend.}
 }
 \value{
-An \code{adgeMatrix} (or numeric vector when \code{b} is a
-  plain vector) containing the solution.
+An \code{adgeMatrix} containing the solution. For vector
+  right-hand sides, Matrix 1.6 and later return a numeric vector and
+  Matrix 1.5 returns a one-column matrix. The wrapper follows that choice.
 }
 \description{
 Compute the solution to \eqn{a x = b} or the matrix inverse of \code{a}

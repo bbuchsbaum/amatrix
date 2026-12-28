@@ -21,6 +21,8 @@ An object of class \code{amatrix_memory_stats} with components
     \item{cpu_workspace}{List giving the number of idle buffers,
       their total \code{bytes}, the \code{max_bytes} limit and the
       cumulative number of \code{reuses} in this session.}
+    \item{cpu_solve}{Order of the last cached linear system and its
+      total storage in bytes, both zero when the cache is empty.}
   }
 }
 \description{
@@ -36,6 +38,12 @@ zero. Set \code{options(amatrix.cpu_workspace_mb = 0)} to disable reuse
 or choose a limit in MiB up to 64. The limit is applied on the next
 eligible allocation, memory report or \code{amatrix_gc()} call.
 A buffer becomes eligible only after R collects its last owner.
+
+Dense CPU solves can reuse one double-precision LU factorization up to
+order 2048. A private copy of the coefficients is checked before every
+reuse. The two arrays use at most 64 MiB plus 8 KiB of pivots. Set
+\code{options(amatrix.cache_lu = FALSE)} to disable this cache. Call
+\code{amatrix_gc()} to release it immediately.
 }
 \examples{
 stats <- amatrix_memory_stats()

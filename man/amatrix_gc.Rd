@@ -19,7 +19,8 @@ Invisibly, a list with two integer elements:
   }
 }
 \description{
-Releases idle CPU buffers without affecting live results.
+Releases idle CPU buffers and the last dense solve factorization
+without affecting live results.
 Scans the residency registry and removes entries whose backend no
 longer reports the associated device buffer as present. Such stale
 entries arise when a backend is unloaded or the device is reset

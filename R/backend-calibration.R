@@ -548,6 +548,10 @@ amatrix_benchmark_report <- function(baseline_path = file.path("tools", "baselin
       parallel_upload <- managed &&
         isTRUE(attr(.amatrix_state$backends$mlx$supports, "amatrix.mlx.parallel_upload"))
       element_floor <- if (parallel_upload) 1e6 else if (managed) 1250000 else 2097152
+      # The hybrid MLX solver keeps only the wide RHS and result on device.
+      # Its supports() method also checks RHS width against the system size.
+      if (op == "solve" && backend_name == "mlx" &&
+          is.function(.amatrix_state$backends$mlx$solve_host_resident)) element_floor <- 256^2
       min_elements <- max(min_elements, element_floor)
     }
   }

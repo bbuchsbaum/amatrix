@@ -824,44 +824,44 @@ amatrix_mlx_colSums_resident <- function(x_key, na.rm = FALSE, dims = 1L) {
         PACKAGE = "amatrix.mlx")
 }
 
-amatrix_mlx_solve_resident <- function(a_key, b_key = NULL, out_key) {
-  # NOTE: resident_materialize retrieves the R matrix from the C resident store
+# Factoring a square system on the host and applying its inverse by GEMM
+# pays off only with many RHS columns. Ordinary solves use pivoted LAPACK.
+.amatrix_mlx_wide_solve <- function(n, p) {
+  n >= 256L && !is.na(p) && p >= max(4096, 3.5 * n)
+}
 
-  # without as.matrix() conversion.  A fully on-device solve would require a new
-  # C bridge that accepts resident keys — not yet implemented.
-  a_host <- amatrix_mlx_resident_materialize(a_key)
-  result <- if (is.null(b_key)) {
-    # Matrix inverse (small p×p): keep on CPU — result is also small.
-    base::solve(a_host)
-  } else {
-    b_host <- amatrix_mlx_resident_materialize(b_key)
-    # A x = B solve: use GPU Cholesky when mlx-c is available (vectorised over
-    # all columns of B — critical for large q in am_lm_fit / am_ridge_fit).
-    tryCatch(
-      .Call("amatrix_mlx_chol_solve_bridge", a_host, b_host,
-            PACKAGE = "amatrix.mlx"),
-      error = function(e) base::solve(a_host, b_host)
-    )
+amatrix_mlx_solve_resident <- function(a_key, b_key = NULL, out_key) {
+  amatrix_mlx_solve_host_resident(amatrix_mlx_resident_materialize(a_key), b_key, out_key)
+}
+
+amatrix_mlx_solve_host_resident <- function(a, b_key, out_key) {
+  if (!is.null(b_key)) {
+    rhs_dim <- .Call("amatrix_mlx_resident_dim_bridge", as.character(b_key),
+                     PACKAGE = "amatrix.mlx")
+    if (nrow(a) != rhs_dim[1]) stop("incompatible right hand side", call. = FALSE)
+    if (.amatrix_mlx_wide_solve(nrow(a), rhs_dim[2])) {
+      # The bridge factors the original double coefficients with pivoting.
+      # Rejected systems fall through to the caller's double host solve.
+      done <- FALSE
+      on.exit(if (!done) amatrix_mlx_resident_drop(out_key), add = TRUE)
+      value <- .Call("amatrix_mlx_wide_solve_bridge", a, as.character(b_key),
+                     as.character(out_key), PACKAGE = "amatrix.mlx")
+      done <- TRUE
+      return(value)
+    }
   }
-  amatrix_mlx_resident_store(out_key, result)
-  result
+  a <- as.matrix(a)
+  value <- if (is.null(b_key)) base::solve(a) else
+    base::solve(a, amatrix_mlx_resident_materialize(b_key))
+  amatrix_mlx_resident_store(out_key, value)
+  value
 }
 
 amatrix_mlx_chol_resident <- function(x_key, out_key) {
-  x_host <- amatrix_mlx_resident_materialize(x_key)
-  result <- tryCatch(
-    {
-      storage.mode(x_host) <- "double"
-      R <- .Call("amatrix_mlx_chol_factor_bridge", x_host, PACKAGE = "amatrix.mlx")
-      # MLX does not zero the non-triangular half; enforce upper triangular
-      # convention to match base::chol and satisfy the amChol validator.
-      R[lower.tri(R)] <- 0
-      R
-    },
-    error = function(e) base::chol(x_host)
-  )
-  amatrix_mlx_resident_store(out_key, result)
-  result
+  x <- amatrix_mlx_resident_materialize(x_key)
+  value <- .Call("amatrix_mlx_chol_factor_bridge", x, PACKAGE = "amatrix.mlx")
+  amatrix_mlx_resident_store(out_key, value)
+  value
 }
 
 # GPU-accelerated triangular solve for am_chol_solve: two trsm calls on the
@@ -981,7 +981,7 @@ amatrix_mlx_ewise_resident <- function(lhs_key, rhs, op, out_key, defer = FALSE)
     rsvd_min_dim = getOption("amatrix.mlx.rsvd_min_dim", 512L),
     covariance_min_dim = getOption("amatrix.mlx.covariance_min_dim", 512L),
     chol_min_dim = getOption("amatrix.mlx.chol_min_dim", 512L),
-    solve_min_dim = getOption("amatrix.mlx.solve_min_dim", 512L),
+    solve_min_dim = getOption("amatrix.mlx.solve_min_dim", 256L),
     sinkhorn_min_dim = getOption("amatrix.mlx.sinkhorn_min_dim", 512L),
     ewise_min_dim = getOption("amatrix.mlx.ewise_min_dim", 512L)
   )
@@ -1207,7 +1207,10 @@ amatrix_mlx_backend <- function() {
       }
 
       if (identical(op, "solve")) {
-        return(.amatrix_mlx_meets_threshold(x, thresholds$solve_min_dim))
+        return((inherits(y, "dgeMatrix") || (is.matrix(y) && is.numeric(y))) &&
+               ncol(x) == nrow(x) && nrow(y) == nrow(x) &&
+               .amatrix_mlx_meets_threshold(x, thresholds$solve_min_dim) &&
+               .amatrix_mlx_wide_solve(nrow(x), .amatrix_mlx_rhs_width(y)))
       }
 
       if (op %in% c("rowSums", "colSums")) {
@@ -1345,6 +1348,7 @@ amatrix_mlx_backend <- function() {
     solve_resident = function(a_key, b_key = NULL, out_key) {
       amatrix_mlx_solve_resident(a_key, b_key = b_key, out_key = out_key)
     },
+    solve_host_resident = amatrix_mlx_solve_host_resident,
     chol_resident = function(x_key, out_key) {
       amatrix_mlx_chol_resident(x_key, out_key = out_key)
     },
@@ -1411,12 +1415,18 @@ amatrix_mlx_backend <- function() {
     crossprod = thresholds$crossprod_min_dim,
     tcrossprod = thresholds$tcrossprod_min_dim,
     ewise = thresholds$ewise_min_dim,
-    rowSums = thresholds$ewise_min_dim, colSums = thresholds$ewise_min_dim
+    rowSums = thresholds$ewise_min_dim, colSums = thresholds$ewise_min_dim,
+    solve = thresholds$solve_min_dim, solve_rhs = 4096L
   )
   # Cold sparse support is limited to binary products above these bounds.
   attr(backend$supports, "amatrix.sparse_min_nnz") <- sparse_min_nnz
   attr(backend$supports, "amatrix.mlx.managed_upload") <- TRUE
   attr(backend$supports, "amatrix.mlx.parallel_upload") <- thresholds$parallel_upload
+  # A warm coefficient matrix alone does not justify solving a narrow
+  # system through float32. Other resident methods retain their own rules.
+  backend$supports_resident <- function(op, x, y = NULL) {
+    !identical(op, "solve") || backend$supports(op, x, y)
+  }
   backend
 }
 

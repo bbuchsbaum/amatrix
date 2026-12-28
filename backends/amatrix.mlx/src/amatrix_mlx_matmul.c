@@ -11,6 +11,7 @@
 #include <time.h>
 
 #ifdef HAVE_MLXC
+#include <R_ext/Lapack.h>
 #include <mlx/c/mlx.h>
 #include <mlx/c/linalg.h>
 #include <limits.h>
@@ -2575,6 +2576,23 @@ SEXP amatrix_mlx_resident_drop_bridge(SEXP key) {
 #endif
 }
 
+/* Inspect RHS width without paying for a round trip through R memory. */
+SEXP amatrix_mlx_resident_dim_bridge(SEXP key) {
+#ifdef HAVE_MLXC
+  mlx_array a = amatrix_mlx_array_from_resident_key(key);
+  if (mlx_array_ndim(a) != 2) error("expected a resident matrix");
+  const int *shape = mlx_array_shape(a);
+  SEXP dim = PROTECT(allocVector(INTSXP, 2));
+  INTEGER(dim)[0] = shape[0];
+  INTEGER(dim)[1] = shape[1];
+  UNPROTECT(1);
+  return dim;
+#else
+  error("resident matrix dimensions require mlx-c");
+  return R_NilValue;
+#endif
+}
+
 SEXP amatrix_mlx_resident_materialize_bridge(SEXP key) {
 #ifdef HAVE_MLXC
   return amatrix_mlx_resident_materialize_real(key);
@@ -3391,6 +3409,17 @@ SEXP amatrix_mlx_solve_triangular_bridge(SEXP a, SEXP b, SEXP upper) {
   }
 
 #ifdef HAVE_MLXC
+  int n = nrows(a);
+  if (n < 1 || ncols(a) != n || nrows(b) != n || ncols(b) < 1)
+    error("non-conformable triangular system");
+  /* MLX can throw asynchronously on singular inversion. Reject diagonals
+   * that would overflow, underflow or flush to zero in device precision. */
+  const double *data = (const double *)DATAPTR_RO(a);
+  for (int i = 0; i < n; ++i) {
+    double d = fabs(data[((size_t)n + 1) * i]);
+    if (!(d >= FLT_MIN && d <= FLT_MAX))
+      error("unsafe diagonal in MLX triangular solve");
+  }
   return amatrix_mlx_solve_triangular_real(a, b, upper);
 #else
   error("mlx solve_triangular bridge requires mlx-c");
@@ -4294,212 +4323,88 @@ SEXP amatrix_mlx_rsvd_bridge(SEXP x_r, SEXP k_r, SEXP n_oversamples_r, SEXP n_it
 #endif
 }
 
-/* -------------------------------------------------------------------------
- * amatrix_mlx_chol_solve_bridge(A_r, B_r)
- *
- * GPU-resident Cholesky solve: X = A^{-1} B for symmetric positive-definite A.
- *
- *   Algorithm (Cholesky back-substitution):
- *     1.  L = chol(A, lower=true)                      [n×n lower triangular]
- *     2.  Z = solve_triangular(L,   B, upper=false)     [forward  substitution]
- *     3. Lt = transpose(L)                              [n×n upper triangular]
- *     4.  X = solve_triangular(Lt,  Z, upper=true)      [backward substitution]
- *
- * Keeps B resident on the GPU throughout — critical when n (predictors) is
- * small but k (responses) is large (e.g. 20 × 10^6 in am_lm_fit).
- *
- * Falls back to CPU stream if the GPU is unavailable or on failure.
- * -------------------------------------------------------------------------*/
+/* For wide AX = B, apply a checked, double-precision inverse with a single
+ * device GEMM. B can be much larger than A and never leaves the device.
+ * Never use this to solve a single vector or an ill-conditioned system. */
+SEXP amatrix_mlx_wide_solve_bridge(SEXP a, SEXP b_key, SEXP out_key) {
 #ifdef HAVE_MLXC
-static SEXP amatrix_mlx_chol_solve_real(SEXP A_r, SEXP B_r) {
-  mlx_stream stream    = {0};
-  mlx_stream cpu_stream = {0};
-  mlx_array  A  = mlx_array_new();
-  mlx_array  B  = mlx_array_new();
-  mlx_array  L  = mlx_array_new();
-  mlx_array  Lt = mlx_array_new();
-  mlx_array  Z  = mlx_array_new();
-  mlx_array  X  = mlx_array_new();
-  SEXP result   = R_NilValue;
-  bool used_gpu = false;
-  bool failed   = false;
-  const char *fail_msg = "amatrix_mlx_chol_solve: operation failed";
+  bool dense = Rf_isS4(a) && inherits(a, "dgeMatrix");
+  SEXP dim = getAttrib(a, dense ? install("Dim") : R_DimSymbol);
+  SEXP data = dense ? getAttrib(a, install("x")) : a;
+  if (TYPEOF(dim) != INTSXP || XLENGTH(dim) != 2 || TYPEOF(data) != REALSXP)
+    error("expected a double coefficient matrix");
+  int n = INTEGER(dim)[0];
+  if (n < 1 || INTEGER(dim)[1] != n || (double)n * n != XLENGTH(data))
+    error("expected a non-empty square coefficient matrix");
+  mlx_array b = amatrix_mlx_array_from_resident_key(b_key);
+  if (mlx_array_ndim(b) != 2 || mlx_array_shape(b)[0] != n ||
+      mlx_array_shape(b)[1] < 1 || !strcmp(CHAR(asChar(b_key)), CHAR(asChar(out_key))))
+    error("invalid right hand side or result key for MLX solve");
 
-  amatrix_mlx_install_error_handler();
+  const double *src = (const double *)DATAPTR_RO(data);
+  SEXP inv = PROTECT(allocMatrix(REALSXP, n, n));
+  double *dst = REAL(inv);
+  memcpy(dst, src, (size_t)n * n * sizeof(double));
+  int *ipiv = (int *)R_alloc(n, sizeof(int));
+  int info, lwork = -1;
+  double query;
+  F77_CALL(dgetrf)(&n, &n, dst, &n, ipiv, &info);
+  if (info) error("singular coefficient matrix in MLX solve");
+  F77_CALL(dgetri)(&n, dst, &n, ipiv, &query, &lwork, &info);
+  if (info || !(query >= n && query <= INT_MAX))
+    error("invalid inverse workspace in MLX solve");
+  lwork = (int)query;
+  double *work = (double *)R_alloc(lwork, sizeof(double));
+  F77_CALL(dgetri)(&n, dst, &n, ipiv, work, &lwork, &info);
+  if (info) error("MLX solve could not invert coefficient matrix");
 
-  cpu_stream = amatrix_mlx_cpu_stream();
-  if (amatrix_mlx_gpu_stream_ok(&stream)) {
-    used_gpu = true;
-  } else {
-    stream = cpu_stream;
-  }
+  /* Check the actual 1-norm condition number, not a diagonal heuristic.
+   * A small cap bounds the amplification of the subsequent float cast. */
+  double anorm = F77_CALL(dlange)("1", &n, &n, src, &n, work FCONE);
+  double inorm = F77_CALL(dlange)("1", &n, &n, dst, &n, work FCONE);
+  if (!(anorm > 0 && anorm * inorm <= 64.0 &&
+        inorm >= (double)FLT_MIN * n && inorm <= (double)FLT_MAX / n))
+    error("unsafe float32 inverse for MLX solve");
 
-  A = amatrix_mlx_matrix_from_r(A_r);
-  B = amatrix_mlx_matrix_from_r(B_r);
-
-  /* Step 1: L L^T = A  (lower Cholesky) */
-  if (mlx_linalg_cholesky(&L, A, /*upper=*/false, stream) != 0) {
-    if (used_gpu) {
-      /* Retry on CPU */
-      mlx_stream_free(stream);
-      stream = cpu_stream; used_gpu = false;
-      amatrix_mlx_free_array_if_needed(L); L = mlx_array_new();
-      if (mlx_linalg_cholesky(&L, A, false, stream) != 0) {
-        failed = true; fail_msg = "amatrix_mlx_chol_solve: cholesky failed";
-        goto done;
-      }
-    } else {
-      failed = true; fail_msg = "amatrix_mlx_chol_solve: cholesky failed";
-      goto done;
-    }
-  }
-
-  /* Step 2: Z = L^{-1} B  (forward) */
-  if (mlx_linalg_solve_triangular(&Z, L, B, /*upper=*/false, stream) != 0) {
-    if (used_gpu) {
-      mlx_stream_free(stream);
-      stream = cpu_stream; used_gpu = false;
-      amatrix_mlx_free_array_if_needed(Z); Z = mlx_array_new();
-      if (mlx_linalg_solve_triangular(&Z, L, B, false, stream) != 0) {
-        failed = true; fail_msg = "amatrix_mlx_chol_solve: forward solve failed";
-        goto done;
-      }
-    } else {
-      failed = true; fail_msg = "amatrix_mlx_chol_solve: forward solve failed";
-      goto done;
-    }
-  }
-
-  /* Step 3: Lt = L^T */
-  if (mlx_transpose(&Lt, L, stream) != 0) {
-    failed = true; fail_msg = "amatrix_mlx_chol_solve: transpose failed";
-    goto done;
-  }
-
-  /* Step 4: X = (L^T)^{-1} Z  (backward) */
-  if (mlx_linalg_solve_triangular(&X, Lt, Z, /*upper=*/true, stream) != 0) {
-    if (used_gpu) {
-      mlx_stream_free(stream);
-      stream = cpu_stream; used_gpu = false;
-      amatrix_mlx_free_array_if_needed(X); X = mlx_array_new();
-      if (mlx_linalg_solve_triangular(&X, Lt, Z, true, stream) != 0) {
-        failed = true; fail_msg = "amatrix_mlx_chol_solve: backward solve failed";
-        goto done;
-      }
-    } else {
-      failed = true; fail_msg = "amatrix_mlx_chol_solve: backward solve failed";
-      goto done;
-    }
-  }
-
-  if (mlx_synchronize(stream) != 0) {
-    failed = true; fail_msg = "amatrix_mlx_chol_solve: synchronize failed";
-    goto done;
-  }
-
-  result = amatrix_mlx_result_to_r_matrix(X);
-
-done:
-  amatrix_mlx_free_array_if_needed(A);
-  amatrix_mlx_free_array_if_needed(B);
-  amatrix_mlx_free_array_if_needed(L);
-  amatrix_mlx_free_array_if_needed(Lt);
-  amatrix_mlx_free_array_if_needed(Z);
-  amatrix_mlx_free_array_if_needed(X);
-  if (used_gpu && cpu_stream.ctx != NULL) mlx_stream_free(cpu_stream);
-  if (stream.ctx != NULL) mlx_stream_free(stream);
-
-  if (failed) error("%s", fail_msg);
-  return result;
-}
-#endif /* HAVE_MLXC */
-
-SEXP amatrix_mlx_chol_solve_bridge(SEXP A_r, SEXP B_r) {
-#ifdef HAVE_MLXC
-  return amatrix_mlx_chol_solve_real(A_r, B_r);
+  /* The resident product synchronizes before replacing its left handle.
+   * The caller releases the temporary key on any failure. */
+  amatrix_mlx_resident_store_real(out_key, inv);
+  SEXP eager = PROTECT(ScalarLogical(0));
+  SEXP value = PROTECT(amatrix_mlx_matmul_resident_real(out_key, b_key, out_key, eager));
+  const double *result = REAL(value);
+  int finite = 1;
+  R_xlen_t len = XLENGTH(value);
+  for (R_xlen_t i = 0; i < len; ++i) finite &= isfinite(result[i]);
+  if (!finite) error("non-finite result in MLX solve");
+  UNPROTECT(3);
+  return value;
 #else
-  error("amatrix_mlx_chol_solve requires mlx-c (HAVE_MLXC not defined)");
+  error("MLX wide solve requires mlx-c");
   return R_NilValue;
 #endif
 }
 
-/* -------------------------------------------------------------------------
- * amatrix_mlx_chol_factor_bridge(X_r)
- *
- * GPU Cholesky factorization: R = chol(X) for symmetric positive-definite X.
- * Returns upper-triangular R, matching base::chol convention.
- *
- * Algorithm:
- *   1. L = chol(X, lower=true)   [n×n lower triangular] on GPU
- *   2. R = transpose(L)          [n×n upper triangular]
- *
- * Falls back to CPU stream on GPU failure.
- * -------------------------------------------------------------------------*/
+/* A failed MLX factorization can return a partial triangle with a positive
+ * diagonal. Passing that to solve_triangular can abort the R process. Use
+ * R's double LAPACK factorization and inspect INFO before publishing R. */
+SEXP amatrix_mlx_chol_factor_bridge(SEXP x) {
 #ifdef HAVE_MLXC
-static SEXP amatrix_mlx_chol_factor_real(SEXP X_r) {
-  mlx_stream stream     = {0};
-  mlx_stream cpu_stream = {0};
-  mlx_array  X  = mlx_array_new();
-  mlx_array  R  = mlx_array_new();
-  SEXP result   = R_NilValue;
-  bool used_gpu = false;
-  bool failed   = false;
-  const char *fail_msg = "amatrix_mlx_chol_factor: operation failed";
-
-  amatrix_mlx_install_error_handler();
-
-  cpu_stream = amatrix_mlx_cpu_stream();
-  if (amatrix_mlx_gpu_stream_ok(&stream)) {
-    used_gpu = true;
-  } else {
-    stream = cpu_stream;
+  if (!isReal(x) || !isMatrix(x) || nrows(x) != ncols(x) || nrows(x) < 1)
+    error("Cholesky requires a non-empty square double matrix");
+  int n = nrows(x), info;
+  SEXP out = PROTECT(allocMatrix(REALSXP, n, n));
+  const double *src = (const double *)DATAPTR_RO(x);
+  double *dst = REAL(out);
+  for (int j = 0; j < n; ++j) {
+    size_t offset = (size_t)n * j;
+    memcpy(dst + offset, src + offset, (j + 1) * sizeof(double));
+    memset(dst + offset + j + 1, 0, (n - j - 1) * sizeof(double));
   }
-
-  X = amatrix_mlx_matrix_from_r(X_r);
-
-  /* Compute upper Cholesky directly: X = R^T R.
-   * Using upper=true avoids mlx_transpose, whose lazy strided view causes
-   * mlx_array_data_float32 to read L's un-transposed buffer — giving wrong
-   * results.  upper=true produces a contiguous R array directly. */
-  if (mlx_linalg_cholesky(&R, X, /*upper=*/true, stream) != 0) {
-    if (used_gpu) {
-      mlx_stream_free(stream);
-      stream = cpu_stream; used_gpu = false;
-      amatrix_mlx_free_array_if_needed(R); R = mlx_array_new();
-      if (mlx_linalg_cholesky(&R, X, true, stream) != 0) {
-        failed = true; fail_msg = "amatrix_mlx_chol_factor: cholesky failed";
-        goto done;
-      }
-    } else {
-      failed = true; fail_msg = "amatrix_mlx_chol_factor: cholesky failed";
-      goto done;
-    }
-  }
-
-  if (mlx_synchronize(stream) != 0) {
-    failed = true; fail_msg = "amatrix_mlx_chol_factor: synchronize failed";
-    goto done;
-  }
-
-  result = amatrix_mlx_result_to_r_matrix(R);
-
-done:
-  amatrix_mlx_free_array_if_needed(X);
-  amatrix_mlx_free_array_if_needed(R);
-  if (used_gpu && cpu_stream.ctx != NULL) mlx_stream_free(cpu_stream);
-  if (stream.ctx != NULL) mlx_stream_free(stream);
-
-  if (failed) error("%s", fail_msg);
-  return result;
-}
-#endif /* HAVE_MLXC */
-
-SEXP amatrix_mlx_chol_factor_bridge(SEXP X_r) {
-  if (!isReal(X_r) || !isMatrix(X_r)) {
-    error("X must be a numeric matrix");
-  }
-#ifdef HAVE_MLXC
-  return amatrix_mlx_chol_factor_real(X_r);
+  F77_CALL(dpotrf)("U", &n, dst, &n, &info FCONE);
+  if (info < 0) error("invalid argument %d to dpotrf", -info);
+  if (info > 0) error("the leading minor of order %d is not positive definite", info);
+  UNPROTECT(1);
+  return out;
 #else
   error("amatrix_mlx_chol_factor requires mlx-c (HAVE_MLXC not defined)");
   return R_NilValue;

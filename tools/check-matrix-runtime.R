@@ -39,6 +39,19 @@ check_wrappers <- function() {
     stopifnot(methods::validObject(product), methods::is(product, "adgeMatrix"),
               identical(product@x, as.numeric(m %*% rhs)))
   }
+  a <- methods::new("dgeMatrix", Dim = c(2L, 2L), x = c(4, 2, 1, 5),
+                    Dimnames = list(rows = c("u", "v"), cols = c("a", "b")))
+  x <- ext$adgeMatrix(a, mode = "exact")
+  b <- matrix(1:4 + 0, 2L, dimnames = list(index = c("u", "v"), out = c("X", "Y")))
+  same <- function(x, y) isTRUE(all.equal(as.matrix(x), as.matrix(y), tolerance = 1e-10))
+  v <- c(i = TRUE, j = FALSE)
+  actual <- Matrix::solve(x, v)
+  expected <- Matrix::solve(a, v)
+  stopifnot(same(rhs %*% x, rhs %*% a),
+            methods::is(actual, "adgeMatrix") == methods::is(expected, "dgeMatrix"),
+            same(actual, expected),
+            same(Matrix::solve(x), Matrix::solve(a)),
+            same(Matrix::solve(x, b), Matrix::solve(a, b)))
 }
 check_wrappers()
 message("Wrapped double and logical class hierarchies matched Matrix")

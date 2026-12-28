@@ -978,8 +978,11 @@
 .amatrix_try_resident_solve <- function(a, b, backend_name) {
   backend <- .amatrix_get_backend(backend_name)
   if (!.amatrix_backend_supports_resident_op(backend, "solve", x = a, y = b)) return(NULL)
-  lhs <- .amatrix_prepare_resident_arg(a, backend_name, promote_amatrix = TRUE)
-  if (is.null(lhs)) return(NULL)
+  # A hybrid solver can factor the original double coefficients on the
+  # host without a float round trip and apply the factor to a resident RHS.
+  host_lhs <- !is.null(b) && is.function(backend$solve_host_resident)
+  lhs <- if (!host_lhs) .amatrix_prepare_resident_arg(a, backend_name, promote_amatrix = TRUE)
+  if (!host_lhs && is.null(lhs)) return(NULL)
   out_key <- .amatrix_next_resident_key(backend_name)
   release_output <- TRUE
   if (is.null(b)) {
@@ -1007,7 +1010,8 @@
       .amatrix_cleanup_temp_resident_safe(list(lhs, rhs), backend_name)
     }, add = TRUE)
     value <- tryCatch(
-      backend$solve_resident(lhs$key, rhs$key, out_key),
+      if (host_lhs) backend$solve_host_resident(amatrix_materialize_host(a), rhs$key, out_key)
+      else backend$solve_resident(lhs$key, rhs$key, out_key),
       error = function(e) NULL
     )
   }
@@ -1355,6 +1359,10 @@ am_subassign <- function(x, i, j, ..., value, .linear = FALSE) {
 
 am_solve <- function(a, b = NULL, ...) {
   b_arg <- if (missing(b)) NULL else b
+  if (!...length()) {
+    value <- .Call(am_cpu_solve, .amatrix_state, a, b_arg, FALSE)
+    if (!is.null(value)) return(value)
+  }
   if (!inherits(a, "aMatrix")) {
     if (is.null(b_arg)) return(base::solve(a, ...))
     return(base::solve(a, b = b_arg, ...))
@@ -1371,36 +1379,43 @@ am_solve <- function(a, b = NULL, ...) {
     if (inherits(result, "sparseMatrix")) return(new_adgCMatrix(result, preferred_backend = a@preferred_backend, precision = a@precision, policy = a@policy))
     return(as_adgeMatrix(as.matrix(result), preferred_backend = a@preferred_backend, precision = a@precision, policy = a@policy))
   }
-  b_was_vector <- !is.null(b_arg) && is.numeric(b_arg) && is.null(dim(b_arg))
+  b_was_vector <- !is.null(b_arg) && (is.numeric(b_arg) || is.logical(b_arg)) && is.null(dim(b_arg))
   choice <- .amatrix_backend_for(a, "solve", y = b_arg)
-  resident <- .amatrix_try_resident_solve(a, b_arg, choice$name)
-  if (!is.null(resident)) {
-    if (b_was_vector) return(as.vector(resident$value))
-    value <- .amatrix_rewrap_value(a, resident$value)
-    return(.amatrix_bind_resident(value, resident$backend, resident$resident_key))
+  # Key-only kernels have no way to receive a user-supplied tolerance.
+  cpu <- identical(choice$backend, .amatrix_state$builtin_cpu)
+  resident <- if (!cpu && !...length()) .amatrix_try_resident_solve(a, b_arg, choice$name)
+  if (cpu) {
+    if (!...length() && !.amatrix_cpu_first(a)) {
+      value <- .Call(am_cpu_solve, .amatrix_state, a, b_arg, TRUE)
+      if (!is.null(value)) return(value)
+    }
+    result <- choice$backend$solve(amatrix_materialize_host(a), .amatrix_host_arg(b_arg), ...)
+  } else if (!is.null(resident)) {
+    # A vector has no binding to own the result key. Also release it if
+    # conversion, naming or attachment fails before ownership transfers.
+    bound <- FALSE
+    on.exit({
+      if (!bound) .amatrix_release_resident_key(resident$backend, resident$resident_key)
+    }, add = TRUE)
+    result <- resident$value
+  } else if (is.null(b_arg)) {
+    result <- amatrix_dispatch_op(
+      x = a,
+      op = "solve",
+      method = "solve",
+      args = list(...),
+      fallback = function() base::solve(as.matrix(amatrix_materialize_host(a)), ...)
+    )
+  } else {
+    result <- amatrix_dispatch_op(
+      x = a,
+      op = "solve",
+      method = "solve",
+      y = b_arg,
+      args = list(b = .amatrix_host_arg(b_arg), ...),
+      fallback = function() base::solve(as.matrix(amatrix_materialize_host(a)), as.matrix(.amatrix_host_arg(b_arg)), ...)
+    )
   }
-
-  if (is.null(b_arg)) {
-    return(.amatrix_rewrap_value(
-      a,
-      amatrix_dispatch_op(
-        x = a,
-        op = "solve",
-        method = "solve",
-        args = list(...),
-        fallback = function() base::solve(as.matrix(amatrix_materialize_host(a)), ...)
-      )
-    ))
-  }
-
-  result <- amatrix_dispatch_op(
-    x = a,
-    op = "solve",
-    method = "solve",
-    y = b_arg,
-    args = list(b = .amatrix_host_arg(b_arg), ...),
-    fallback = function() base::solve(as.matrix(amatrix_materialize_host(a)), as.matrix(.amatrix_host_arg(b_arg)), ...)
-  )
   # When b was a plain vector, base::solve() returns a named numeric vector.
   # Preserve that contract: don't wrap back to adgeMatrix.
   if (b_was_vector) {
@@ -1408,7 +1423,21 @@ am_solve <- function(a, b = NULL, ...) {
     names(out) <- colnames(a)
     return(out)
   }
-  .amatrix_rewrap_value(a, result)
+  value <- .amatrix_rewrap_value(a, result)
+  if (inherits(value, "adgeMatrix")) {
+    if (is.null(b_arg)) {
+      value@Dimnames <- if (.amatrix_state$unnamed_inverse) list(NULL, NULL) else rev(a@Dimnames)
+    } else if (.amatrix_state$solve_rhs_names) {
+      value@Dimnames <- dimnames(b_arg) %||% list(NULL, NULL)
+    } else {
+      value <- .amatrix_with_product_dimnames(value, a, 2L, b_arg, 2L, labels = TRUE)
+    }
+  }
+  if (!is.null(resident) && inherits(value, "aMatrix")) {
+    value <- .amatrix_bind_resident(value, resident$backend, resident$resident_key)
+    bound <- TRUE
+  }
+  value
 }
 
 am_chol <- function(x, ...) {
@@ -1419,7 +1448,10 @@ am_chol <- function(x, ...) {
     return(result)
   }
   choice <- .amatrix_backend_for(x, "chol")
-  resident <- .amatrix_try_resident_chol(x, choice$name)
+  if (identical(choice$backend, .amatrix_state$builtin_cpu)) {
+    return(.amatrix_rewrap_value(x, choice$backend$chol(amatrix_materialize_host(x), ...)))
+  }
+  resident <- if (!...length()) .amatrix_try_resident_chol(x, choice$name)
   if (!is.null(resident)) {
     value <- .amatrix_rewrap_value(x, resident$value)
     return(.amatrix_bind_resident(value, resident$backend, resident$resident_key))
@@ -3579,7 +3611,8 @@ am_batch_crossprod <- function(A) {
 # ones on an accelerator. These thin wrappers restore the base behaviour for
 # every path (CPU, cold backend, resident and deferred) without touching data.
 
-.amatrix_with_product_dimnames <- function(result, x, i, y, j) {
+.amatrix_with_product_dimnames <- function(result, x, i, y, j,
+                                           labels = .amatrix_state$product_labels) {
   left <- if (inherits(x, c("aMatrix", "Matrix"))) x@Dimnames else dimnames(x)
   right <- if (inherits(y, c("aMatrix", "Matrix"))) y@Dimnames else dimnames(y)
   dn <- list(left[[i]], right[[j]])
@@ -3587,7 +3620,7 @@ am_batch_crossprod <- function(A) {
       length(y) == ncol(result) && !is.null(names(y))) {
     dn[2L] <- list(.amatrix_sparse_outer_names(y))
   }
-  if (isTRUE(.amatrix_state$product_labels) &&
+  if (isTRUE(labels) &&
       (!is.null(names(left)) || !is.null(names(right)))) {
     names(dn) <- c(names(left)[i] %||% "", names(right)[j] %||% "")
   }

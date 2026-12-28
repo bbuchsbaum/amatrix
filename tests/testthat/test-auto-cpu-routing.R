@@ -239,6 +239,47 @@ test_that("faster MLX transfers lower the crossover only when supported", {
   }, backend = old, name = "mlx")
 })
 
+test_that("the wide solve size floor requires a host-coefficient implementation", {
+  local_cold_routing()
+  old <- amatrix_test_backend(precision_modes = "fast")
+  hybrid <- old
+  hybrid$solve_host_resident <- function(a, b_key, out_key) stop("not used in planning")
+  x <- adgeMatrix(diag(256L), mode = "fast", backend = "mlx")
+  ok <- function() .amatrix_uncalibrated_ok(x, "solve", "mlx")
+  amatrix_with_test_backend({
+    expect_false(ok())
+    amatrix_with_test_backend({
+      expect_true(ok())
+      withr::with_options(list(amatrix.uncalibrated_min_elements = 1e6), {
+        expect_false(ok())
+      })
+    }, backend = hybrid, name = "mlx")
+    expect_false(ok())
+  }, backend = old, name = "mlx")
+})
+
+test_that("narrow solves skip only an accelerator that explicitly rejects them", {
+  state <- local_cold_routing()
+  withr::local_options(list(amatrix.test.force = NULL))
+  b <- amatrix_test_backend(precision_modes = "fast")
+  attr(b$supports, "amatrix.dense_min_dim") <- list(
+    override = quote(amatrix.test.force), solve = 2L, solve_rhs = 3L)
+  amatrix_with_test_backend({
+    a <- adgeMatrix(diag(3), precision = "fast", backend = "mlx")
+    eligible <- function(y) .Call(am_cpu_solve, state, a, y, FALSE)
+    expect_equal(eligible(1:3), as.double(1:3))
+    expect_equal(as.matrix(eligible(matrix(1:6, 3))), matrix(1:6, 3))
+    expect_null(eligible(diag(3)))
+    withr::with_options(list(amatrix.test.force = TRUE), expect_null(eligible(1:3)))
+    old <- b
+    attr(old$supports, "amatrix.dense_min_dim") <- NULL
+    amatrix_with_test_backend({
+      expect_null(eligible(1:3))
+    }, backend = old, name = "mlx")
+    expect_equal(eligible(1:3), as.double(1:3))
+  }, backend = b, name = "mlx")
+})
+
 test_that("an unrelated device buffer does not disable CPU kernels for the session", {
   state <- local_cold_routing()
   calls <- new.env(parent = emptyenv())

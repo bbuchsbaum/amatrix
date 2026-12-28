@@ -341,7 +341,8 @@
   floors <- flag <- NULL
   if (is.list(dense) && !is.object(dense) && is.symbol(dense[["override"]])) {
     flag <- dense[["override"]]
-    ops <- c("matmul", "crossprod", "tcrossprod", "ewise", "rowSums", "colSums")
+    ops <- c("matmul", "crossprod", "tcrossprod", "ewise", "rowSums", "colSums",
+             "solve", "solve_rhs")
     floors <- vapply(ops, function(op) {
       value <- dense[[op]]
       if (!is.object(value) && is.numeric(value) && length(value) == 1L) {

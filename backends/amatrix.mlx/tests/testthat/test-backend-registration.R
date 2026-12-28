@@ -160,6 +160,23 @@ test_that("mlx qr cache signature distinguishes helper strategies", {
   expect_identical(compact_tsqr, "mlx:compact:tsqr:64")
 })
 
+test_that("only wide dense systems qualify for automatic MLX solve", {
+  opts <- options(amatrix.mlx.available = NULL, amatrix.mlx.solve_min_dim = NULL)
+  on.exit(options(opts), add = TRUE)
+  backend <- amatrix_mlx_backend()
+  x <- amatrix::adgeMatrix(diag(256L), preferred_backend = "mlx", precision = "fast")
+  y <- matrix(0, 256L, 4096L)
+  expect_true(backend$supports("solve", x, y))
+  expect_false(backend$supports("solve", x, y[, -1L]))
+  expect_false(backend$supports("solve", x, y[-1L, ]))
+  expect_false(backend$supports("solve", x, NULL))
+  expect_false(backend$supports_resident("solve", x, y[, 1L]))
+  expect_false(amatrix.mlx:::.amatrix_mlx_wide_solve(2048L, 4096L))
+  expect_true(amatrix.mlx:::.amatrix_mlx_wide_solve(2048L, 7168L))
+  options(amatrix.mlx.solve_min_dim = 512L)
+  expect_false(amatrix_mlx_backend()$supports("solve", x, y))
+})
+
 test_that("mlx availability can be enabled for routing tests", {
   old <- getOption("amatrix.mlx.available")
   options(amatrix.mlx.available = TRUE)

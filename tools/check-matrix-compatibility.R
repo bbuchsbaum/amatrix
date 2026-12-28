@@ -262,6 +262,25 @@ compare <- function(actual, expected) {
   if (!isTRUE(check)) stop(paste(check, collapse = ", "))
 }
 host <- amatrix_materialize_host
+# Matrix changed its labelling conventions separately for inverses, solves
+# and left-vector products. Use the loaded release for each comparison.
+local({
+  a <- new("dgeMatrix", Dim = c(2L, 2L), x = c(4, 2, 1, 5),
+           Dimnames = list(rows = c("u", "v"), cols = c("a", "b")))
+  x <- adgeMatrix(a, mode = "exact")
+  b <- matrix(1:4, 2L, dimnames = list(index = c("u", "v"), out = c("X", "Y")))
+  for (v in list(1:2, c(first = 1, second = 2))) compare(v %*% x, v %*% a)
+  for (v in list(1:2, c(first = 1, second = 2), c(first = TRUE, second = FALSE))) {
+    answer <- solve(x, v)
+    expected <- solve(a, v)
+    stopifnot(is(answer, "adgeMatrix") == is(expected, "dgeMatrix"))
+    compare(answer, expected)
+  }
+  compare(solve(x), solve(a))
+  for (rhs in list(b, unname(b), a)) compare(solve(x, rhs), solve(a, rhs))
+  compare(solve(x, x), solve(a, a))
+})
+message("Labelled dense vectors, inverses and systems matched Matrix")
 for (dims in list(c(0L, 2L, 3L), c(3L, 0L, 2L), c(1L, 1L, 1L),
                   c(3L, 4L, 7L), c(65L, 31L, 17L), c(257L, 9L, 33L))) {
   m <- dims[1L]
