@@ -7,11 +7,17 @@ on:
         description: Also build against every archived Matrix release since 1.5-0
         type: boolean
         default: false
+      timings:
+        description: Compare CPU performance with Matrix on release R
+        type: boolean
+        default: false
   push:
     paths:
       - '.github/workflows/matrix-compatibility.yaml'
       - 'tools/check-matrix-compatibility.R'
       - 'tools/check-matrix-runtime.R'
+      - 'tools/benchmark-matrix-core.R'
+      - 'tools/summarize-matrix-core.R'
       - 'tools/matrix-client/**'
       - 'R/**'
       - 'src/**'
@@ -109,3 +115,30 @@ jobs:
         run: Rscript --vanilla tools/check-matrix-compatibility.R
       - name: Load the same amatrix build with R's bundled Matrix
         run: Rscript --vanilla tools/check-matrix-runtime.R
+      # Measure only on request. The shared runners test correctness and
+      # report the timing distribution without imposing a speed threshold.
+      - name: Compare strict CPU timings on release R
+        id: time
+        if: matrix.pair.version == 'current' && (inputs.timings || (github.event_name == 'push' && contains(github.event.head_commit.message, '[matrix-bench]')))
+        shell: bash
+        env:
+          AMATRIX_BENCH_ROUNDS: 6
+        run: |
+          Rscript -e 'if (!requireNamespace("bench", quietly = TRUE)) install.packages("bench", repos = "https://cloud.r-project.org", Ncpus = 2L)
+            stopifnot(requireNamespace("bench", quietly = TRUE))'
+          mkdir paired
+          for mode in s4 scoped; do
+            args=(--paired --tiny)
+            if [ "$mode" = scoped ]; then args+=(--scoped); fi
+            Rscript --vanilla tools/benchmark-matrix-core.R "${args[@]}" > "paired/$mode-raw.csv"
+            Rscript --vanilla tools/summarize-matrix-core.R --tiny "paired/$mode-raw.csv" > "paired/$mode.csv"
+            cat "paired/$mode.csv"
+          done
+      - name: Save paired timings and summaries
+        if: steps.time.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: matrix-timings-${{ matrix.os }}
+          path: paired/*.csv
+          if-no-files-found: error
+          retention-days: 30

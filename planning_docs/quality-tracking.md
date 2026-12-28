@@ -348,25 +348,44 @@ with Matrix above use a speedup threshold of 1.0.
 
 ### 3.8 Compatibility checks
 
-The [December 28 compatibility run](https://github.com/bbuchsbaum/amatrix/actions/runs/52366395008)
-at `86d3700` passed all 21 jobs. Each row ran on Ubuntu, macOS and
-Windows. The last column lists the Matrix version tested after switching
-to the bundled library without rebuilding amatrix.
+The [December 28 compatibility run](https://github.com/bbuchsbaum/amatrix/actions/runs/52391693536)
+at `5ce06c6` passed 63 [version and platform combinations](benchmarks/matrix-hosted-20261228.csv). Each Matrix
+version in the table ran on Ubuntu, macOS and Windows. The final column
+identifies the Matrix version loaded from R's bundled library after
+installing amatrix with the selected version.
 
 | R | Selected Matrix | Workflows per attachment order | Matrix functions and classes | Bundled Matrix |
 |---|---|---:|---:|---|
-| 4.3.3 | 1.5-4.1 | 61 | 281 | 1.6-5 |
+| 4.3.3 | 1.5-0, 1.5-1 | 58 | 256 | 1.6-5 |
+| 4.3.3 | 1.5-3 | 61 | 260 | 1.6-5 |
+| 4.3.3 | 1.5-4, 1.5-4.1 | 61 | 281 | 1.6-5 |
+| 4.3.3 | 1.6-0 | 64 | 292 | 1.6-5 |
+| 4.3.3 | 1.6-1 | 64 | 304 | 1.6-5 |
 | 4.3.2 | 1.6-1.1 | 64 | 304 | 1.6-1.1 |
-| 4.3.3 | 1.6-5 | 66 | 310 | 1.6-5 |
+| 4.3.3 | 1.6-2 through 1.6-5 | 66 | 310 | 1.6-5 |
 | 4.5.1 | 1.7-0 | 66 | 310 | 1.7-3 |
-| 4.5.1 | 1.7-3 | 66 | 310 | 1.7-3 |
-| 4.5.1 | 1.7-6 | 66 | 310 | 1.7-3 |
+| 4.4.3 | 1.7-1, 1.7-2 | 66 | 310 | 1.7-2 |
+| 4.5.1 | 1.7-3 through 1.7-7 | 66 | 310 | 1.7-3 |
 | 4.6.2 | 1.7-8 | 66 | 310 | 1.7-6 |
 
-Local macOS tests covered all nine build/runtime combinations of the
-three older Matrix releases with x86_64 R 4.3.2 and all 25 combinations
-of 1.6-5 through 1.7-8 shown above with arm64 R 4.5.1. Hosted checks
-exercise the Matrix API on CPU. GPU timings above apply to the local Mac.
+The [workflow](../.github/workflows/matrix-compatibility.yaml) normally
+checks ten releases on all three systems. Select `all_releases` for a
+manual run, or include `[matrix-all]` in the head commit of a push that
+changes one of the workflow's monitored paths. The `current` entry uses
+the Matrix version available from CRAN at run time. The optional
+`timings` input or `[matrix-bench]` push marker adds the strict S4 and
+scoped comparisons on release R, with six rounds per case. Each system
+saves the raw paired measurements and summaries for 30 days. Incorrect
+or incomplete measurements fail the check. Shared runner timings are
+advisory.
+
+[Local macOS checks](benchmarks/matrix-compatibility-20261228.csv) tested
+all 144 build/runtime pairs among the 12 releases from 1.5-0 through
+1.6-5 with x86_64 R 4.3.2. The arm64 R 4.5.1 run checked all 100 pairs
+among 1.6-5 and the nine 1.7 releases. These 22 installations covered
+21 distinct releases and 42,240 wrapped vector products. The hosted
+jobs exercise Matrix compatibility on CPU. GPU timings apply to the
+local Mac.
 
 Run `Rscript --vanilla tools/check-matrix-compatibility.R` after installation.
 It checks fresh sessions with each attachment order, exact classes for

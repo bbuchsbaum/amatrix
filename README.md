@@ -53,6 +53,9 @@ S4 classes and methods, including version-specific names such as
 `expand2` when available. Plain constructors preserve the original classes
 and continue to run Matrix code. Packages can use
 `importClassesFrom(amatrix, dgeMatrix, dgCMatrix)` in `NAMESPACE`.
+The [compatibility checks](planning_docs/quality-tracking.md#38-compatibility-checks)
+passed with 21 Matrix releases from 1.5-0 through 1.7-8 on Ubuntu, macOS
+and Windows.
 
 ```r
 library(amatrix)
