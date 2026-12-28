@@ -191,6 +191,8 @@
   obj
 }
 
+.amatrix_dgC_class <- structure("dgCMatrix", package = "Matrix")
+
 .amatrix_sparse_base <- function(x) {
   if (is.matrix(x) && is.complex(x)) {
     stop("complex matrices are not supported", call. = FALSE)
@@ -399,7 +401,7 @@ new_adgCMatrix <- function(
   # Verify column pointers and sorted row indices before borrowing slots.
   # Leave unusual storage and metadata to the normal S4 constructor.
   obj <- NULL
-  if (identical(class(base), structure("dgCMatrix", package = "Matrix"))) {
+  if (identical(class(base), .amatrix_dgC_class)) {
     obj <- .Call(am_adopt_checked, .amatrix_state, base@x, base@Dim, base@Dimnames,
                  base@factors, base@i, base@p, preferred_backend, policy, precision, "")
     if (is.null(obj)) methods::validObject(base)

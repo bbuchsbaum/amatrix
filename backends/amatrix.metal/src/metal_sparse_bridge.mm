@@ -318,7 +318,7 @@ static DenseEntry* dense_entry_from_matrix(const char* key, SEXP x_r) {
   int nrow = INTEGER(dim)[0];
   int ncol = INTEGER(dim)[1];
   DenseEntry* entry = dense_entry_alloc(key, nrow, ncol, true);
-  copy_r_to_row_major_float(entry->row_major_cache.data(), REAL(x_r), nrow, ncol);
+  copy_r_to_row_major_float(entry->row_major_cache.data(), REAL_RO(x_r), nrow, ncol);
   return entry;
 }
 
@@ -1065,7 +1065,7 @@ extern "C" SEXP amatrix_metal_sparse_store_bridge(SEXP key_r, SEXP values_r, SEX
   const char* key = CHAR(asChar(key_r));
   SparseEntry* entry = sparse_entry_from_slots(
     key,
-    REAL(values_r),
+    REAL_RO(values_r),
     LENGTH(values_r),
     INTEGER(p_r),
     LENGTH(p_r),
@@ -1150,7 +1150,7 @@ extern "C" SEXP amatrix_metal_spmm_bridge(SEXP values_r, SEXP p_r, SEXP i_r, SEX
   const bool trans_lhs = asLogical(trans_lhs_r);
   SparseEntry* entry = sparse_entry_from_slots(
     "bridge",
-    REAL(values_r),
+    REAL_RO(values_r),
     LENGTH(values_r),
     INTEGER(p_r),
     LENGTH(p_r),

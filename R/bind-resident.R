@@ -108,8 +108,21 @@ amatrix_bind_resident <- function(x, backend = NULL, op = NULL, y = NULL) {
     if (!bound) .amatrix_release_resident_key(backend_name, resident_key),
     add = TRUE
   )
-  backend_obj$resident_store(resident_key, amatrix_materialize_host(obj))
+  .amatrix_store_dense(backend_obj, resident_key, obj)
   result <- .amatrix_bind_resident(obj, backend_name, resident_key)
   bound <- TRUE
   result
+}
+
+# Stores that convert a base matrix to device precision can read the
+# protected host view directly. Preserve dgeMatrix for other backends,
+# including MLX which reads its flat slot. Both routes resolve stale data.
+.amatrix_store_dense <- function(backend, key, x) {
+  store <- backend$resident_store
+  value <- if (isTRUE(attr(store, "amatrix.base_matrix", exact = TRUE))) {
+    as.matrix(x)
+  } else {
+    amatrix_materialize_host(x)
+  }
+  store(key, value)
 }

@@ -1567,6 +1567,7 @@ amatrix_opencl_backend <- function() {
   )
   # Cold sparse support is limited to binary products above these bounds.
   attr(backend$supports, "amatrix.sparse_min_nnz") <- .amatrix_opencl_sparse_min_nnz
+  attr(backend$resident_store, "amatrix.base_matrix") <- TRUE
   backend
 }
 

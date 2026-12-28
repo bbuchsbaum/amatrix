@@ -674,7 +674,7 @@ static cl_mem amatrix_opencl_buffer_from_r(SEXP x) {
   cl_mem buffer = NULL;
   cl_int err = CL_SUCCESS;
 
-  amatrix_opencl_copy_r_to_f32(host, REAL(x), n);
+  amatrix_opencl_copy_r_to_f32(host, REAL_RO(x), n);
 
   buffer = clCreateBuffer(g_context, CL_MEM_READ_WRITE, bytes, NULL, &err);
   if (err != CL_SUCCESS || buffer == NULL) {
@@ -817,7 +817,7 @@ static cl_mem amatrix_opencl_buffer_from_vector(SEXP x, int *length_out) {
   }
 
   host = (float *)R_alloc(n, sizeof(float));
-  amatrix_opencl_copy_r_to_f32(host, REAL(x), n);
+  amatrix_opencl_copy_r_to_f32(host, REAL_RO(x), n);
 
   buffer = clCreateBuffer(g_context, CL_MEM_READ_WRITE, bytes, NULL, &err);
   if (err != CL_SUCCESS || buffer == NULL) {
@@ -3107,7 +3107,7 @@ SEXP amatrix_opencl_sparse_store_bridge(SEXP key, SEXP values, SEXP p, SEXP i, S
   key_c = CHAR(asChar(key));
   entry = amatrix_opencl_sparse_entry_from_slots(
     key_c,
-    REAL(values),
+    REAL_RO(values),
     (int)XLENGTH(values),
     INTEGER(p),
     (int)XLENGTH(p),
@@ -3163,7 +3163,7 @@ SEXP amatrix_opencl_spmm_bridge(SEXP values, SEXP p, SEXP i, SEXP dim, SEXP b, S
 
   entry = amatrix_opencl_sparse_entry_from_slots(
     "bridge",
-    REAL(values),
+    REAL_RO(values),
     (int)XLENGTH(values),
     INTEGER(p),
     (int)XLENGTH(p),

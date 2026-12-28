@@ -469,7 +469,7 @@
     }
 
     resident_key <- .amatrix_next_resident_key(backend_name)
-    backend$resident_store(resident_key, amatrix_materialize_host(value))
+    .amatrix_store_dense(backend, resident_key, value)
     if (!is.null(current_backend) && !identical(current_backend, backend_name)) {
       return(list(key = resident_key, temporary = TRUE, tracked = FALSE))
     }

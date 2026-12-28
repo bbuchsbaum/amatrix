@@ -23,14 +23,29 @@ static R_xlen_t matrix_region(SEXP x, R_xlen_t i, R_xlen_t n, double *out) {
     return REAL_GET_REGION(values(x), i, n < len - i ? n : len - i, out);
 }
 
+static SEXP copy_values(SEXP data) {
+    R_xlen_t len = XLENGTH(data);
+    SEXP copy = PROTECT(Rf_allocVector(REALSXP, len));
+    if (len) memcpy(REAL(copy), DATAPTR_RO(data), (size_t) len * sizeof(double));
+    UNPROTECT(1);
+    return copy;
+}
+
+/* The default duplication path can request a writable pointer to the
+ * source just to copy it. Keep that view intact. R's DuplicateEX handles
+ * attributes separately, including dimnames and user metadata. */
+static SEXP matrix_duplicate(SEXP x, Rboolean deep) {
+    if (!deep && R_altrep_data2(x) == R_NilValue)
+        return R_new_altrep(host_matrix, R_altrep_data1(x), R_NilValue);
+    return copy_values(values(x));
+}
+
 static void *matrix_pointer(SEXP x, Rboolean writable) {
     SEXP copy = R_altrep_data2(x);
     if (copy != R_NilValue) return REAL(copy);
     SEXP data = R_altrep_data1(x);
     if (!writable) return (void *) DATAPTR_RO(data);
-    R_xlen_t len = XLENGTH(data);
-    copy = PROTECT(Rf_allocVector(REALSXP, len));
-    memcpy(REAL(copy), DATAPTR_RO(data), (size_t) len * sizeof(double));
+    copy = PROTECT(copy_values(data));
     R_set_altrep_data2(x, copy);
     R_set_altrep_data1(x, R_NilValue);
     UNPROTECT(1);
@@ -86,6 +101,7 @@ SEXP am_host_matrix(SEXP data, SEXP dim, SEXP names) {
 void am_host_matrix_init(DllInfo *dll) {
     host_matrix = R_make_altreal_class("host_matrix", "amatrix", dll);
     R_set_altrep_Length_method(host_matrix, matrix_length);
+    R_set_altrep_Duplicate_method(host_matrix, matrix_duplicate);
     R_set_altreal_Elt_method(host_matrix, matrix_element);
     R_set_altreal_Get_region_method(host_matrix, matrix_region);
     R_set_altvec_Dataptr_method(host_matrix, matrix_pointer);

@@ -117,6 +117,26 @@ test_that("compressed input validation checks full columns and empty intervals",
   }
 })
 
+test_that("checked CSC adoption rejects every disordered pair, including tails", {
+  widths <- c(0:6, 8:10, 23:26, 47:50, 71:74, 0L)
+  p <- c(0L, cumsum(widths))
+  i <- sequence(widths) - 1L
+  adopt <- function(rows) {
+    .Call(am_adopt_checked, .amatrix_state, rep(1, length(i)),
+          c(74L, length(widths)), list(NULL, NULL), list(), rows, p,
+          "cpu", "cpu", "strict", "")
+  }
+  expect_identical(adopt(i)@i, i)
+  # Repeating a row changes a single adjacent comparison in this column.
+  nonfirst <- which(sequence(widths) > 1L)
+  accepted <- vapply(nonfirst, function(k) {
+    bad <- i
+    bad[k] <- bad[k-1L]
+    !is.null(adopt(bad))
+  }, logical(1))
+  expect_identical(nonfirst[accepted], integer())
+})
+
 test_that("sparse cancellation preserves explicit zeros and canonical CSC slots", {
   a <- sparseMatrix(i = c(1, 2, 1, 3), j = c(1, 1, 2, 2), x = c(2, 0, -2, 1))
   b <- sparseMatrix(i = c(1, 2, 1), j = c(1, 1, 2), x = c(1, 1, 0))

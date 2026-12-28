@@ -351,6 +351,29 @@ local({
 })
 message("Cold backend overrides and replacement passed")
 
+# The first write must leave every other view, including its labels, intact.
+# A read-only source should not need a second private array for that write.
+local({
+  set.seed(982)
+  x <- matrix(rnorm(512L^2), 512L, dimnames = list(rows = as.character(1:512), cols = NULL))
+  a <- adgeMatrix(x, mode = "exact")
+  b <- a
+  view <- as.matrix(a)
+  if (isTRUE(capabilities("profmem"))) {
+    log <- tempfile()
+    on.exit(unlink(log))
+    utils::Rprofmem(log, threshold = 8 * length(x) - 1)
+    tryCatch(a@x[1L] <- 120, finally = utils::Rprofmem(NULL))
+    stopifnot(length(grep("^[0-9]+ ", readLines(log, warn = FALSE))) <= 1L)
+  } else a@x[1L] <- 120
+  stopifnot(identical(a@x[1L], 120), identical(view, x), identical(as.matrix(b), x))
+  edit <- view
+  edit[1L] <- -3
+  stopifnot(identical(view, x), identical(attributes(edit), attributes(x)),
+            identical(unserialize(serialize(edit, NULL)), edit))
+})
+message("Independent host edits and dimension labels passed")
+
 # Exercise workspace reuse even on platforms where it is opt-in. Holding
 # only a numeric slot must prevent the next operation from overwriting it.
 local({

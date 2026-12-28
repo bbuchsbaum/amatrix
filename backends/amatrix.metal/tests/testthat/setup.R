@@ -1,4 +1,5 @@
-Sys.setenv(AMATRIX_METAL_PROBE_GPU = "1")
+if (!nzchar(Sys.getenv("AMATRIX_METAL_PROBE_GPU")))
+  Sys.setenv(AMATRIX_METAL_PROBE_GPU = "1")
 
 # The suite exercises dispatch mechanics on small matrices. Switch off the
 # default "keep small / transfer-bound work on the CPU when uncalibrated" rule

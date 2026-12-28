@@ -2,6 +2,11 @@ name: Matrix compatibility
 
 on:
   workflow_dispatch:
+    inputs:
+      all_releases:
+        description: Also build against every archived Matrix release since 1.5-0
+        type: boolean
+        default: false
   push:
     paths:
       - '.github/workflows/matrix-compatibility.yaml'
@@ -19,7 +24,35 @@ permissions:
   contents: read
 
 jobs:
+  versions:
+    runs-on: ubuntu-latest
+    outputs:
+      pairs: ${{ steps.select.outputs.pairs }}
+    steps:
+      - name: Select R and Matrix versions
+        id: select
+        shell: bash
+        env:
+          ALL_RELEASES: ${{ inputs.all_releases || (github.event_name == 'push' && contains(github.event.head_commit.message, '[matrix-all]')) }}
+        run: |
+          # Keep the common compatibility boundaries on every run. Opt in
+          # to the intervening releases when verifying a full release grid.
+          pairs=$(jq -cn '
+            [
+              {r: "4.3.3", usual: ["1.5-0", "1.5-3", "1.5-4.1", "1.6-5"],
+               extra: ["1.5-1", "1.5-4", "1.6-0", "1.6-1", "1.6-2", "1.6-3", "1.6-4"]},
+              {r: "4.3.2", usual: ["1.6-1.1"]},
+              {r: "4.4.3", usual: ["1.7-2"], extra: ["1.7-1"]},
+              {r: "4.5.1", usual: ["1.7-0", "1.7-3", "1.7-6"],
+               extra: ["1.7-4", "1.7-5", "1.7-7"]},
+              {r: "release", usual: ["current"]}
+            ] | [.[] | .r as $r |
+              (.usual + (if env.ALL_RELEASES == "true" then .extra // [] else [] end))[] |
+              {r: $r, version: .}]')
+          echo "pairs=$pairs" >> "$GITHUB_OUTPUT"
+
   matrix-compatibility:
+    needs: versions
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     name: ${{ matrix.os }} / R ${{ matrix.pair.r }} / Matrix ${{ matrix.pair.version }}
@@ -27,17 +60,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
-        pair:
-          - {r: '4.3.3', version: '1.5-0'}
-          - {r: '4.3.3', version: '1.5-3'}
-          - {r: '4.3.3', version: '1.5-4.1'}
-          - {r: '4.3.2', version: '1.6-1.1'}
-          - {r: '4.3.3', version: '1.6-5'}
-          - {r: '4.4.3', version: '1.7-2'}
-          - {r: '4.5.1', version: '1.7-0'}
-          - {r: '4.5.1', version: '1.7-3'}
-          - {r: '4.5.1', version: '1.7-6'}
-          - {r: 'release', version: 'current'}
+        pair: ${{ fromJSON(needs.versions.outputs.pairs) }}
     steps:
       - uses: actions/checkout@v4
         with:

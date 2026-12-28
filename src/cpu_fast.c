@@ -6,6 +6,10 @@
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
+#if defined(__aarch64__) && defined(__ARM_NEON)
+#include <arm_neon.h>
+#define AM_CSC_NEON
+#endif
 
 /* Everything here is optional. NULL hands the operation back to the full
  * R planner, including any nonstandard class, policy or residency state.
@@ -389,6 +393,29 @@ static int allowed(SEXP x, SEXP choices) {
     return 0;
 }
 
+#ifdef AM_CSC_NEON
+/* Compare 24 consecutive pairs using 25 rows. Reuse the previous four
+ * rows and shift by one lane to get their neighbours. The last load
+ * ends exactly at row 24. Keep this in the loop so several groups of
+ * comparisons can overlap without a function call per 24 entries. */
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((always_inline))
+#endif
+static inline uint32x4_t check_rows24(uint32x4_t bad, const int *p) {
+    int32x4_t current = vld1q_s32(p);
+    for (int k = 4; k < 24; k += 4) {
+        int32x4_t next = vld1q_s32(p + k);
+        bad = vorrq_u32(bad, vcgeq_s32(current, vextq_s32(current, next, 1)));
+        current = next;
+    }
+    return vorrq_u32(bad, vcgeq_s32(current, vld1q_s32(p + 21)));
+}
+
+static inline uint32x4_t check_rows4(uint32x4_t bad, const int *p) {
+    return vorrq_u32(bad, vcgeq_s32(vld1q_s32(p), vld1q_s32(p + 1)));
+}
+#endif
+
 /* External inputs require stricter checks than trusted kernel outputs.
  * Accept only canonical, factor-free storage. For any unusual slots leave
  * validity and diagnostics to the installed Matrix classes in R. */
@@ -419,6 +446,9 @@ SEXP am_adopt_checked(SEXP state, SEXP data, SEXP dim, SEXP names, SEXP factors,
         const int *col = INTEGER(p), *row = INTEGER(i);
         int nnz = (int) XLENGTH(i);
         if (col[0] != 0 || col[n] != nnz) return R_NilValue;
+#ifdef AM_CSC_NEON
+        uint32x4_t unordered = vdupq_n_u32(0);
+#endif
         for (int j = 0; j < n; ++j) {
             int start = col[j], end = col[j+1];
             if (end < start || end > nnz) return R_NilValue;
@@ -427,10 +457,29 @@ SEXP am_adopt_checked(SEXP state, SEXP data, SEXP dim, SEXP names, SEXP factors,
              * endpoints are. Check adjacent pairs independently so the
              * compiler can verify several indices per instruction. */
             if (row[start] < 0 || row[end-1] >= m) return R_NilValue;
+#ifdef AM_CSC_NEON
+            /* Overlap the last block to cover the tail without reading
+             * across a column boundary or past the end of the row slot. */
+            if (end - start > 24) {
+                for (int k = start; k < end - 25; k += 24)
+                    unordered = check_rows24(unordered, row + k);
+                unordered = check_rows24(unordered, row + (end - 25));
+                continue;
+            }
+            if (end - start > 4) {
+                for (int k = start; k < end - 5; k += 4)
+                    unordered = check_rows4(unordered, row + k);
+                unordered = check_rows4(unordered, row + (end - 5));
+                continue;
+            }
+#endif
             int bad = 0;
             for (int k = start + 1; k < end; ++k) bad |= row[k] <= row[k-1];
             if (bad) return R_NilValue;
         }
+#ifdef AM_CSC_NEON
+        if (vmaxvq_u32(unordered)) return R_NilValue;
+#endif
     }
     return wrap(state, data, dim, names, i, p, preferred, policy, precision, src_id);
 }
