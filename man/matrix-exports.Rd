@@ -86,6 +86,74 @@
 \alias{invertPerm}
 \alias{isPerm}
 \alias{signPerm}
+\alias{..2dge}
+\alias{.C2nC}
+\alias{.CR2RC}
+\alias{.CR2T}
+\alias{.M2diag}
+\alias{.M2sym}
+\alias{.M2tri}
+\alias{.SuiteSparse_version}
+\alias{.T2CR}
+\alias{.T2Cmat}
+\alias{.asmatrix}
+\alias{.bdiag}
+\alias{.dense2g}
+\alias{.dense2kind}
+\alias{.dense2m}
+\alias{.dense2sparse}
+\alias{.dense2sy}
+\alias{.dense2v}
+\alias{.diag.dsC}
+\alias{.diag2dense}
+\alias{.diag2mat}
+\alias{.diag2sT}
+\alias{.diag2sparse}
+\alias{.diag2tT}
+\alias{.diagN2U}
+\alias{.diagU2N}
+\alias{.dsy2dsp}
+\alias{.dsy2mat}
+\alias{.dxC2mat}
+\alias{.formatSparseSimple}
+\alias{.m2dense}
+\alias{.m2dgC}
+\alias{.m2lgC}
+\alias{.m2ngC}
+\alias{.m2ngCn}
+\alias{.m2ngTn}
+\alias{.m2sparse}
+\alias{.n2dgT}
+\alias{.nC2d}
+\alias{.nC2l}
+\alias{.solve.dgC.chol}
+\alias{.solve.dgC.lu}
+\alias{.solve.dgC.qr}
+\alias{.sparse2dense}
+\alias{.sparse2g}
+\alias{.sparse2kind}
+\alias{.sparse2m}
+\alias{.sparse2v}
+\alias{.sparseDiagonal}
+\alias{.symDiagonal}
+\alias{.tCR2RC}
+\alias{.trDiagonal}
+\alias{.updateCHMfactor}
+\alias{.validateCsparse}
+\alias{.M2C}
+\alias{.M2R}
+\alias{.M2T}
+\alias{.M2gen}
+\alias{.M2kind}
+\alias{.M2m}
+\alias{.M2packed}
+\alias{.M2unpacked}
+\alias{.M2v}
+\alias{.ind2dense}
+\alias{.ind2sparse}
+\alias{.tCRT}
+\alias{.M2V}
+\alias{.m2V}
 \alias{summary}
 \alias{diff}
 \alias{rcond}
@@ -119,6 +187,11 @@ original arguments, storage choices and return classes. Use
 backend dispatch for a particular matrix.
 }
 \details{
+Downstream packages can import the installed Matrix classes and S4
+methods through \pkg{amatrix}. The dot-prefixed helpers exported by Matrix
+are also available, including \code{.bdiag} and \code{.sparseDiagonal}.
+Their signatures and availability follow the installed version.
+
 The version query, triplet aggregation, factor expansion and permutation
 helpers are re-exported when supplied by the installed Matrix version.
 The installed version also determines whether \code{qr.X} has a sparse
@@ -127,6 +200,13 @@ method and whether \code{uniqTsparse} is deprecated. Prefer
 bindings preserve Matrix's defunct diagnostics. Use \code{cbind} and
 \code{rbind} in working code.
 }
+\section{Additional exports}{
+
+The package follows the Matrix release installed alongside it. Some
+releases rename or retire low-level conversions and factorization classes.
+Use \code{getNamespaceExports("Matrix")} to check availability.
+}
+
 \examples{
 x <- sparseMatrix(i = 1:2, j = 2:1, x = c(3, 4))
 nnzero(x + Diagonal(2))

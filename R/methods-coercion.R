@@ -82,7 +82,7 @@ setMethod("as.numeric", "adgeMatrix", function(x, ...) {
   as.numeric(host, ...)
 })
 #' @rdname coerce-methods
-#' @aliases as.vector,adgeMatrix-method
+#' @aliases as.vector,adgeMatrix-method as.vector,aTransposeView-method
 setMethod("as.vector",  "adgeMatrix", function(x, mode = "any") {
   host <- as.matrix(amatrix_materialize_host(x))
   as.vector(host, mode)

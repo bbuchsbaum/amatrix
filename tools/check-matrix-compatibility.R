@@ -13,6 +13,16 @@ if (!length(args)) {
                         shQuote(reference), packages))
     if (status != 0L) stop("Compatibility failure loading ", paste(packages, collapse = " then "))
   }
+  # A package that imports classes and methods uses different lookup
+  # rules from a script that attaches the package. Exercise R CMD INSTALL.
+  lib <- tempfile("client-lib-")
+  dir.create(lib)
+  cmd <- file.path(R.home("bin"), if (.Platform$OS.type == "windows") "R.exe" else "R")
+  status <- system2(cmd, c("CMD", "INSTALL", "--no-help", "-l", shQuote(lib), "tools/matrix-client"))
+  if (status != 0L) stop("Downstream Matrix import fixture failed to install")
+  client <- loadNamespace("amatrixClientTest", lib.loc = lib)
+  stopifnot(client$check_imports())
+  message("Downstream class, method, function and dot-helper imports passed")
   quit(save = "no")
 }
 
@@ -62,9 +72,27 @@ results <- list(
   compare = all.equal(S, S + 1e-14), toeplitz = toeplitz(v),
   factor_update = update(Cholesky(A), A, mult = 1),
   combined_vector = c.sparseVector(v, v), null_names = is.null.DN(S@Dimnames),
-  replace_diagonal = { tmp <- S; diag(tmp) <- 5; tmp }
+  replace_diagonal = { tmp <- S; diag(tmp) <- 5; tmp },
+  symmetric_part = symmpart(S), skew_part = skewpart(S),
+  force_symmetric = forceSymmetric(S, uplo = "L"),
+  condition = rcond(crossprod(M)), sparse_lu = expand(lu(S)),
+  kronecker = kronecker(S, Diagonal(2)), khatri_rao = KhatriRao(S, S),
+  sparse_factor = fac2sparse(factor(c("a", "b", "b", "c"))),
+  sparse_block = .bdiag(list(S, S)), sparse_diagonal = .sparseDiagonal(3L, x = c(1, 2, 3)),
+  sparse_margin = rowSums(S, sparseResult = TRUE), drop_zeros = drop0(S - S),
+  nearest = nearPD(as.matrix(A))$mat, packed = unpack(pack(forceSymmetric(as.matrix(A)))),
+  pattern = which(S != 0, arr.ind = TRUE),
+  logical_matrix = Matrix(as.matrix(S) > 0),
+  matrix_market = {
+    file <- tempfile(fileext = ".mtx")
+    writeMM(S, file)
+    tmp <- readMM(file)
+    unlink(file)
+    tmp
+  }
 )
 api <- getNamespaceExports("Matrix")
+if ("invertPerm" %in% api) results$permutation <- invertPerm(c(3L, 1L, 2L))
 if ("Matrix.Version" %in% api) results$version <- Matrix.Version()
 if ("aggregateT" %in% api) results$aggregated <- aggregateT(as(S, "TsparseMatrix"))
 if ("signPerm" %in% api) results$sign <- signPerm(c(3L, 1L, 2L))
@@ -80,10 +108,20 @@ if (identical(packages, "Matrix")) {
   }
 }
 message(paste(packages, collapse = " then "), " passed ", length(results), " workflows")
+if (identical(packages, c("Matrix", "amatrix"))) {
+  detach("package:amatrix", unload = TRUE, character.only = TRUE)
+  stopifnot(!"amatrix" %in% loadedNamespaces(),
+            identical(colMeans(M), results$mean), identical(nnzero(A), results$nnz),
+            isTRUE(all.equal(as.matrix(M %*% S), as.matrix(results$product))))
+  message("Matrix dispatch survived unloading amatrix")
+}
 if (!identical(packages, "amatrix")) quit(save = "no")
 
-public <- api[!startsWith(api, ".")]
-missing_exports <- setdiff(public, getNamespaceExports("amatrix"))
+# Check every export, including dot helpers, class definitions and method
+# tables. amatrix adds methods, so compare table availability separately.
+tables <- api[startsWith(api, ".__T__")]
+public <- setdiff(api, tables)
+missing_exports <- setdiff(api, getNamespaceExports("amatrix"))
 if (length(missing_exports)) stop("Missing Matrix exports: ", paste(missing_exports, collapse = ", "))
 # A name alone is insufficient. Masking a generic can change dispatch even
 # when simple calls return the right answer.
@@ -91,7 +129,10 @@ mismatch <- public[!vapply(public, function(name) {
   identical(getExportedValue("amatrix", name), getExportedValue("Matrix", name))
 }, logical(1))]
 if (length(mismatch)) stop("Different Matrix bindings: ", paste(mismatch, collapse = ", "))
-message("All ", length(public), " public bindings matched Matrix")
+generics <- as.character(getGenerics(where = asNamespace("amatrix")))
+stopifnot(all(sub(":[^:]+$", "", substring(tables, 7L)) %in% generics))
+message("All ", length(public), " function and class bindings matched Matrix. ",
+        length(tables), " S4 method tables available")
 
 wrapped <- with_amatrix(policy = "cpu", precision = "strict", wrap = TRUE, code = {
   # Check the installed version's tolerances, triangular expansion, default
@@ -290,6 +331,46 @@ for (make in list(adgeMatrix, adgCMatrix)) {
   compare(tcrossprod(a), tcrossprod(host(a)))
 }
 message("Product axis labels matched the installed Matrix")
+
+# Tiny margins include names, empty dimensions, non-finite values and
+# sparseResult. Match the installed S4 methods, even for named outputs.
+for (n in c(1L, 2L, 4L, 8L, 16L, 32L)) {
+  for (make in list(adgeMatrix, adgCMatrix)) {
+    input <- matrix((seq_len(n * n) %% 7) - 2, n, n,
+                    dimnames = list(paste0("r", seq_len(n)), paste0("c", seq_len(n))))
+    for (value in c(1, NA_real_, Inf)) {
+      input[1L, 1L] <- value
+      a <- make(input, mode = "exact")
+      h <- host(a)
+      for (f in list(rowSums, colSums, rowMeans, colMeans)) {
+        compare(f(a), f(h))
+        compare(f(a, na.rm = TRUE), f(h, na.rm = TRUE))
+        if (is(h, "sparseMatrix")) {
+          expected <- f(h, sparseResult = TRUE)
+          actual <- f(a, sparseResult = TRUE)
+          stopifnot(identical(class(actual), class(expected)))
+          compare(as.numeric(actual), as.numeric(expected))
+        }
+      }
+    }
+  }
+}
+message("Tiny reductions and sparse results matched Matrix")
+
+# The C implementation uses the platform's long double for accumulation.
+# Exercise the streaming loop and overflow handling on each target ABI.
+input <- matrix((1:289 %% 13) + 1, 17L, 17L)
+ref <- input
+for (i in seq_len(37L)) {
+  ref <- ref / base::rowSums(ref)
+  ref <- t(t(ref) / base::colSums(ref))
+}
+fit <- am_sinkhorn(input, mode = "exact", max_iter = 37L, tol = 0, return_info = TRUE)
+stopifnot(identical(fit$backend, "cpu"), identical(fit$iterations, 37L),
+          validObject(fit$result), is.finite(fit$row_error), is.finite(fit$col_error))
+compare(as.matrix(fit$result), ref)
+compare(as.matrix(am_sinkhorn(matrix(1e308, 2, 2), mode = "exact")), matrix(0.5, 2, 2))
+message("Host normalization and diagnostics matched base R")
 
 # On Windows, tools::R_user_dir() defaults to LOCALAPPDATA. A new cache
 # location must invalidate both the R and native negative lookup.

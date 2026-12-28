@@ -1,0 +1,7 @@
+Package: amatrixClientTest
+Title: Test Matrix Imports Through amatrix
+Version: 0.0.1
+Description: Independent fixture for the installed namespace compatibility check.
+License: MIT
+Authors@R: person("Test", "Fixture", role = c("aut", "cre"), email = "fixture@example.org")
+Imports: amatrix, methods

@@ -42,7 +42,13 @@ local({
   parse_namespace_exports <- function(namespace_path) {
     lines <- trimws(readLines(namespace_path, warn = FALSE))
     export_lines <- grep("^export\\([^)]+\\)$", lines, value = TRUE)
-    trimws(unlist(strsplit(sub("^export\\(([^)]+)\\)$", "\\1", export_lines), ",")))
+    regular <- trimws(unlist(strsplit(sub("^export\\(([^)]+)\\)$", "\\1", export_lines), ",")))
+    # Include every version's Matrix helpers even if only one is installed.
+    groups <- grep('^exportPattern\\("\\^\\(.*\\)\\$"\\)$', lines, value = TRUE)
+    alternatives <- sub('^exportPattern\\("\\^\\((.*)\\)\\$"\\)$', "\\1", groups)
+    optional <- gsub("[.]", ".", unlist(strsplit(alternatives, "|", fixed = TRUE)), fixed = TRUE)
+    stopifnot(all(grepl("^[.A-Za-z0-9_]+$", optional)))
+    unique(c(regular, optional))
   }
 
   read_matrix_region <- function(doc_path) {

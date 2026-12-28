@@ -8,8 +8,7 @@
 # The point is twofold: users can discover the API by completing two prefixes,
 # and amatrix introduces no new conflicts beyond Matrix's own bindings.
 
-# Re-exported S4 generics are defined in Matrix, so getGenerics() in
-# amatrix does not enumerate them. Require those exact bindings.
+# Re-exported S4 generics must retain the exact Matrix bindings.
 .matrix_generics <- intersect(
   c("summary", "rcond", "diff", "chol2inv", "drop", "all.equal", "format",
     "head", "tail", "print", "image", "toeplitz", "update", "unname", "zapsmall",
@@ -26,8 +25,13 @@ test_that("every exported function follows the naming policy", {
   exports <- setdiff(exports, generics)
   exports <- exports[!grepl("^\\.__", exports)]
 
+  # A dot helper is exempt only when Matrix exports the identical function.
+  dot <- intersect(exports[startsWith(exports, ".")], getNamespaceExports("Matrix"))
+  dot <- dot[vapply(dot, function(name) {
+    identical(getExportedValue("Matrix", name), getExportedValue("amatrix", name))
+  }, logical(1))]
   allowed_fixed <- c(
-    .matrix_generics, .matrix_shared,
+    dot, .matrix_generics, .matrix_shared,
     "is.null.DN", "c.sparseVector", "uniqTsparse", "cBind", "rBind",
     # Exact Matrix re-exports, verified by identity below.
     "Matrix", "sparseMatrix", "Diagonal", "bdiag", "drop0", "nnzero",

@@ -54,6 +54,7 @@
 }
 
 .onLoad <- function(libname, pkgname) {
+  .amatrix_matrix_exports()
   # Session-unique id for object identity. Must not draw from R's RNG:
   # loading a package may not perturb the user's .Random.seed. tempfile()
   # uses its own (non-RNG) source of randomness.
@@ -135,4 +136,52 @@
       ". See amatrix_gpu_status()."
     )
   }
+}
+
+# importMethodsFrom() looks in the exporting namespace, not its imports
+# environment. Give downstream packages local tables of the same methods.
+# Never change Matrix's tables, including during namespace unload.
+.amatrix_matrix_exports <- function() {
+  ns <- environment(.amatrix_matrix_exports)
+  api <- getNamespaceExports("Matrix")
+  # R caches conditional NAMESPACE imports at installation. Use anchored
+  # exportPattern declarations for names that change between Matrix
+  # releases so replacing Matrix does not require reinstalling amatrix.
+  optional <- c(
+    "qr.X", "uniqTsparse", "cBind", "rBind", "Matrix.Version", "aggregateT",
+    "asUniqueT", "isUniqueT", "expand1", "expand2", "asPerm", "invertPerm",
+    "isPerm", "signPerm", ".M2C", ".M2R", ".M2T", ".M2gen", ".M2kind", ".M2m",
+    ".M2packed", ".M2unpacked", ".M2v", ".ind2dense", ".ind2sparse", ".tCRT",
+    ".M2V", ".m2V", ".__C__BunchKaufmanFactorization", ".__C__QR",
+    ".__C__SchurFactorization", ".__C__copMatrix", ".__C__ndiMatrix",
+    ".__C__pcorMatrix", ".__C__xsparseVector"
+  )
+  for (key in intersect(api, optional)) {
+    assign(key, getExportedValue("Matrix", key), envir = ns)
+  }
+  keys <- api[startsWith(api, ".__T__")]
+  for (key in keys) {
+    if (!exists(key, envir = ns, inherits = FALSE)) {
+      src <- getExportedValue("Matrix", key)
+      methods <- list2env(as.list(src, all.names = TRUE), parent = parent.env(src))
+      assign(key, methods, envir = ns)
+    }
+  }
+  .amatrix_state$matrix_tables <- keys
+  invisible(NULL)
+}
+
+# R removes every local method from dispatch after this hook. Only methods
+# introduced by amatrix belong to this unload. This also applies to inherited
+# methods merged by R into a table where we add a new signature.
+.onUnload <- function(libpath) {
+  ns <- environment(.onUnload)
+  for (key in .amatrix_state$matrix_tables) {
+    local <- ns[[key]]
+    src <- getExportedValue("Matrix", key)
+    if (!is.environment(local) || identical(local, src)) next
+    inherited <- intersect(ls(local, all.names = TRUE), ls(src, all.names = TRUE))
+    if (length(inherited)) rm(list = inherited, envir = local)
+  }
+  invisible(NULL)
 }

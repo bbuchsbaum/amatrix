@@ -6,6 +6,7 @@ on:
     paths:
       - '.github/workflows/matrix-compatibility.yaml'
       - 'tools/check-matrix-compatibility.R'
+      - 'tools/matrix-client/**'
       - 'R/**'
       - 'src/**'
       - 'DESCRIPTION'
@@ -26,12 +27,13 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
         pair:
+          - {r: '4.3.3', version: '1.5-4.1'}
+          - {r: '4.3.2', version: '1.6-1.1'}
           - {r: '4.3.3', version: '1.6-5'}
+          - {r: '4.5.1', version: '1.7-0'}
           - {r: '4.5.1', version: '1.7-3'}
+          - {r: '4.5.1', version: '1.7-6'}
           - {r: 'release', version: 'current'}
-        include:
-          - os: ubuntu-latest
-            pair: {r: '4.3.3', version: '1.5-4.1'}
     steps:
       - uses: actions/checkout@v4
         with:

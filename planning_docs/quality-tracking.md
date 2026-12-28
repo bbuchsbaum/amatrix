@@ -288,6 +288,16 @@ and kernel benchmarks do not apply to these exports.
 | `rowScale`, `colScale`, `dimScale`, `fac2Sparse`, `facmul`, `mat2triplet`, `anyDuplicatedT` | ○ | — | — | ✓ | n/a | Matrix |
 | `qr2rankMatrix`, `invPerm`, `MatrixClass`, `T2graph`, `graph2T` | ○ | — | — | ✓ | n/a | Matrix |
 | `formatSparseM`, `formatSpMatrix`, `printSpMatrix`, `printSpMatrix2`, `abIseq`, `abIseq1`, `rep2abI` | ○ | — | — | ✓ | n/a | Matrix |
+| `..2dge`, `.C2nC`, `.CR2RC`, `.CR2T`, `.M2diag`, `.M2sym`, `.M2tri`, `.SuiteSparse_version` | ○ | — | — | ✓ | n/a | Matrix |
+| `.T2CR`, `.T2Cmat`, `.asmatrix`, `.bdiag`, `.dense2g`, `.dense2kind`, `.dense2m`, `.dense2sparse` | ○ | — | — | ✓ | n/a | Matrix |
+| `.dense2sy`, `.dense2v`, `.diag.dsC`, `.diag2dense`, `.diag2mat`, `.diag2sT`, `.diag2sparse`, `.diag2tT` | ○ | — | — | ✓ | n/a | Matrix |
+| `.diagN2U`, `.diagU2N`, `.dsy2dsp`, `.dsy2mat`, `.dxC2mat`, `.formatSparseSimple`, `.m2dense`, `.m2dgC` | ○ | — | — | ✓ | n/a | Matrix |
+| `.m2lgC`, `.m2ngC`, `.m2ngCn`, `.m2ngTn`, `.m2sparse`, `.n2dgT`, `.nC2d`, `.nC2l` | ○ | — | — | ✓ | n/a | Matrix |
+| `.solve.dgC.chol`, `.solve.dgC.lu`, `.solve.dgC.qr`, `.sparse2dense`, `.sparse2g`, `.sparse2kind`, `.sparse2m`, `.sparse2v` | ○ | — | — | ✓ | n/a | Matrix |
+| `.sparseDiagonal`, `.symDiagonal`, `.tCR2RC`, `.trDiagonal`, `.updateCHMfactor`, `.validateCsparse` | ○ | — | — | ✓ | n/a | Matrix |
+| `.M2C`, `.M2R`, `.M2T`, `.M2gen`, `.M2kind`, `.M2m`, `.M2packed`, `.M2unpacked` | ○ | — | — | ✓ | n/a | Matrix |
+| `.M2v`, `.ind2dense`, `.ind2sparse`, `.tCRT` | ○ | — | — | ✓ | n/a | Matrix |
+| `.M2V`, `.m2V` | ○ | — | — | ✓ | n/a | Matrix |
 | `Matrix.Version` | ○ | — | — | ✓ | n/a | Matrix |
 | `aggregateT`, `asUniqueT`, `isUniqueT` | ○ | — | — | ✓ | n/a | Matrix |
 | `expand1`, `expand2` | ○ | — | — | ✓ | n/a | Matrix |
@@ -424,7 +434,7 @@ variance. The reference is a 15-line plain-R GP via
 | `am_kernel_matrix` | ✓ | ✓ | ✓ | — | — | C✓ M? A? O? X— |
 | `am_covariance` | ✓ | ✓ | — | — | ✓ | C✓ M? A? O? X— |
 | `am_correlation` | ○ | — | — | — | — | C✓ M? A? O? X— |
-| `am_sinkhorn` | ✓ | — | — | — | ✓ | C✓ M? A? O? X— |
+| `am_sinkhorn` | ✓ | ✓ | ✓ | ✓ | ✓ | C✓ M✓ A? O✓ X— |
 | `am_woodbury_solve` | ○ | — | — | — | — | C✓ M? A? O? X— |
 | `am_woodbury_logdet` | ○ | — | — | — | — | C✓ M? A? O? X— |
 

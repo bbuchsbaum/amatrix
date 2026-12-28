@@ -68,6 +68,15 @@ sync_coverage_main <- function(args = commandArgs(trailingOnly = TRUE)) {
   ns_lines <- trimws(readLines(ns_path, warn = FALSE))
   declarations <- grep("^export\\([^)]+\\)$", ns_lines, value = TRUE)
   exports <- trimws(unlist(strsplit(sub("^export\\(([^)]+)\\)$", "\\1", declarations), ",")))
+  # Matrix's version-dependent helpers use anchored, literal alternatives.
+  # Exclude S4 class and method metadata, whose patterns start with .__.
+  prefix <- 'exportPattern("^('
+  suffix <- ')$")'
+  groups <- ns_lines[startsWith(ns_lines, prefix) & endsWith(ns_lines, suffix)]
+  alternatives <- substring(groups, nchar(prefix) + 1L, nchar(groups) - nchar(suffix))
+  optional <- gsub("[.]", ".", unlist(strsplit(alternatives, "|", fixed = TRUE)), fixed = TRUE)
+  stopifnot(all(grepl("^[.A-Za-z0-9_]+$", optional)))
+  exports <- unique(c(exports, optional))
   ops <- exports[!vapply(exports, is_excluded, logical(1))]
 
   problems <- character(0)
