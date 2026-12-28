@@ -963,13 +963,15 @@ amatrix_mlx_ewise_resident <- function(lhs_key, rhs, op, out_key, defer = FALSE)
 }
 
 .amatrix_mlx_product_thresholds <- function() {
+  # Match MLX_PARALLEL_COPY and copy_parts() in the native bridge.
+  parallel_upload <- startsWith(R.version$platform, "aarch64-apple-darwin") &&
+    is.na(Sys.getenv("_R_CHECK_LIMIT_CORES_", unset = NA_character_))
+  gram_min_dim <- if (parallel_upload) 1152L else 1408L
   list(
+    parallel_upload = parallel_upload,
     matmul_min_dim = getOption("amatrix.mlx.matmul_min_dim", 512L),
-    # A square self-product needs one upload. With a managed buffer and
-    # one download the measured crossover moved to 1408.
-    # The core still applies calibration and rejects narrow cold shapes.
-    crossprod_min_dim = getOption("amatrix.mlx.crossprod_min_dim", 1408L),
-    tcrossprod_min_dim = getOption("amatrix.mlx.tcrossprod_min_dim", 1408L),
+    crossprod_min_dim = getOption("amatrix.mlx.crossprod_min_dim", gram_min_dim),
+    tcrossprod_min_dim = getOption("amatrix.mlx.tcrossprod_min_dim", gram_min_dim),
     qr_min_dim = getOption("amatrix.mlx.qr_min_dim", 256L),
     svd_min_dim = getOption("amatrix.mlx.svd_min_dim", 512L),
     rsvd_min_dim = getOption("amatrix.mlx.rsvd_min_dim", 512L),
@@ -1410,6 +1412,7 @@ amatrix_mlx_backend <- function() {
   # Cold sparse support is limited to binary products above these bounds.
   attr(backend$supports, "amatrix.sparse_min_nnz") <- sparse_min_nnz
   attr(backend$supports, "amatrix.mlx.managed_upload") <- TRUE
+  attr(backend$supports, "amatrix.mlx.parallel_upload") <- thresholds$parallel_upload
   backend
 }
 

@@ -74,8 +74,9 @@
   # labelled after a product. Probe once using an ordinary host object.
   probe <- .amatrix_plain_dge(c(1, 2), c(2L, 1L), list(rows = NULL, cols = "x"))
   .amatrix_state$product_labels <- !is.null(names(Matrix::crossprod(probe)@Dimnames))
-  # Keep the narrow DGEMM tuning local to the platform and BLAS measured.
-  # A planner override of host_blas does not change the library R links to.
+  # Cache the linked library independently of the planner override. Never
+  # replace a recognized optimized BLAS with the reference-BLAS kernel.
+  .amatrix_state$host_blas_class <- .amatrix_detect_host_blas()
   .amatrix_state$accelerate_narrow <- startsWith(R.version$platform, "aarch64-apple-darwin") &&
     isTRUE(tryCatch(grepl("(Accelerate|vecLib)[.]framework/", extSoftVersion()[["BLAS"]]),
                     error = function(e) FALSE))
@@ -86,6 +87,7 @@
   .amatrix_state$precisions <- .amatrix_valid_precisions
   .amatrix_state$dense_prototype <- new("adgeMatrix")
   .amatrix_state$sparse_prototype <- new("adgCMatrix")
+  .amatrix_state$dgc_prototype <- new("dgCMatrix")
   .amatrix_cache_init()
   .amatrix_register_cpu_backend_on_load()
   .amatrix_state$margin_fallback <- list(

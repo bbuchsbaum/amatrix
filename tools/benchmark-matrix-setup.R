@@ -2,6 +2,7 @@
 # Compare installed versions with R_LIBS pointing at each library in turn.
 # Includes scope entry, construction and cleanup in each timed expression.
 # Use --inputs to include large conversions, reductions and a first write.
+# Use --outputs to time conversion to plain Matrix classes.
 options(amatrix.optional_backends = FALSE)
 suppressPackageStartupMessages(library(amatrix))
 if (!requireNamespace("bench", quietly = TRUE)) stop("Install bench to run this script")
@@ -50,8 +51,37 @@ measure_inputs <- function(i) {
              time_us = 1e6 * as.numeric(timing$median), bytes = as.numeric(timing$mem_alloc))
 }
 
+measure_outputs <- function(i) {
+  timing <- bench::mark(
+    dense_host = amatrix_materialize_host(dense),
+    sparse_host = amatrix_materialize_host(sparse),
+    dense_as = methods::as(dense, "dgeMatrix"),
+    sparse_as = methods::as(sparse, "dgCMatrix"),
+    sparse_named_summary = rowSums(sparse, sparseResult = TRUE),
+    iterations = 300L, check = FALSE
+  )
+  data.frame(round = i, name = names(timing$expression),
+             time_us = 1e6 * as.numeric(timing$median), bytes = as.numeric(timing$mem_alloc))
+}
+
 measure <- measure_setup
-if ("--inputs" %in% commandArgs(trailingOnly = TRUE)) {
+args <- commandArgs(trailingOnly = TRUE)
+if (all(c("--inputs", "--outputs") %in% args)) stop("Run one comparison at a time")
+if ("--outputs" %in% args) {
+  rownames(m) <- letters[1:4]
+  m[abs(m) < 0.7] <- 0
+  D <- new("dgeMatrix", x = as.double(m), Dim = dim(m), Dimnames = dimnames(m))
+  S <- methods::as(D, "CsparseMatrix")
+  dense <- as_adgeMatrix(D)
+  sparse <- as_adgCMatrix(S)
+  stopifnot(identical(amatrix_materialize_host(dense), D),
+            identical(amatrix_materialize_host(sparse), S),
+            identical(as.matrix(methods::as(dense, "dgeMatrix")), m),
+            identical(as.matrix(methods::as(sparse, "dgCMatrix")), m),
+            identical(rowSums(sparse, sparseResult = TRUE), rowSums(S, sparseResult = TRUE)))
+  measure <- measure_outputs
+}
+if ("--inputs" %in% args) {
   X <- matrix(rnorm(1024L^2), 1024L)
   D <- Matrix::Matrix(X, sparse = FALSE)
   S <- Matrix::rsparsematrix(4096L, 4096L, nnz = 1000000L)

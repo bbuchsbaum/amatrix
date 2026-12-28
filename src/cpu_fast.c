@@ -19,6 +19,7 @@
     F(object_id) F(finalizer_env) F(host_deferred) F(object_counter) F(session_id) \
     F(backends) F(builtin_cpu) F(cpu) F(backend_health) F(policies) F(precisions) F(auto_spmm) \
     F(residency_generation) F(host_only) F(src_id) F(cache_state) F(modified) \
+    F(dge_prototype) F(dgc_prototype) F(factors) F(host_view) \
     F(dense_prototype) F(sparse_prototype) F(default_policy) F(cold_limits) F(cpu_buffers) \
     F(calibration) F(calibration_absent_key) F(host_blas_class) F(accelerate_narrow) \
     F(product_labels) F(matmul) F(crossprod) F(tcrossprod) F(ewise) F(rowSums) F(colSums) \
@@ -419,44 +420,40 @@ static inline uint32x4_t check_rows4(uint32x4_t bad, const int *p) {
 /* External inputs require stricter checks than trusted kernel outputs.
  * Accept only canonical, factor-free storage. For any unusual slots leave
  * validity and diagnostics to the installed Matrix classes in R. */
-SEXP am_adopt_checked(SEXP state, SEXP data, SEXP dim, SEXP names, SEXP factors,
-                      SEXP i, SEXP p, SEXP preferred, SEXP policy, SEXP precision, SEXP src_id) {
+static int canonical_storage(SEXP data, SEXP dim, SEXP names, SEXP factors, SEXP i, SEXP p) {
     if (TYPEOF(data) != REALSXP || Rf_isObject(data) ||
         TYPEOF(dim) != INTSXP || XLENGTH(dim) != 2 || Rf_isObject(dim) ||
         TYPEOF(names) != VECSXP || XLENGTH(names) != 2 || Rf_isObject(names) ||
         Rf_getAttrib(names, R_NamesSymbol) != R_NilValue ||
         TYPEOF(factors) != VECSXP || XLENGTH(factors) || Rf_isObject(factors) ||
-        Rf_getAttrib(factors, R_NamesSymbol) != R_NilValue ||
-        !scalar_string(preferred) || !scalar_string(src_id) ||
-        !allowed(policy, binding(state, s_policies)) ||
-        !allowed(precision, binding(state, s_precisions))) return R_NilValue;
+        Rf_getAttrib(factors, R_NamesSymbol) != R_NilValue) return 0;
     int m = INTEGER(dim)[0], n = INTEGER(dim)[1];
-    if (m < 0 || n < 0) return R_NilValue;
+    if (m < 0 || n < 0) return 0;
     for (int j = 0; j < 2; ++j) {
         SEXP dn = VECTOR_ELT(names, j);
         if (dn != R_NilValue && (TYPEOF(dn) != STRSXP || Rf_isObject(dn) ||
-                                 XLENGTH(dn) != INTEGER(dim)[j])) return R_NilValue;
+                                 XLENGTH(dn) != INTEGER(dim)[j])) return 0;
     }
     if (p == R_NilValue) {
-        if (i != R_NilValue || XLENGTH(data) != (double) m * n) return R_NilValue;
+        if (i != R_NilValue || XLENGTH(data) != (double) m * n) return 0;
     } else {
         if (TYPEOF(i) != INTSXP || TYPEOF(p) != INTSXP || Rf_isObject(i) || Rf_isObject(p) ||
             XLENGTH(p) != (R_xlen_t) n + 1 || XLENGTH(i) != XLENGTH(data) ||
-            XLENGTH(i) > INT_MAX) return R_NilValue;
+            XLENGTH(i) > INT_MAX) return 0;
         const int *col = INTEGER(p), *row = INTEGER(i);
         int nnz = (int) XLENGTH(i);
-        if (col[0] != 0 || col[n] != nnz) return R_NilValue;
+        if (col[0] != 0 || col[n] != nnz) return 0;
 #ifdef AM_CSC_NEON
         uint32x4_t unordered = vdupq_n_u32(0);
 #endif
         for (int j = 0; j < n; ++j) {
             int start = col[j], end = col[j+1];
-            if (end < start || end > nnz) return R_NilValue;
+            if (end < start || end > nnz) return 0;
             if (end == start) continue;
             /* A strictly increasing column is in bounds if its two
              * endpoints are. Check adjacent pairs independently so the
              * compiler can verify several indices per instruction. */
-            if (row[start] < 0 || row[end-1] >= m) return R_NilValue;
+            if (row[start] < 0 || row[end-1] >= m) return 0;
 #ifdef AM_CSC_NEON
             /* Overlap the last block to cover the tail without reading
              * across a column boundary or past the end of the row slot. */
@@ -475,13 +472,52 @@ SEXP am_adopt_checked(SEXP state, SEXP data, SEXP dim, SEXP names, SEXP factors,
 #endif
             int bad = 0;
             for (int k = start + 1; k < end; ++k) bad |= row[k] <= row[k-1];
-            if (bad) return R_NilValue;
+            if (bad) return 0;
         }
 #ifdef AM_CSC_NEON
-        if (vmaxvq_u32(unordered)) return R_NilValue;
+        if (vmaxvq_u32(unordered)) return 0;
 #endif
     }
+    return 1;
+}
+
+SEXP am_adopt_checked(SEXP state, SEXP data, SEXP dim, SEXP names, SEXP factors,
+                      SEXP i, SEXP p, SEXP preferred, SEXP policy, SEXP precision, SEXP src_id) {
+    if (!scalar_string(preferred) || !scalar_string(src_id) ||
+        !allowed(policy, binding(state, s_policies)) ||
+        !allowed(precision, binding(state, s_precisions)) ||
+        !canonical_storage(data, dim, names, factors, i, p)) return R_NilValue;
     return wrap(state, data, dim, names, i, p, preferred, policy, precision, src_id);
+}
+
+/* Return an exact Matrix object without a second wrapper or identity.
+ * Explicit as() used to call new(), so require the same canonical storage
+ * as the public constructors. Ordinary host reads preserve cached factors
+ * and never need a second scan of the compressed row indices. */
+SEXP am_cpu_materialize(SEXP state, SEXP x, SEXP checked) {
+    am_view a;
+    if (!view(x, &a)) return R_NilValue;
+    int dense = a.p == R_NilValue;
+    if (dense && (R_existsVarInFrame(Rf_getAttrib(x, s_finalizer_env), s_host_view) ||
+                  !builtin_cpu(state, x, R_NilValue, R_NilValue, NULL)))
+        return R_NilValue;
+    SEXP factors = Rf_getAttrib(x, s_factors);
+    if (TYPEOF(factors) != VECSXP ||
+        (Rf_asLogical(checked) != FALSE &&
+         !canonical_storage(a.data, a.dim, a.names, factors, a.i, a.p))) return R_NilValue;
+    SEXP proto = binding(state, dense ? s_dge_prototype : s_dgc_prototype);
+    if (!Rf_isS4(proto)) return R_NilValue;
+    SEXP out = PROTECT(Rf_shallow_duplicate(proto));
+    Rf_setAttrib(out, s_Dim, a.dim);
+    Rf_setAttrib(out, s_Dimnames, a.names);
+    Rf_setAttrib(out, s_x, a.data);
+    Rf_setAttrib(out, s_factors, factors);
+    if (!dense) {
+        Rf_setAttrib(out, s_i, a.i);
+        Rf_setAttrib(out, s_p, a.p);
+    }
+    UNPROTECT(1);
+    return out;
 }
 
 /* Keep tiny results allocation-only. Large results cannot crowd out
@@ -515,7 +551,12 @@ static SEXP margins(SEXP state, SEXP x, int i, SEXP y, int j) {
     return dn;
 }
 
-/* op = 0 (A B), 1 (A' B), 2 (A B'). BLAS consumes the slots in place.
+int am_reference_blas(SEXP state) {
+    return string_is(binding(state, s_host_blas_class), "reference") &&
+           !string_is(Rf_GetOption1(opt_blas), "optimized");
+}
+
+/* op = 0 (A B), 1 (A' B), 2 (A B'). Kernels consume the slots in place.
  * Matrix handles ambiguous vector promotions and nonconformable inputs. */
 SEXP am_cpu_product(SEXP state, SEXP x, SEXP y, SEXP op) {
     am_view a, b;
@@ -585,7 +626,7 @@ SEXP am_cpu_product(SEXP state, SEXP x, SEXP y, SEXP op) {
                 for (int i = 0; i < m; ++i)
                     for (int j = 0; j < n; ++j)
                         out[j * m + i] = tmp[i * n + j];
-            } else {
+            } else if (!am_blocked_product(state, a.data, b.data, out, m, n, k, ta, tb, 0)) {
                 F77_CALL(dgemm)(ta ? "T" : "N", tb ? "T" : "N", &m, &n, &k,
                                 &one, REAL_RO(a.data), &a.nr, REAL_RO(b.data), &b.nr,
                                 &zero, out, &m FCONE FCONE);

@@ -770,13 +770,12 @@ setAs("lgCMatrix", "adlgCMatrix", function(from) {
   )
 })
 setAs("adgeMatrix", "dgeMatrix", function(from) {
-  # Materialize authoritative host data first. A deferred adgeMatrix stores a
-  # rep(NaN, n) sentinel in @x, so reading from@x directly would silently return
-  # that sentinel (indistinguishable from genuine user NaN) instead of the real
-  # data. For dead-deferred objects this raises the standard non-serializable
-  # error rather than leaking NaN.
-  host <- amatrix_materialize_dense(from)
-  out <- new("dgeMatrix", x = host@x, Dim = host@Dim, Dimnames = host@Dimnames, factors = host@factors)
+  out <- .Call(am_cpu_materialize, .amatrix_state, from, TRUE)
+  if (is.null(out)) {
+    # Deferred or modified device data must be resolved before reading @x.
+    host <- amatrix_materialize_dense(from)
+    out <- new("dgeMatrix", x = host@x, Dim = host@Dim, Dimnames = host@Dimnames, factors = host@factors)
+  }
   attr(out, "amatrix_metadata") <- .amatrix_extract_metadata(from)
   out
 })
@@ -786,7 +785,10 @@ setAs("adlgeMatrix", "lgeMatrix", function(from) {
   out
 })
 setAs("adgCMatrix", "dgCMatrix", function(from) {
-  out <- new("dgCMatrix", i = from@i, p = from@p, Dim = from@Dim, Dimnames = from@Dimnames, x = from@x, factors = from@factors)
+  out <- .Call(am_cpu_materialize, .amatrix_state, from, TRUE)
+  if (is.null(out)) {
+    out <- new("dgCMatrix", i = from@i, p = from@p, Dim = from@Dim, Dimnames = from@Dimnames, x = from@x, factors = from@factors)
+  }
   attr(out, "amatrix_metadata") <- .amatrix_extract_metadata(from)
   out
 })

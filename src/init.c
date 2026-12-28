@@ -9,7 +9,6 @@ extern void am_host_matrix_init(DllInfo *dll);
 extern void am_gram_init(DllInfo *dll);
 extern SEXP am_deferred_placeholder(SEXP length);
 extern SEXP am_force_host(SEXP data);
-extern SEXP am_all_finite(SEXP x);
 extern SEXP am_scope_masked(SEXP inputs, SEXP keys);
 extern SEXP am_sinkhorn_validate(SEXP x);
 extern SEXP am_sinkhorn_host(SEXP x, SEXP initial, SEXP limit, SEXP tolerance, SEXP interval, SEXP floor_r);
@@ -43,6 +42,7 @@ static const R_CallMethodDef call_methods[] = {
   {"am_default_colMeans", (DL_FUNC) &am_default_colMeans, 1},
   {"am_cpu_columns", (DL_FUNC) &am_cpu_columns, 4},
   {"am_cpu_read", (DL_FUNC) &am_cpu_read, 3},
+  {"am_cpu_materialize", (DL_FUNC) &am_cpu_materialize, 3},
   {"am_host_matrix", (DL_FUNC) &am_host_matrix, 3},
   {"am_host_vector", (DL_FUNC) &am_host_vector, 1},
   {"am_scope_masked", (DL_FUNC) &am_scope_masked, 2},

@@ -30,12 +30,17 @@ SEXP am_default_rowMeans(SEXP x);
 SEXP am_default_colMeans(SEXP x);
 SEXP am_cpu_columns(SEXP state, SEXP x, SEXP j, SEXP drop);
 SEXP am_cpu_read(SEXP state, SEXP x, SEXP diagonal);
+SEXP am_cpu_materialize(SEXP state, SEXP x, SEXP checked);
 SEXP am_host_matrix(SEXP data, SEXP dim, SEXP names);
 SEXP am_host_vector(SEXP data);
 SEXP am_buffer_pool(void);
 SEXP am_buffer_stats(SEXP pool, SEXP clear);
 SEXP am_buffer_acquire(SEXP pool, R_xlen_t n);
 SEXP am_cpu_alloc(SEXP state, R_xlen_t n);
+SEXP am_all_finite(SEXP x);
+int am_reference_blas(SEXP state);
+int am_blocked_product(SEXP state, SEXP x, SEXP y, double *out,
+                       int m, int n, int k, int ta, int tb, int gram);
 SEXP am_dense_gram(SEXP state, SEXP data, SEXP dim, SEXP transpose);
 const double *am_gram_upper(SEXP x, int n);
 

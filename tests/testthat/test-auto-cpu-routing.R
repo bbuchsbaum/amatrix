@@ -206,6 +206,39 @@ test_that("managed uploads change the cold crossover only for the active registr
   }, backend = old, name = "mlx")
 })
 
+test_that("faster MLX transfers lower the crossover only when supported", {
+  state <- local_cold_routing()
+  old <- amatrix_test_backend(precision_modes = "fast")
+  attr(old$supports, "amatrix.mlx.managed_upload") <- TRUE
+  parallel <- old
+  attr(parallel$supports, "amatrix.mlx.parallel_upload") <- TRUE
+  ok <- function(x, y = NULL, op = "matmul") .amatrix_uncalibrated_ok(x, op, "mlx", y)
+  operand <- function(n, k = n) adgeMatrix(matrix(0, n, k), mode = "fast", backend = "mlx")
+  amatrix_with_test_backend({
+    x <- operand(1024L)
+    y <- operand(1024L)
+    g <- operand(1152L)
+    expect_false(ok(x, y))
+    expect_false(ok(g, op = "crossprod"))
+    amatrix_with_test_backend({
+      expect_null(state$cold_limits$matmul)
+      expect_true(ok(x, y))
+      expect_false(ok(x, op = "crossprod"))
+      expect_true(ok(g, op = "crossprod"))
+      expect_true(ok(g, op = "tcrossprod"))
+      # Inputs alone do not establish that a launch can pay for itself.
+      expect_false(ok(x, operand(1024L, 1L)))
+      # More work than the aligned 1024-square case, but an uneven last tile.
+      expect_false(ok(x, operand(1024L, 1031L)))
+      expect_true(ok(x, y))
+      withr::with_options(list(amatrix.uncalibrated_min_elements = 2^22), {
+        expect_false(ok(x, y))
+      })
+    }, backend = parallel, name = "mlx")
+    expect_false(ok(x, y))
+  }, backend = old, name = "mlx")
+})
+
 test_that("an unrelated device buffer does not disable CPU kernels for the session", {
   state <- local_cold_routing()
   calls <- new.env(parent = emptyenv())

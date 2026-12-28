@@ -501,6 +501,12 @@ amatrix_benchmark_report <- function(baseline_path = file.path("tools", "baselin
   }
   cached <- .amatrix_state$host_blas_class
   if (!is.null(cached)) return(cached)
+  out <- .amatrix_detect_host_blas()
+  .amatrix_state$host_blas_class <- out
+  out
+}
+
+.amatrix_detect_host_blas <- function() {
   paths <- c(
     tryCatch(unname(extSoftVersion()[["BLAS"]]), error = function(e) ""),
     tryCatch(La_library(), error = function(e) "")
@@ -511,9 +517,7 @@ amatrix_benchmark_report <- function(baseline_path = file.path("tools", "baselin
     "openblas|mkl|accelerate|veclib|libBLAS\\.dylib|blis|atlas|flexiblas|armpl|nvpl|essl",
     c(paths, resolved), ignore.case = TRUE
   ))
-  out <- if (optimized) "optimized" else "reference"
-  .amatrix_state$host_blas_class <- out
-  out
+  if (optimized) "optimized" else "reference"
 }
 
 .amatrix_uncalibrated_ok <- function(x, op, backend_name, y = NULL) {
@@ -530,6 +534,7 @@ amatrix_benchmark_report <- function(baseline_path = file.path("tools", "baselin
   if (!inherits(x, "adgeMatrix")) return(TRUE)
   check_shape <- FALSE
   managed <- FALSE
+  parallel_upload <- FALSE
   if (op %in% .amatrix_transfer_bound_ops) {
     min_elements <- Inf
   } else if (identical(.amatrix_host_blas_class(), "optimized")) {
@@ -540,7 +545,10 @@ amatrix_benchmark_report <- function(baseline_path = file.path("tools", "baselin
       check_shape <- op != "solve"
       managed <- check_shape && backend_name == "mlx" &&
         isTRUE(attr(.amatrix_state$backends$mlx$supports, "amatrix.mlx.managed_upload"))
-      min_elements <- max(min_elements, if (managed) 1250000 else 2097152)
+      parallel_upload <- managed &&
+        isTRUE(attr(.amatrix_state$backends$mlx$supports, "amatrix.mlx.parallel_upload"))
+      element_floor <- if (parallel_upload) 1e6 else if (managed) 1250000 else 2097152
+      min_elements <- max(min_elements, element_floor)
     }
   }
 
@@ -572,9 +580,16 @@ amatrix_benchmark_report <- function(baseline_path = file.path("tools", "baselin
   worth_upload <- min(m, k, n) > 1
   if (managed) {
     # M3 Max cold timings including the final host read. Require enough
-    # work both to launch and to cover the bytes moved (quality tracking 3.6).
+    # work both to launch and to cover the bytes moved (quality tracking 3.7).
     if (is.null(y)) work <- work / 2
-    worth_upload <- worth_upload && work >= max(1.05e9, 200 * transferred)
+    if (parallel_upload) {
+      # Unary Gram products upload once. Irregular binary shapes needed
+      # more work than multiples of 32 to beat the optimized host BLAS.
+      launch <- if (is.null(y)) 0.75e9 else if (any(c(m, k, n) %% 32 != 0)) 1.25e9 else 1.05e9
+      worth_upload <- worth_upload && work >= max(launch, 160 * transferred)
+    } else {
+      worth_upload <- worth_upload && work >= max(1.05e9, 200 * transferred)
+    }
   } else if (backend_name == "mlx") {
     # Older bridges copy both inputs a second time.
     worth_upload <- worth_upload && work >= 3e8 + 224 * transferred

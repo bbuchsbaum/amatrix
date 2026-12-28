@@ -16,7 +16,7 @@ static SEXP opt_capacity;
 static double capacity(void) {
     SEXP value = Rf_GetOption1(opt_capacity);
     if (value == R_NilValue) {
-#if defined(__APPLE__) && defined(__aarch64__)
+#if (defined(__APPLE__) && defined(__aarch64__)) || (defined(__linux__) && defined(__x86_64__))
         return 64 * MIB;
 #else
         return 0;

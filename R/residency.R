@@ -647,6 +647,8 @@ amatrix_materialize_dense <- function(x) {
 #'   \code{\link{amatrix_gc}}
 #' @export
 amatrix_materialize_host <- function(x) {
+  host <- .Call(am_cpu_materialize, .amatrix_state, x, FALSE)
+  if (!is.null(host)) return(host)
   if (inherits(x, "adgeMatrix")) {
     return(amatrix_materialize_dense(x))
   }

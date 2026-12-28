@@ -1,5 +1,44 @@
 # Compare public dispatch with the installed Matrix implementation. Shapes
 # straddle BLAS vector promotions, sparse panel widths and bitset boundaries.
+test_that("plain Matrix results keep storage, metadata and independent slots", {
+  for (m in list(matrix(numeric(), 0L, 3L),
+                 matrix(c(NA, 2, 0, 5, 0, -1), 3L,
+                        dimnames = list(letters[1:3], c("a", "b"))))) {
+    d <- new("dgeMatrix", Dim = dim(m), Dimnames = if (is.null(dimnames(m)))
+      list(NULL, NULL) else dimnames(m), x = as.double(m))
+    for (original in list(d, methods::as(d, "CsparseMatrix"))) {
+      x <- if (is(original, "dgCMatrix")) adgCMatrix(original, mode = "exact") else
+        adgeMatrix(original, mode = "exact")
+      host <- amatrix_materialize_host(x)
+      expect_identical(host, original)
+      out <- methods::as(x, class(original)[[1L]])
+      expect_identical(attr(out, "amatrix_metadata"), .amatrix_extract_metadata(x))
+      attr(out, "amatrix_metadata") <- NULL
+      expect_identical(out, original)
+      expect_true(validObject(out))
+      if (length(out@x)) {
+        out@x[1L] <- -33
+        host@x[1L] <- 22
+        host@Dimnames[[1L]][1L] <- "changed"
+        expect_identical(as.matrix(x), m)
+        expect_identical(as.matrix(original), m)
+        expect_identical(out@x[1L], -33)
+      }
+      x@factors <- list(retained = 3)
+      expect_identical(amatrix_materialize_host(x)@factors, x@factors)
+    }
+  }
+})
+
+test_that("explicit Matrix coercion still validates malformed slots", {
+  x <- adgeMatrix(matrix(as.double(1:6), 2L), mode = "exact")
+  s <- adgCMatrix(matrix(as.double(1:6), 2L), mode = "exact")
+  x@Dimnames <- list(NULL, "short")
+  expect_error(methods::as(x, "dgeMatrix"))
+  s@i[2L] <- 0L
+  expect_error(methods::as(s, "dgCMatrix"))
+})
+
 test_that("dense and compressed products preserve labels, shape and storage", {
   set.seed(932L)
   input <- function(m, n, label) {

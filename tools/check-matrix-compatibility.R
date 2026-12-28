@@ -163,6 +163,31 @@ stopifnot(is(wrapped, "adgeMatrix"), validObject(wrapped),
           identical(class(Matrix(as.matrix(M), sparse = FALSE)), class(M)))
 message("Scoped dense and sparse constructors matched Matrix")
 
+local({
+  d <- new("dgeMatrix", Dim = c(3L, 2L), x = c(NA, 2, 0, 5, 0, -1),
+           Dimnames = list(rows = letters[1:3], cols = LETTERS[1:2]))
+  for (original in list(d, as(d, "CsparseMatrix"))) {
+    sparse <- is(original, "dgCMatrix")
+    a <- if (sparse) adgCMatrix(original, mode = "exact") else adgeMatrix(original, mode = "exact")
+    host <- amatrix_materialize_host(a)
+    target <- class(original)[[1L]]
+    plain <- as(a, target)
+    stopifnot(identical(host, original), validObject(plain),
+              identical(attr(plain, "amatrix_metadata"),
+                        getFromNamespace(".amatrix_extract_metadata", "amatrix")(a)))
+    attr(plain, "amatrix_metadata") <- NULL
+    stopifnot(identical(plain, original))
+    plain@x[1L] <- -33
+    host@x[1L] <- 22
+    host@Dimnames[[1L]][1L] <- "changed"
+    stopifnot(identical(amatrix_materialize_host(a), original), is.na(original@x[1L]),
+              identical(plain@x[1L], -33), identical(original@Dimnames[[1L]], letters[1:3]))
+    if (sparse) a@i[2L] <- 0L else a@Dimnames <- list(NULL, "short")
+    stopifnot(inherits(try(as(a, target), silent = TRUE), "try-error"))
+  }
+})
+message("Checked dense and sparse host coercions, independent writes and invalid slots")
+
 existing <- with_amatrix(policy = "cpu", precision = "strict", wrap = c("M", "S", "b"), code = {
   stopifnot(is(M, "adgeMatrix"), is(S, "adgCMatrix"), is(b, "adgeMatrix"),
             validObject(M), validObject(S), validObject(b))
@@ -308,6 +333,26 @@ for (f in list(crossprod, tcrossprod, function(x) x %*% x, function(x) crossprod
             identical(y@i, x@i), identical(y@x, x@x^2))
 }
 message("Dense Gram and 100000-by-100000 compressed sparse checks passed")
+
+# Exercise the portable reference-BLAS route even on optimized runners.
+local({
+  state <- get(".amatrix_state", envir = asNamespace("amatrix"))
+  old <- state$host_blas_class
+  on.exit(state$host_blas_class <- old)
+  state$host_blas_class <- "reference"
+  make <- function(x) adgeMatrix(x, mode = "exact")
+  a <- matrix(rnorm(133L * 257L), 133L)
+  b <- matrix(rnorm(257L * 131L), 257L)
+  x <- make(a)
+  y <- make(b)
+  compare(x %*% y, host(x) %*% host(y))
+  compare(crossprod(make(t(a)), y), crossprod(host(make(t(a))), host(y)))
+  compare(tcrossprod(x, make(t(b))), tcrossprod(host(x), host(make(t(b)))))
+  compare(crossprod(x), crossprod(host(x)))
+  compare(tcrossprod(x), tcrossprod(host(x)))
+  stopifnot(identical(as.matrix(x), a), identical(as.matrix(y), b))
+})
+message("Blocked double products and partial panels matched Matrix")
 
 # The narrow product uses ordinary double BLAS with transposed operands.
 # Exercise its column-major layout even on machines with a different BLAS.

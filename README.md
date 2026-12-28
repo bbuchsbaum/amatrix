@@ -161,7 +161,13 @@ in-place write through a resident handle, read the updated object with
 `as.matrix()` or `amatrix_materialize_host()`. A raw slot can still contain
 the previous host data.
 
-On Apple Silicon, CPU kernels can reuse up to 64 MiB of idle output
+For dense products and Gram matrices, amatrix uses the optimized BLAS
+linked to R when it recognizes one. On reference BLAS builds, finite
+double products with all dimensions at least 32 use a blocked CPU kernel.
+If R uses an optimized library under a generic filename, set
+`options(amatrix.host_blas = "optimized")` to keep using it.
+
+On Apple Silicon and x86-64 Linux, CPU kernels can reuse up to 64 MiB of idle output
 storage after garbage collection. Check `amatrix_memory_stats()$cpu_workspace`,
 release idle storage with `amatrix_gc()`, or disable reuse with
 `options(amatrix.cpu_workspace_mb = 0)`.

@@ -41,3 +41,19 @@ test_that("large uploads own their data until the last MLX view is read", {
     expect_equal(as.numeric(view), as.numeric(expected), tolerance = 1e-6)
   }
 })
+
+test_that("large contiguous transfers round-trip all stripes and the final partial page", {
+  skip_if_not(amatrix_mlx_is_available(), "MLX GPU unavailable")
+  b <- amatrix_mlx_backend()
+  key <- "striped-roundtrip"
+  on.exit(b$resident_drop(key), add = TRUE)
+  for (n in c(1023L, 1024L, 1025L, 2049L)) {
+    # Exact float32 values expose missing rows or transposes without a tolerance.
+    x <- matrix(as.double(seq_len(n * 768L)), n, 768L)
+    b$resident_store(key, x)
+    view <- b$resident_view(key, dim(x))
+    expect_identical(b$resident_materialize(key), x)
+    b$resident_drop(key)
+    expect_identical(as.vector(view), as.vector(x))
+  }
+})

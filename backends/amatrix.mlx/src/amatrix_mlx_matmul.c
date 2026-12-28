@@ -15,6 +15,10 @@
 #include <mlx/c/linalg.h>
 #include <limits.h>
 #include <unistd.h>
+#if defined(__APPLE__) && defined(__aarch64__)
+#include <dispatch/dispatch.h>
+#define MLX_PARALLEL_COPY
+#endif
 
 extern bool amatrix_mlx_has_device(void);
 
@@ -247,10 +251,70 @@ static void copy_r_to_row_major_float(float* restrict out, const double* in, int
   }
 }
 
+#ifdef MLX_PARALLEL_COPY
+/* Resolve the MLX/R buffers on the main thread before dispatch. Workers
+ * convert only their own contiguous stripe. dispatch_apply_f returns
+ * after the last write, before either buffer changes ownership. */
+struct copy_range {
+  const void *from;
+  void *to;
+  size_t n, parts;
+};
+static void narrow_block(void *context, size_t part) {
+  const struct copy_range *range = context;
+  const double *restrict src = range->from;
+  float *restrict dst = range->to;
+  size_t first = part * range->n / range->parts;
+  size_t end = (part + 1) * range->n / range->parts;
+  for (size_t i = first; i < end; ++i) dst[i] = (float)src[i];
+}
+
+static void widen_block(void *context, size_t part) {
+  const struct copy_range *range = context;
+  const float *restrict src = range->from;
+  double *restrict dst = range->to;
+  size_t first = part * range->n / range->parts;
+  size_t end = (part + 1) * range->n / range->parts;
+  for (size_t i = first; i < end; ++i) dst[i] = src[i];
+}
+
+static size_t copy_parts(size_t n) {
+  /* Keep small copies serial. M3 Max transfer timings level off at eight
+   * stripes. Respect the core limit during package checks. */
+  if (n < 786432 || getenv("_R_CHECK_LIMIT_CORES_")) return 1;
+  size_t jobs = n / 196608;
+  return jobs < 8 ? jobs : 8;
+}
+#endif
+
+static void narrow_values(float *restrict out, const double *restrict in, size_t count) {
+#ifdef MLX_PARALLEL_COPY
+  size_t parts = copy_parts(count);
+  if (parts > 1) {
+    struct copy_range range = {in, out, count, parts};
+    dispatch_apply_f(parts, DISPATCH_APPLY_AUTO, &range, narrow_block);
+    return;
+  }
+#endif
+  for (size_t i = 0; i < count; ++i) out[i] = (float)in[i];
+}
+
+static void widen_values(double *restrict out, const float *restrict in, size_t count) {
+#ifdef MLX_PARALLEL_COPY
+  size_t parts = copy_parts(count);
+  if (parts > 1) {
+    struct copy_range range = {in, out, count, parts};
+    dispatch_apply_f(parts, DISPATCH_APPLY_AUTO, &range, widen_block);
+    return;
+  }
+#endif
+  for (size_t i = 0; i < count; ++i) out[i] = in[i];
+}
+
 static void copy_mlx_to_r(double* restrict out, const float* in,
                           int nrow, int ncol, size_t rs, size_t cs) {
   if (rs == 1 && (cs == (size_t)nrow || ncol == 1)) {
-    for (size_t i = 0; i < (size_t)nrow * ncol; ++i) out[i] = in[i];
+    widen_values(out, in, (size_t)nrow * ncol);
     return;
   }
   for (size_t base = 0; base < ncol; base += 16) {
@@ -975,14 +1039,14 @@ static mlx_array amatrix_mlx_matrix_from_r_layout(SEXP x, bool column_major) {
       if ((capacity == size || capacity <= INT_MAX) &&
           posix_memalign(&aligned, (size_t) page, capacity * sizeof(float)) == 0) {
         float *values = aligned;
-        for (size_t i = 0; i < size; ++i) values[i] = (float) data[i];
+        narrow_values(values, data, size);
         return amatrix_mlx_upload(values, shape, size, capacity);
       }
     }
   }
   float* buffer = (float*) R_alloc(size, sizeof(float));
   if (column_major) {
-    for (size_t i = 0; i < size; ++i) buffer[i] = (float) data[i];
+    narrow_values(buffer, data, size);
   } else {
     copy_r_to_row_major_float(buffer, data, nrow, ncol);
   }
