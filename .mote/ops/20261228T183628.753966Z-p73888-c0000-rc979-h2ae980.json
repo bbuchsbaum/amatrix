@@ -1,0 +1,1 @@
+{"actor":"bbuchsbaum","entity":"bd-01MAYZ0NJQ86BPEC1CPZDT34E7","kind":"reserve_open","mode":"exclusive","op":"20261228T183628.753966Z-p73888-c0000-rc979-h2ae980","paths":["R/residency.R","tests/testthat/test-regression-gram-live-neighbor.R"],"reservation_id":"rv-01MAYZ13PHA71CSEG1FMM6YE4R","ts":"2026-12-28T18:36:28.753966Z","ttl_s":10800,"v":2}

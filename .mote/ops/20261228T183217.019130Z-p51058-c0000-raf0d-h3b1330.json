@@ -1,0 +1,1 @@
+{"actor":"bbuchsbaum","entity":"bd-01MAV1K0K3181CT9RTDHWDCSRN","kind":"reserve_open","mode":"exclusive","op":"20261228T183217.019130Z-p51058-c0000-raf0d-h3b1330","paths":["R/core-ops.R","R/zzz.R","src/cpu_fast.c","src/cpu_fast.h","src/init.c","tests/testthat/test-tiny-cpu.R"],"reservation_id":"rv-01MAYYSDVTVAHVXNA1SFDZH2ZV","ts":"2026-12-28T18:32:17.019130Z","ttl_s":3600,"v":2}

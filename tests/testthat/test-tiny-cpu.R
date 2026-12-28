@@ -66,6 +66,9 @@ test_that("summary and scalar operations keep missing-value and recycling rules"
     a <- make(x, mode = "exact")
     h <- amatrix_materialize_host(a)
     for (fun in list(rowSums, colSums, rowMeans, colMeans)) {
+      # An omitted na.rm takes the one-argument native entry, including
+      # the fallback for non-finite values.
+      expect_identical(fun(a), fun(h))
       for (remove in c(FALSE, TRUE)) {
         z <- fun(a, na.rm = remove)
         ref <- fun(h, na.rm = remove)

@@ -9,6 +9,10 @@
 .amatrix_make_finalizer_env <- function(object_id) {
   e <- new.env(hash = FALSE, parent = emptyenv())
   e$object_id <- object_id
+  # Callers have just allocated a new id. A pre-existing device binding
+  # belongs to another object. The next upload invalidates this token.
+  generation <- .amatrix_state$residency_generation
+  if (!is.null(generation)) e$host_only <- generation
   e
 }
 
@@ -90,7 +94,8 @@
 }
 
 .amatrix_resident_entry <- function(x) {
-  if (is.null(.amatrix_state$residency_generation)) return(NULL)
+  generation <- .amatrix_state$residency_generation
+  if (is.null(generation)) return(NULL)
   object_key <- .amatrix_object_key(x)
   if (is.null(object_key)) {
     return(NULL)
@@ -101,7 +106,7 @@
     # are released. The token loses identity across serialization.
     env <- x@finalizer_env
     if (identical(env$object_id, x@object_id)) {
-      env$host_only <- .amatrix_state$residency_generation
+      env$host_only <- generation
     }
   }
   entry

@@ -18,7 +18,8 @@
     F(residency_generation) F(host_only) F(src_id) F(cache_state) F(modified) \
     F(dense_prototype) F(sparse_prototype) F(default_policy) F(cold_limits) F(cpu_buffers) \
     F(calibration) F(calibration_absent_key) F(host_blas_class) \
-    F(product_labels) F(matmul) F(crossprod) F(tcrossprod) F(ewise) F(rowSums) F(colSums)
+    F(product_labels) F(matmul) F(crossprod) F(tcrossprod) F(ewise) F(rowSums) F(colSums) \
+    F(margin_fallback) F(resident_entry)
 
 #define DECLARE(name) static SEXP s_##name;
 AM_SYMBOLS(DECLARE)
@@ -170,13 +171,38 @@ static int below_limit(SEXP state, SEXP obj, SEXP op, SEXP y) {
     return 1;
 }
 
+/* The registry and fallback handlers take the already evaluated object. */
+static SEXP call_matrix_handler(SEXP fn, SEXP x) {
+    if (TYPEOF(fn) != CLOSXP) Rf_error("invalid amatrix handler");
+    PROTECT(fn);
+    SEXP arg = PROTECT(Rf_lang2(R_QuoteSymbol, x));
+    SEXP call = PROTECT(Rf_lang2(fn, arg));
+    SEXP ans = Rf_eval(call, R_BaseEnv);
+    UNPROTECT(3);
+    return ans;
+}
+
 /* Trust a cached registry miss only for the same id and generation. A
  * transpose may still refer to a live source, so leave it to the planner. */
-static int host_only(SEXP x, SEXP generation) {
+static int host_only(SEXP state, SEXP x, SEXP generation) {
     SEXP env = Rf_getAttrib(x, s_finalizer_env);
-    return binding(env, s_host_only) == generation &&
-        string_is(Rf_getAttrib(x, s_src_id), "") &&
-        R_compute_identical(binding(env, s_object_id), Rf_getAttrib(x, s_object_id), 0);
+    if (TYPEOF(env) != ENVSXP || !string_is(Rf_getAttrib(x, s_src_id), "") ||
+        !R_compute_identical(binding(env, s_object_id), Rf_getAttrib(x, s_object_id), 0))
+        return 0;
+    if (binding(env, s_host_only) == generation) return 1;
+    /* An intervening upload might belong to an alias or to another
+     * matrix. Reuse the registry's lookup and cache a confirmed miss
+     * before a general method would materialize a compact Gram result. */
+    if (binding(env, s_cache_state) != R_NilValue ||
+        !(Rf_inherits(x, "adgeMatrix") || Rf_inherits(x, "adgCMatrix"))) return 0;
+    SEXP lookup = binding(state, s_resident_entry);
+    if (TYPEOF(lookup) != CLOSXP) return 0;
+    PROTECT(generation);
+    int miss = call_matrix_handler(lookup, x) == R_NilValue &&
+        binding(env, s_host_only) == generation &&
+        binding(state, s_residency_generation) == generation;
+    UNPROTECT(1);
+    return miss;
 }
 
 /* The two CPU references are identical pointers only until the registry is
@@ -192,8 +218,8 @@ static int builtin_cpu(SEXP state, SEXP obj, SEXP op, SEXP y, const am_view *a) 
     /* Even a copy of an object can have a live binding under its id. */
     SEXP generation = binding(state, s_residency_generation);
     if (generation != R_NilValue) {
-        if (TYPEOF(generation) != ENVSXP || !host_only(obj, generation) ||
-            (obj != y && Rf_isS4(y) && !host_only(y, generation))) return 0;
+        if (TYPEOF(generation) != ENVSXP || !host_only(state, obj, generation) ||
+            (obj != y && Rf_isS4(y) && !host_only(state, y, generation))) return 0;
     }
     /* Host reads and column extraction have no device implementation. */
     if (a == NULL || cpu_first(obj)) return 1;
@@ -290,6 +316,10 @@ static SEXP wrap(SEXP state, SEXP data, SEXP dim, SEXP names, SEXP i, SEXP p,
     SEXP id = PROTECT(am_object_id(state));
     SEXP env = PROTECT(R_NewEnv(R_EmptyEnv, FALSE, 0));
     Rf_defineVar(s_object_id, id, env);
+    /* As in .amatrix_make_finalizer_env, the freshly minted id cannot
+     * own a pre-existing binding. An upload changes the generation. */
+    SEXP generation = binding(state, s_residency_generation);
+    if (TYPEOF(generation) == ENVSXP) Rf_defineVar(s_host_only, generation, env);
     Rf_setAttrib(result, s_object_id, id);
     Rf_setAttrib(result, s_finalizer_env, env);
     Rf_setAttrib(result, s_preferred_backend, preferred);
@@ -561,10 +591,8 @@ static void column_sums(double *restrict out, const double *x, int m, int n) {
 
 /* op = 0 rowSums, 1 colSums, 2 rowMeans, 3 colMeans. Leave missing-value
  * rules, empty means and sparseResult to the installed Matrix methods. */
-SEXP am_cpu_reduce(SEXP state, SEXP x, SEXP op) {
+static SEXP cpu_reduce(SEXP state, SEXP x, int kind) {
     am_view a;
-    if (TYPEOF(op) != INTSXP || XLENGTH(op) != 1) return R_NilValue;
-    int kind = INTEGER(op)[0];
     if (kind < 0 || kind > 3 || !view(x, &a) || !a.nr || !a.nc ||
         !builtin_cpu(state, x, (kind & 1) ? s_colSums : s_rowSums, R_NilValue, &a)) return R_NilValue;
     int cols = kind & 1, len = cols ? a.nc : a.nr, count = cols ? a.nr : a.nc;
@@ -643,6 +671,58 @@ SEXP am_cpu_reduce(SEXP state, SEXP x, SEXP op) {
     UNPROTECT(1);
     return ans;
 }
+
+SEXP am_cpu_reduce(SEXP state, SEXP x, SEXP op) {
+    if (TYPEOF(op) != INTSXP || XLENGTH(op) != 1) return R_NilValue;
+    return cpu_reduce(state, x, INTEGER(op)[0]);
+}
+
+/* The one-argument methods avoid passing state and a selector through R
+ * on every call. Keep the namespace's state weakly, never a copy of the
+ * CPU backend, its eligibility or any operand. Recheck all of them above. */
+static SEXP margin_ref = NULL;
+
+SEXP am_margin_context(SEXP state, SEXP active) {
+    if (TYPEOF(state) != ENVSXP || TYPEOF(active) != LGLSXP || XLENGTH(active) != 1 ||
+        LOGICAL(active)[0] == NA_LOGICAL)
+        Rf_error("invalid amatrix margin context");
+    int current = margin_ref && R_WeakRefKey(margin_ref) == state;
+    if (LOGICAL(active)[0] == TRUE) {
+        if (current) return R_NilValue;
+        SEXP ref = PROTECT(R_MakeWeakRef(state, R_NilValue, R_NilValue, FALSE));
+        R_PreserveObject(ref);
+        if (margin_ref) R_ReleaseObject(margin_ref);
+        margin_ref = ref;
+        UNPROTECT(1);
+    } else if (current) {
+        R_ReleaseObject(margin_ref);
+        margin_ref = NULL;
+    }
+    return R_NilValue;
+}
+
+static SEXP default_reduce(SEXP x, int kind) {
+    SEXP state = PROTECT(margin_ref ? R_WeakRefKey(margin_ref) : R_NilValue);
+    if (state == R_NilValue) Rf_error("amatrix is no longer loaded");
+    SEXP ans = cpu_reduce(state, x, kind);
+    if (ans != R_NilValue) {
+        UNPROTECT(1);
+        return ans;
+    }
+
+    /* The full planner handles devices, empty means and non-finite data. */
+    SEXP fns = PROTECT(binding(state, s_margin_fallback));
+    if (TYPEOF(fns) != VECSXP || XLENGTH(fns) != 4)
+        Rf_error("invalid amatrix margin handlers");
+    ans = call_matrix_handler(VECTOR_ELT(fns, kind), x);
+    UNPROTECT(2);
+    return ans;
+}
+
+SEXP am_default_rowSums(SEXP x)  { return default_reduce(x, 0); }
+SEXP am_default_colSums(SEXP x)  { return default_reduce(x, 1); }
+SEXP am_default_rowMeans(SEXP x) { return default_reduce(x, 2); }
+SEXP am_default_colMeans(SEXP x) { return default_reduce(x, 3); }
 
 /* A NULL request asks for a base matrix. A logical asks for its diagonal
  * with or without names. Leave ambiguous partial labels to Matrix. */

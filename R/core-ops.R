@@ -55,7 +55,8 @@ am_tcrossprod <- function(x, y = NULL, ...) {
 # parameters nor evaluation of their promises. Preserve Matrix's extra
 # arguments (notably sparseResult) on the general path.
 .amatrix_rowSums <- function(x, na.rm = FALSE, dims = 1L, ...) {
-  if (nargs() == 1L || (!...length() && identical(na.rm, FALSE) && identical(dims, 1L))) {
+  if (nargs() == 1L) return(.Call(am_default_rowSums, x))
+  if (!...length() && identical(na.rm, FALSE) && identical(dims, 1L)) {
     value <- .Call(am_cpu_reduce, .amatrix_state, x, 0L)
     if (!is.null(value)) return(value)
   } else if (...length()) {
@@ -65,7 +66,8 @@ am_tcrossprod <- function(x, y = NULL, ...) {
 }
 
 .amatrix_colSums <- function(x, na.rm = FALSE, dims = 1L, ...) {
-  if (nargs() == 1L || (!...length() && identical(na.rm, FALSE) && identical(dims, 1L))) {
+  if (nargs() == 1L) return(.Call(am_default_colSums, x))
+  if (!...length() && identical(na.rm, FALSE) && identical(dims, 1L)) {
     value <- .Call(am_cpu_reduce, .amatrix_state, x, 1L)
     if (!is.null(value)) return(value)
   } else if (...length()) {
@@ -75,7 +77,8 @@ am_tcrossprod <- function(x, y = NULL, ...) {
 }
 
 .amatrix_rowMeans <- function(x, na.rm = FALSE, dims = 1L, ...) {
-  if (nargs() == 1L || (!...length() && identical(na.rm, FALSE) && identical(dims, 1L))) {
+  if (nargs() == 1L) return(.Call(am_default_rowMeans, x))
+  if (!...length() && identical(na.rm, FALSE) && identical(dims, 1L)) {
     value <- .Call(am_cpu_reduce, .amatrix_state, x, 2L)
     if (!is.null(value)) return(value)
   } else if (...length()) {
@@ -85,7 +88,8 @@ am_tcrossprod <- function(x, y = NULL, ...) {
 }
 
 .amatrix_colMeans <- function(x, na.rm = FALSE, dims = 1L, ...) {
-  if (nargs() == 1L || (!...length() && identical(na.rm, FALSE) && identical(dims, 1L))) {
+  if (nargs() == 1L) return(.Call(am_default_colMeans, x))
+  if (!...length() && identical(na.rm, FALSE) && identical(dims, 1L)) {
     value <- .Call(am_cpu_reduce, .amatrix_state, x, 3L)
     if (!is.null(value)) return(value)
   } else if (...length()) {

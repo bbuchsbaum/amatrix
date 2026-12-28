@@ -16,9 +16,21 @@ test_that("unloading the installed extension leaves Matrix dispatch intact", {
            x + 1, s %*% x, as.matrix(crossprod(x)), solve(s, c(1, 4, 6)))
     }
     ref <- probe()
+    data <- matrix(seq_len(6) + 0, 3L)
     for (i in 1:2) {
       suppressPackageStartupMessages(library(amatrix))
       stopifnot(identical(probe(), ref))
+      a <- adgeMatrix(data, mode = "exact")
+      gc()
+      stopifnot(identical(colMeans(a), base::colMeans(data)))
+      # The native entry must read the current registry after both a
+      # namespace reload and a backend replacement within the session.
+      backend <- amatrix_test_backend()
+      amatrix_register_backend("cpu", backend, overwrite = TRUE)
+      gc()
+      stopifnot(identical(rowSums(a), base::rowSums(data)),
+                identical(colMeans(a), base::colMeans(data)),
+                identical(backend$calls$rowSums, 1L), identical(backend$calls$colSums, 1L))
       detach("package:amatrix", unload = TRUE, character.only = TRUE)
       stopifnot(!"amatrix" %in% loadedNamespaces(), identical(probe(), ref))
     }

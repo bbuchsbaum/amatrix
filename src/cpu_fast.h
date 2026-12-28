@@ -23,6 +23,11 @@ SEXP am_adopt_checked(SEXP state, SEXP data, SEXP dim, SEXP names, SEXP factors,
 SEXP am_cpu_product(SEXP state, SEXP x, SEXP y, SEXP op);
 SEXP am_cpu_arith(SEXP state, SEXP x, SEXP y, SEXP op);
 SEXP am_cpu_reduce(SEXP state, SEXP x, SEXP op);
+SEXP am_margin_context(SEXP state, SEXP active);
+SEXP am_default_rowSums(SEXP x);
+SEXP am_default_colSums(SEXP x);
+SEXP am_default_rowMeans(SEXP x);
+SEXP am_default_colMeans(SEXP x);
 SEXP am_cpu_columns(SEXP state, SEXP x, SEXP j, SEXP drop);
 SEXP am_cpu_read(SEXP state, SEXP x, SEXP diagonal);
 SEXP am_host_matrix(SEXP data, SEXP dim, SEXP names);

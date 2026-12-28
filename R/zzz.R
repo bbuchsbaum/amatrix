@@ -75,12 +75,17 @@
   .amatrix_state$product_labels <- !is.null(names(Matrix::crossprod(probe)@Dimnames))
   .amatrix_state$cold_limits <- new.env(hash = FALSE, parent = emptyenv())
   .amatrix_state$cpu_buffers <- .Call(am_buffer_pool)
+  .amatrix_state$resident_entry <- .amatrix_resident_entry
   .amatrix_state$policies <- .amatrix_valid_policies
   .amatrix_state$precisions <- .amatrix_valid_precisions
   .amatrix_state$dense_prototype <- new("adgeMatrix")
   .amatrix_state$sparse_prototype <- new("adgCMatrix")
   .amatrix_cache_init()
   .amatrix_register_cpu_backend_on_load()
+  .amatrix_state$margin_fallback <- list(
+    .am_rowsums_impl, .am_colsums_impl, .am_rowmeans_impl, .am_colmeans_impl
+  )
+  .Call(am_margin_context, .amatrix_state, TRUE)
 }
 
 # TRUE when the user has asked for a silent attach, via either
@@ -201,6 +206,7 @@
 # introduced by amatrix belong to this unload. This also applies to inherited
 # methods merged by R into a table where we add a new signature.
 .onUnload <- function(libpath) {
+  .Call(am_margin_context, .amatrix_state, FALSE)
   ns <- environment(.onUnload)
   for (key in .amatrix_state$matrix_tables) {
     local <- ns[[key]]
