@@ -822,7 +822,7 @@ am_block_lanczos <- function(A,
     A <- adgeMatrix(A, mode = mode, backend = backend)
   }
 
-  if (!.amatrix_host_slot_stale(A) && any(!is.finite(A@x))) {
+  if (!.amatrix_host_slot_stale(A) && !.amatrix_all_finite(A@x)) {
     stop("A must not contain NA, NaN or infinite values", call. = FALSE)
   }
   if (!is.numeric(tol) || length(tol) != 1L || is.na(tol) || tol < 0) {

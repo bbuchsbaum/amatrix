@@ -2950,8 +2950,6 @@ am_set_dimnames <- function(x, value) {
   if (!(inherits(x, c("aMatrix", "Matrix")) || is.matrix(x))) {
     stop("x must be a matrix-like object", call. = FALSE)
   }
-  if (inherits(x, c("adgeMatrix", "adgCMatrix")))
-    x <- amatrix_materialize_host(x)
   if (!is.matrix(x)) x <- as.matrix(x)
   if (length(dim(x)) != 2L) {
     stop("x must be a matrix-like object", call. = FALSE)
@@ -2965,7 +2963,7 @@ am_set_dimnames <- function(x, value) {
 
 .am_metric_checked_matrix <- function(x, name) {
   mat <- .am_as_double_matrix(x)
-  if (anyNA(mat) || any(!is.finite(mat))) {
+  if (!.amatrix_all_finite(mat)) {
     stop(sprintf("%s must contain only finite non-missing values", name), call. = FALSE)
   }
   mat

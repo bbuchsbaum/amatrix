@@ -9,6 +9,7 @@ extern void am_host_matrix_init(DllInfo *dll);
 extern void am_gram_init(DllInfo *dll);
 extern SEXP am_deferred_placeholder(SEXP length);
 extern SEXP am_force_host(SEXP data);
+extern SEXP am_all_finite(SEXP x);
 extern SEXP amatrix_block_reorth_bridge(SEXP z, SEXP basis, SEXP return_projection);
 extern SEXP amatrix_block_reorth_prefix_bridge(SEXP z, SEXP basis, SEXP basis_cols, SEXP return_projection);
 extern SEXP amatrix_block_thin_qr_bridge(SEXP z);
@@ -22,6 +23,7 @@ static const R_CallMethodDef call_methods[] = {
   {"am_buffer_pool", (DL_FUNC) &am_buffer_pool, 0},
   {"am_buffer_stats", (DL_FUNC) &am_buffer_stats, 2},
   {"am_deferred_placeholder", (DL_FUNC) &am_deferred_placeholder, 1},
+  {"am_all_finite", (DL_FUNC) &am_all_finite, 1},
   {"am_force_host", (DL_FUNC) &am_force_host, 1},
   {"am_sparse_segment_sum_c", (DL_FUNC) &am_sparse_segment_sum_c, 6},
   {"am_object_id", (DL_FUNC) &am_object_id, 1},

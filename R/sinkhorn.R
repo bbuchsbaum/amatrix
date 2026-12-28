@@ -110,7 +110,7 @@ am_sinkhorn <- function(
   }
 
   if (inherits(A, "adgeMatrix")) {
-    host <- as.matrix(amatrix_materialize_host(A))
+    host <- as.matrix(A)
     .amatrix_sinkhorn_validate_host(host)
     return(list(
       host = host,
@@ -164,7 +164,7 @@ am_sinkhorn <- function(
   if (!identical(nrow(host), ncol(host))) {
     stop("sinkhorn() currently requires a square matrix", call. = FALSE)
   }
-  if (anyNA(host) || any(!is.finite(host))) {
+  if (!.amatrix_all_finite(host)) {
     stop("A must contain only finite non-missing values", call. = FALSE)
   }
   if (any(host < 0)) {

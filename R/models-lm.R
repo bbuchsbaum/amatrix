@@ -47,23 +47,19 @@
   .amatrix_model_dense_arg(y, template = template)
 }
 
+.amatrix_all_finite <- function(x) {
+  if (is.double(x) && !is.object(x)) return(.Call(am_all_finite, x))
+  all(is.finite(x))
+}
+
 .amatrix_model_all_finite <- function(x) {
   if (inherits(x, "adgeMatrix")) {
-    if (.amatrix_host_slot_stale(x)) {
-      return(all(is.finite(as.matrix(amatrix_materialize_host(x)))))
-    }
-    return(all(is.finite(x@x)))
+    if (.amatrix_host_slot_stale(x)) x <- amatrix_materialize_host(x)
+    return(.amatrix_all_finite(x@x))
   }
-
-  if (inherits(x, "adgCMatrix")) {
-    return(all(is.finite(x@x)))
-  }
-
-  if (inherits(x, "aMatrix")) {
-    return(all(is.finite(as.matrix(amatrix_materialize_host(x)))))
-  }
-
-  all(is.finite(as.matrix(x)))
+  if (inherits(x, "adgCMatrix")) return(.amatrix_all_finite(x@x))
+  if (inherits(x, "aMatrix")) x <- amatrix_materialize_host(x)
+  .amatrix_all_finite(as.matrix(x))
 }
 
 .amatrix_validate_model_finite <- function(x, arg_name) {
