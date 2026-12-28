@@ -10,7 +10,7 @@
 #' are also available, including \code{.bdiag} and \code{.sparseDiagonal}.
 #' Their signatures and availability follow the installed version.
 #'
-#' The version query, triplet aggregation, factor expansion and permutation
+#' The version query, scaling, triplet aggregation, factor expansion and permutation
 #' helpers are re-exported when supplied by the installed Matrix version.
 #' The installed version also determines whether \code{qr.X} has a sparse
 #' method and whether \code{uniqTsparse} is deprecated. Prefer
@@ -47,9 +47,12 @@
 #' @aliases all.equal format head tail image print toeplitz unname update zapsmall diag<-
 #' @rawNamespace exportPattern("^(qr[.]X|uniqTsparse|cBind|rBind|Matrix[.]Version|aggregateT|asUniqueT|isUniqueT)$")
 #' @rawNamespace exportPattern("^(expand1|expand2|asPerm|invertPerm|isPerm|signPerm)$")
+#' @rawNamespace exportPattern("^(rowScale|colScale|dimScale)$")
+#' @rawNamespace exportPattern("^[.](CR2RC|CR2T|M2diag|M2sym|M2tri|T2CR|tCR2RC|diagN2U)$")
+#' @rawNamespace exportPattern("^[.](dense2(g|kind|m|sparse|v)|diag2(dense|sparse)|m2(dense|sparse)|sparse2(dense|g|kind|m|v))$")
 #' @rawNamespace exportPattern("^([.]M2C|[.]M2R|[.]M2T|[.]M2gen|[.]M2kind|[.]M2m|[.]M2packed|[.]M2unpacked|[.]M2v|[.]ind2dense|[.]ind2sparse|[.]tCRT|[.]M2V|[.]m2V)$")
 #' @rawNamespace exportPattern("^[.]__C__(BunchKaufmanFactorization|QR|SchurFactorization|copMatrix|ndiMatrix|pcorMatrix|xsparseVector)$")
-#' @rawNamespace exportPattern("^[.]__T__(all|any|prod|sum|as[.]complex|expand[12]|qr[.]X):")
+#' @rawNamespace exportPattern("^[.]__T__(all|any|prod|sum|as[.]complex|expand[12]|is[.]nan|qr[.]X):")
 #' @aliases qr.X
 #' @importFrom Matrix is.null.DN c.sparseVector
 #' @export is.null.DN c.sparseVector
@@ -79,8 +82,8 @@
 #' @importFrom Matrix condest qrR updown readHB dmperm diagN2U diagU2N isLDL onenormest Hilbert
 #' @export condest qrR updown readHB dmperm diagN2U diagU2N isLDL onenormest Hilbert
 #' @aliases condest qrR updown readHB dmperm diagN2U diagU2N isLDL onenormest Hilbert
-#' @importFrom Matrix rowScale colScale dimScale fac2Sparse facmul mat2triplet anyDuplicatedT
-#' @export rowScale colScale dimScale fac2Sparse facmul mat2triplet anyDuplicatedT
+#' @importFrom Matrix fac2Sparse facmul mat2triplet anyDuplicatedT
+#' @export fac2Sparse facmul mat2triplet anyDuplicatedT
 #' @aliases rowScale colScale dimScale fac2Sparse facmul mat2triplet anyDuplicatedT
 #' @importFrom Matrix qr2rankMatrix invPerm MatrixClass T2graph graph2T
 #' @export qr2rankMatrix invPerm MatrixClass T2graph graph2T
@@ -97,22 +100,16 @@
 #' The package follows the Matrix release installed alongside it. Some
 #' releases rename or retire low-level conversions and factorization classes.
 #' Use \code{getNamespaceExports("Matrix")} to check availability.
-#' @rawNamespace importFrom(Matrix,..2dge,.C2nC,.CR2RC,.CR2T,.M2diag,.M2sym,.M2tri,.SuiteSparse_version,.T2CR)
-#' @rawNamespace export(..2dge,.C2nC,.CR2RC,.CR2T,.M2diag,.M2sym,.M2tri,.SuiteSparse_version,.T2CR)
-#' @rawNamespace importFrom(Matrix,.T2Cmat,.asmatrix,.bdiag,.dense2g,.dense2kind,.dense2m,.dense2sparse,.dense2sy)
-#' @rawNamespace export(.T2Cmat,.asmatrix,.bdiag,.dense2g,.dense2kind,.dense2m,.dense2sparse,.dense2sy)
-#' @rawNamespace importFrom(Matrix,.dense2v,.diag.dsC,.diag2dense,.diag2mat,.diag2sT,.diag2sparse,.diag2tT)
-#' @rawNamespace export(.dense2v,.diag.dsC,.diag2dense,.diag2mat,.diag2sT,.diag2sparse,.diag2tT)
-#' @rawNamespace importFrom(Matrix,.diagN2U,.diagU2N,.dsy2dsp,.dsy2mat,.dxC2mat,.formatSparseSimple,.m2dense)
-#' @rawNamespace export(.diagN2U,.diagU2N,.dsy2dsp,.dsy2mat,.dxC2mat,.formatSparseSimple,.m2dense)
-#' @rawNamespace importFrom(Matrix,.m2dgC,.m2lgC,.m2ngC,.m2ngCn,.m2ngTn,.m2sparse,.n2dgT,.nC2d,.nC2l)
-#' @rawNamespace export(.m2dgC,.m2lgC,.m2ngC,.m2ngCn,.m2ngTn,.m2sparse,.n2dgT,.nC2d,.nC2l)
-#' @rawNamespace importFrom(Matrix,.solve.dgC.chol,.solve.dgC.lu,.solve.dgC.qr,.sparse2dense,.sparse2g)
-#' @rawNamespace export(.solve.dgC.chol,.solve.dgC.lu,.solve.dgC.qr,.sparse2dense,.sparse2g)
-#' @rawNamespace importFrom(Matrix,.sparse2kind,.sparse2m,.sparse2v,.sparseDiagonal,.symDiagonal,.tCR2RC)
-#' @rawNamespace export(.sparse2kind,.sparse2m,.sparse2v,.sparseDiagonal,.symDiagonal,.tCR2RC)
-#' @rawNamespace importFrom(Matrix,.trDiagonal,.updateCHMfactor,.validateCsparse)
-#' @rawNamespace export(.trDiagonal,.updateCHMfactor,.validateCsparse)
+#' @rawNamespace importFrom(Matrix,..2dge,.C2nC,.SuiteSparse_version,.T2Cmat,.asmatrix,.bdiag,.dense2sy)
+#' @rawNamespace export(..2dge,.C2nC,.SuiteSparse_version,.T2Cmat,.asmatrix,.bdiag,.dense2sy)
+#' @rawNamespace importFrom(Matrix,.diag.dsC,.diag2mat,.diag2sT,.diag2tT,.diagU2N,.dsy2dsp,.dsy2mat)
+#' @rawNamespace export(.diag.dsC,.diag2mat,.diag2sT,.diag2tT,.diagU2N,.dsy2dsp,.dsy2mat)
+#' @rawNamespace importFrom(Matrix,.dxC2mat,.formatSparseSimple,.m2dgC,.m2lgC,.m2ngC,.m2ngCn,.m2ngTn)
+#' @rawNamespace export(.dxC2mat,.formatSparseSimple,.m2dgC,.m2lgC,.m2ngC,.m2ngCn,.m2ngTn)
+#' @rawNamespace importFrom(Matrix,.n2dgT,.nC2d,.nC2l,.solve.dgC.chol,.solve.dgC.lu,.solve.dgC.qr,.sparseDiagonal)
+#' @rawNamespace export(.n2dgT,.nC2d,.nC2l,.solve.dgC.chol,.solve.dgC.lu,.solve.dgC.qr,.sparseDiagonal)
+#' @rawNamespace importFrom(Matrix,.symDiagonal,.trDiagonal,.updateCHMfactor,.validateCsparse)
+#' @rawNamespace export(.symDiagonal,.trDiagonal,.updateCHMfactor,.validateCsparse)
 #' @rawNamespace importClassesFrom(Matrix,BunchKaufman,CHMfactor,CHMsimpl,CHMsuper,Cholesky,CholeskyFactorization)
 #' @rawNamespace exportClasses(BunchKaufman,CHMfactor,CHMsimpl,CHMsuper,Cholesky,CholeskyFactorization)
 #' @rawNamespace importClassesFrom(Matrix,CsparseMatrix,LU,Matrix,MatrixFactorization,RsparseMatrix,Schur,TsparseMatrix)
@@ -151,8 +148,8 @@
 #' @rawNamespace exportMethods(anyNA,as.integer,as.logical,as.vector,band)
 #' @rawNamespace importMethodsFrom(Matrix,expand,expm,facmul,forceSymmetric,is.finite)
 #' @rawNamespace exportMethods(expand,expm,facmul,forceSymmetric,is.finite)
-#' @rawNamespace importMethodsFrom(Matrix,is.infinite,is.na,is.nan,isDiagonal,isTriangular)
-#' @rawNamespace exportMethods(is.infinite,is.na,is.nan,isDiagonal,isTriangular)
+#' @rawNamespace importMethodsFrom(Matrix,is.infinite,is.na,isDiagonal,isTriangular)
+#' @rawNamespace exportMethods(is.infinite,is.na,isDiagonal,isTriangular)
 #' @rawNamespace importMethodsFrom(Matrix,lu,nnzero,pack,rep,skewpart,symmpart)
 #' @rawNamespace exportMethods(lu,nnzero,pack,rep,skewpart,symmpart)
 #' @rawNamespace importMethodsFrom(Matrix,tril,triu,unpack,updown,writeMM)

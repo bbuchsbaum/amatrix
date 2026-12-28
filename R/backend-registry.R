@@ -324,6 +324,35 @@
   }))
 }
 
+# Index static lower bounds once. A hit can only exclude a device for a
+# cold input. The native reader checks the live backend identity, policy,
+# residency and override options before relying on these bounds.
+.amatrix_index_cold_support <- function(name, backend) {
+  index <- .amatrix_state$cold_support
+  supports <- backend[["supports"]]
+  dense <- attr(supports, "amatrix.dense_min_dim", exact = TRUE)
+  sparse <- attr(supports, "amatrix.sparse_min_nnz", exact = TRUE)
+  if (is.null(dense) && is.null(sparse)) {
+    if (exists(name, envir = index, inherits = FALSE)) rm(list = name, envir = index)
+    return(invisible(NULL))
+  }
+
+  # Field and operation order are shared with cold_support and dense_cpu.
+  floors <- flag <- NULL
+  if (is.list(dense) && !is.object(dense) && is.symbol(dense[["override"]])) {
+    flag <- dense[["override"]]
+    ops <- c("matmul", "crossprod", "tcrossprod", "ewise", "rowSums", "colSums")
+    floors <- vapply(ops, function(op) {
+      value <- dense[[op]]
+      if (!is.object(value) && is.numeric(value) && length(value) == 1L) {
+        as.double(value)
+      } else NA_real_
+    }, 0)
+  }
+  index[[name]] <- list(backend = backend, dense = floors, override = flag, sparse = sparse)
+  invisible(NULL)
+}
+
 #' Register a backend with the amatrix dispatch system
 #'
 #' Adds a named backend to the session backend registry. The backend
@@ -436,6 +465,7 @@ amatrix_register_backend <- function(name, backend, overwrite = FALSE) {
   }
 
   assign(name, backend, envir = .amatrix_state$backends)
+  .amatrix_index_cold_support(name, backend)
   # Uncalibrated thresholds depend on the active upload implementation.
   # A backend can change under the same name, including after lazy discovery.
   .amatrix_state$cold_limits <- new.env(hash = FALSE, parent = emptyenv())

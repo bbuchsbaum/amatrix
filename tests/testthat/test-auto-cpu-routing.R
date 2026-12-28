@@ -124,6 +124,41 @@ test_that("replacing the CPU registration disables the native shortcut", {
   expect_identical(b$calls$rowSums, 1L)
 })
 
+test_that("cold support follows replacement and restoration of the registered backend", {
+  state <- local_cold_routing()
+  withr::local_options(list(amatrix.test.force = NULL, amatrix.uncalibrated_min_elements = 0))
+  small <- amatrix_test_backend(precision_modes = "fast")
+  small$supports <- function(op, x, y = NULL) max(dim(x)) >= 8L
+  attr(small$supports, "amatrix.dense_min_dim") <- list(
+    override = quote(amatrix.test.force), rowSums = 8L)
+  attr(small$supports, "amatrix.sparse_min_nnz") <- c(
+    amatrix.test.spmv = 64, amatrix.test.spmm = 256)
+  any_size <- amatrix_test_backend(precision_modes = "fast")
+  previous <- state$cold_support$mlx
+  amatrix_with_test_backend({
+    h <- matrix(1:6 + 0, 2L)
+    x <- adgeMatrix(h, precision = "fast", backend = "mlx")
+    s <- adgCMatrix(h, precision = "fast", backend = "mlx")
+    direct <- function(x) .Call(am_cpu_reduce, state, x, 0L)
+    expect_identical(direct(x), rowSums(h))
+    expect_identical(direct(s), rowSums(h))
+    amatrix_with_test_backend({
+      expect_null(direct(x))
+      expect_null(direct(s))
+      expect_identical(rowSums(x), rowSums(h))
+      expect_identical(any_size$calls$rowSums, 1L)
+    }, backend = any_size, name = "mlx")
+    expect_identical(direct(x), rowSums(h))
+    expect_identical(direct(s), rowSums(h))
+    # Even direct replacement, outside the registration helper, must not
+    # let an old lower bound suppress a newly supported operation.
+    state$backends$mlx$supports <- any_size$supports
+    expect_null(direct(x))
+    expect_null(direct(s))
+  }, backend = small, name = "mlx")
+  expect_identical(state$cold_support$mlx$backend, previous$backend)
+})
+
 test_that("MLX backends with copying uploads retain the conservative crossover", {
   local_cold_routing()
   amatrix_with_test_backend({

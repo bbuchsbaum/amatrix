@@ -46,7 +46,13 @@ before <- ext[[".__T__colSums:base"]]
 ext$.onLoad(lib, "amatrix")
 stopifnot(identical(before, ext[[".__T__colSums:base"]]))
 api <- getNamespaceExports(matrix_ns)
-stopifnot(!length(setdiff(api, getNamespaceExports(ext))))
+exports <- getNamespaceExports(ext)
+stopifnot(!length(setdiff(api, exports)))
+# Older Matrix releases lack some conversions, scaling functions and the
+# is.nan method table. Downgrading must also remove their stale bindings.
+optional <- c(".CR2RC", ".diagN2U", ".dense2m", ".sparse2v", "rowScale",
+              "colScale", "dimScale", ".__T__is.nan:base", "Matrix.Version", "expand2")
+stopifnot(identical(intersect(optional, exports), intersect(optional, api)))
 for (name in api[!startsWith(api, ".__T__")]) {
   if (!identical(getExportedValue(ext, name), getExportedValue(matrix_ns, name))) stop(name)
 }

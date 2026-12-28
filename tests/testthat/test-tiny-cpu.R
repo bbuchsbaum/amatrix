@@ -40,6 +40,65 @@ test_that("dense and compressed products preserve labels, shape and storage", {
   }
 })
 
+test_that("native result identifiers keep the session prefix and full decimal counter", {
+  state <- new.env(parent = emptyenv())
+  state$session_id <- "session-17"
+  for (counter in c(0, 8, 9, 99, 999999, 2^31 - 1, 2^53 - 2)) {
+    state$object_counter <- counter
+    expect_identical(.Call(am_object_id, state), paste0("session-17:am:", sprintf("%.0f", counter + 1)))
+    expect_identical(state$object_counter, counter + 1)
+  }
+  expect_error(.Call(am_object_id, state), "counter exhausted")
+  state$object_counter <- 0L
+  state$session_id <- strrep("s", 155L)
+  expect_error(.Call(am_object_id, state), "session id")
+  expect_identical(state$object_counter, 0L)
+})
+
+test_that("column totals keep left-to-right cancellation through odd rows and tails", {
+  for (m in c(4L, 5L, 33L)) {
+    a <- matrix(rep_len(c(1e16, 1, -1e16, 2, -5), m * 35L), m,
+                dimnames = list(NULL, paste0("x", 1:35)))
+    x <- adgeMatrix(a, mode = "exact")
+    sums <- a[1L, ]
+    for (i in 2:m) sums <- sums + a[i, ]
+    expect_identical(colSums(x), sums)
+    expect_identical(colMeans(x), sums / m)
+  }
+})
+
+test_that("narrow dense products preserve full dot products and output orientation", {
+  # Exercise the same portable BLAS calls on hosts without Accelerate.
+  state <- .amatrix_state
+  old <- state$accelerate_narrow
+  on.exit(state$accelerate_narrow <- old, add = TRUE)
+  state$accelerate_narrow <- TRUE
+  set.seed(20194L)
+  m <- 1031L
+  k <- 1037L
+  a <- matrix(rnorm(m * k), m, dimnames = list(paste0("r", seq_len(m)), NULL))
+  b <- matrix(rnorm(k * 9L), k, dimnames = list(NULL, letters[1:9]))
+  x <- adgeMatrix(a, mode = "exact")
+  for (width in c(1L, 2L, 7L, 8L, 9L)) {
+    rhs <- b[, seq_len(width), drop = FALSE]
+    y <- adgeMatrix(rhs, mode = "exact")
+    z <- .Call(am_cpu_product, state, x, y, 0L)
+    expect_true(validObject(z))
+    expect_equal(as.matrix(z), a %*% rhs, tolerance = 1e-10)
+  }
+  rhs <- b[, 1:3]
+  expect_equal(as.matrix(tcrossprod(x, adgeMatrix(t(rhs), mode = "exact"))),
+               a %*% rhs, tolerance = 1e-10)
+  expect_equal(as.matrix(crossprod(adgeMatrix(t(a), mode = "exact"),
+                                   adgeMatrix(rhs, mode = "exact"))),
+               a %*% rhs, tolerance = 1e-10)
+
+  a[c(1L, 128L, 129L, m), k] <- c(NA_real_, NaN, Inf, -Inf)
+  expect_equal(as.matrix(adgeMatrix(a, mode = "exact") %*% adgeMatrix(rhs, mode = "exact")),
+               as.matrix(Matrix::Matrix(a, sparse = FALSE) %*% Matrix::Matrix(rhs, sparse = FALSE)),
+               tolerance = 1e-10)
+})
+
 test_that("sparse cancellation preserves explicit zeros and canonical CSC slots", {
   a <- sparseMatrix(i = c(1, 2, 1, 3), j = c(1, 1, 2, 2), x = c(2, 0, -2, 1))
   b <- sparseMatrix(i = c(1, 2, 1), j = c(1, 1, 2), x = c(1, 1, 0))

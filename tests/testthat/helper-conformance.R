@@ -45,6 +45,7 @@ with_registered_backend <- function(name, backend, code) {
     } else if (exists(name, envir = amatrix:::.amatrix_state$backends, inherits = FALSE)) {
       rm(list = name, envir = amatrix:::.amatrix_state$backends)
     }
+    amatrix:::.amatrix_index_cold_support(name, previous)
   }, add = TRUE)
 
   force(code)

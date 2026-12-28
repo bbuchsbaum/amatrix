@@ -164,6 +164,7 @@ amatrix_with_test_backend <- function(code, backend = amatrix_test_backend(), na
     } else if (exists(name, envir = registry, inherits = FALSE)) {
       rm(list = name, envir = registry)
     }
+    .amatrix_index_cold_support(name, previous)
     if (had_health) {
       assign(name, previous_health, envir = health_env)
     } else if (exists(name, envir = health_env, inherits = FALSE)) {

@@ -1,5 +1,6 @@
 .amatrix_state <- new.env(parent = emptyenv())
 .amatrix_state$backends <- new.env(parent = emptyenv())
+.amatrix_state$cold_support <- new.env(parent = emptyenv())
 .amatrix_state$default_policy <- "auto"
 .amatrix_state$default_precision <- "strict"
 # Scoped and session-wide fast precision share the same sparse threshold.
@@ -73,6 +74,11 @@
   # labelled after a product. Probe once using an ordinary host object.
   probe <- .amatrix_plain_dge(c(1, 2), c(2L, 1L), list(rows = NULL, cols = "x"))
   .amatrix_state$product_labels <- !is.null(names(Matrix::crossprod(probe)@Dimnames))
+  # Keep the narrow DGEMM tuning local to the platform and BLAS measured.
+  # A planner override of host_blas does not change the library R links to.
+  .amatrix_state$accelerate_narrow <- startsWith(R.version$platform, "aarch64-apple-darwin") &&
+    isTRUE(tryCatch(grepl("(Accelerate|vecLib)[.]framework/", extSoftVersion()[["BLAS"]]),
+                    error = function(e) FALSE))
   .amatrix_state$cold_limits <- new.env(hash = FALSE, parent = emptyenv())
   .amatrix_state$cpu_buffers <- .Call(am_buffer_pool)
   .amatrix_state$resident_entry <- .amatrix_resident_entry
@@ -187,6 +193,11 @@
   # exportPattern declarations for names that change between Matrix
   # releases so replacing Matrix does not require reinstalling amatrix.
   optional <- c(
+    "rowScale", "colScale", "dimScale", ".CR2RC", ".CR2T", ".T2CR", ".tCR2RC",
+    ".M2diag", ".M2sym", ".M2tri", ".dense2g", ".dense2kind", ".dense2m",
+    ".dense2sparse", ".dense2v", ".diag2dense", ".diag2sparse", ".diagN2U",
+    ".m2dense", ".m2sparse", ".sparse2dense", ".sparse2g", ".sparse2kind",
+    ".sparse2m", ".sparse2v",
     "qr.X", "uniqTsparse", "cBind", "rBind", "Matrix.Version", "aggregateT",
     "asUniqueT", "isUniqueT", "expand1", "expand2", "asPerm", "invertPerm",
     "isPerm", "signPerm", ".M2C", ".M2R", ".M2T", ".M2gen", ".M2kind", ".M2m",

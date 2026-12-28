@@ -63,8 +63,7 @@ results <- list(
   triangle = triu(A), sparse_summary = summary(S), rank = rankMatrix(M),
   difference = diff(S), inverse = chol2inv(chol(A)), drop = drop(S[, 1, drop = FALSE]),
   diagonal = isDiagonal(Diagonal(3)), combined = bdiag(S, S), determinant = determinant(A),
-  row_scale = rowScale(S, c(1, 2, 3)), col_scale = colScale(M, c(1, 2, 3)),
-  both_scale = dimScale(S, c(1, 2, 3), c(3, 2, 1)), triplets = mat2triplet(S),
+  triplets = mat2triplet(S),
   perm = invPerm(c(3L, 1L, 2L)), sparse_format = formatSparseM(S),
   sequence = abIseq1(2L, 5L),
   head = head(S, 2L), tail = tail(S), format = format(S),
@@ -92,6 +91,9 @@ results <- list(
   }
 )
 api <- getNamespaceExports("Matrix")
+if ("rowScale" %in% api) results$row_scale <- rowScale(S, c(1, 2, 3))
+if ("colScale" %in% api) results$col_scale <- colScale(M, c(1, 2, 3))
+if ("dimScale" %in% api) results$both_scale <- dimScale(S, c(1, 2, 3), c(3, 2, 1))
 if ("invertPerm" %in% api) results$permutation <- invertPerm(c(3L, 1L, 2L))
 if ("Matrix.Version" %in% api) results$version <- Matrix.Version()
 if ("aggregateT" %in% api) results$aggregated <- aggregateT(as(S, "TsparseMatrix"))
@@ -286,6 +288,48 @@ for (f in list(crossprod, tcrossprod, function(x) x %*% x, function(x) crossprod
             identical(y@i, x@i), identical(y@x, x@x^2))
 }
 message("Dense Gram and 100000-by-100000 compressed sparse checks passed")
+
+# The narrow product uses ordinary double BLAS with transposed operands.
+# Exercise its column-major layout even on machines with a different BLAS.
+local({
+  state <- get(".amatrix_state", envir = asNamespace("amatrix"))
+  old <- state$accelerate_narrow
+  on.exit(state$accelerate_narrow <- old)
+  state$accelerate_narrow <- TRUE
+  a <- matrix(rnorm(1031L * 1037L), 1031L)
+  b <- matrix(rnorm(1037L * 7L), 1037L, dimnames = list(NULL, letters[1:7]))
+  x <- adgeMatrix(a, mode = "exact")
+  y <- adgeMatrix(b, mode = "exact")
+  compare(x %*% y, host(x) %*% host(y))
+  compare(colMeans(x), colMeans(host(x)))
+})
+message("Narrow dense products and column reductions matched Matrix")
+
+# A cold size floor must not override a forced backend or survive replacement.
+local({
+  old <- options(amatrix.optional_backends = FALSE, amatrix.uncalibrated_min_elements = 0,
+                 amatrix.test.force = NULL)
+  on.exit(options(old))
+  small <- amatrix_test_backend(precision_modes = "fast")
+  small$supports <- function(op, x, y = NULL) {
+    isTRUE(getOption("amatrix.test.force")) || max(dim(x)) >= 32L
+  }
+  attr(small$supports, "amatrix.dense_min_dim") <- list(
+    override = quote(amatrix.test.force), rowSums = 32L)
+  replacement <- amatrix_test_backend(precision_modes = "fast")
+  amatrix_with_test_backend({
+    x <- adgeMatrix(matrix(1:4, 2L), backend = "mlx", precision = "fast")
+    stopifnot(identical(rowSums(x), c(4, 6)), is.null(small$calls$rowSums))
+    options(amatrix.test.force = TRUE)
+    stopifnot(identical(rowSums(x), c(4, 6)), identical(small$calls$rowSums, 1L))
+    options(amatrix.test.force = NULL)
+    amatrix_with_test_backend({
+      stopifnot(identical(rowSums(x), c(4, 6)), identical(replacement$calls$rowSums, 1L))
+    }, backend = replacement, name = "mlx")
+    stopifnot(identical(rowSums(x), c(4, 6)), identical(small$calls$rowSums, 1L))
+  }, backend = small, name = "mlx")
+})
+message("Cold backend overrides and replacement passed")
 
 # Exercise workspace reuse even on platforms where it is opt-in. Holding
 # only a numeric slot must prevent the next operation from overwriting it.

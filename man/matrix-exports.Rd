@@ -192,7 +192,7 @@ methods through \pkg{amatrix}. The dot-prefixed helpers exported by Matrix
 are also available, including \code{.bdiag} and \code{.sparseDiagonal}.
 Their signatures and availability follow the installed version.
 
-The version query, triplet aggregation, factor expansion and permutation
+The version query, scaling, triplet aggregation, factor expansion and permutation
 helpers are re-exported when supplied by the installed Matrix version.
 The installed version also determines whether \code{qr.X} has a sparse
 method and whether \code{uniqTsparse} is deprecated. Prefer
