@@ -176,16 +176,16 @@ NULL
 
 #' Matrix classes available to downstream packages
 #'
-#' The class definitions come from the installed version of \\pkg{Matrix}.
+#' The class definitions come from the installed version of \pkg{Matrix}.
 #' For example, a package can use
-#' \\code{importClassesFrom(amatrix, dgeMatrix, dgCMatrix)} in its
-#' \\file{NAMESPACE}. Existing objects keep their original Matrix class and
+#' \code{importClassesFrom(amatrix, dgeMatrix, dgCMatrix)} in its
+#' \file{NAMESPACE}. Existing objects keep their original Matrix class and
 #' defining package. Class names for some factorizations and structured
 #' matrices vary by release.
 #'
-#' Use \\code{help("dgeMatrix-class", package = "Matrix")} or the corresponding
+#' Use \code{help("dgeMatrix-class", package = "Matrix")} or the corresponding
 #' class name for details on representation and methods. See
-#' \\code{\\link{as_adgeMatrix}} and \\code{\\link{as_adgCMatrix}} for
+#' \code{\link{as_adgeMatrix}} and \code{\link{as_adgCMatrix}} for
 #' backend-aware subclasses.
 #' @name matrix-classes
 #' @aliases BunchKaufman-class BunchKaufmanFactorization-class CHMfactor-class

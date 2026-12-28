@@ -142,8 +142,27 @@
 # environment. Give downstream packages local tables of the same methods.
 # Never change Matrix's tables, including during namespace unload.
 .amatrix_matrix_exports <- function() {
+  if (!is.null(.amatrix_state$matrix_tables)) return(invisible(NULL))
   ns <- environment(.amatrix_matrix_exports)
   api <- getNamespaceExports("Matrix")
+  classes <- ls(ns, pattern = "^[.]__C__", all.names = TRUE)
+  own <- vapply(classes, function(key) identical(ns[[key]]@package, "amatrix"), logical(1))
+  subclasses <- substring(classes[own], 7L)
+  # Older R versions save local copies of Matrix class unions when we
+  # extend their members. Keep only our own extensions on the live union.
+  for (key in classes[!own]) {
+    old <- ns[[key]]
+    if (!identical(old@package, "Matrix")) next
+    live <- methods::getClassDef(substring(key, 7L), where = asNamespace("Matrix"),
+                                 inherits = FALSE)
+    if (is.null(live)) {
+      rm(list = key, envir = ns)
+    } else {
+      keep <- intersect(names(old@subclasses), subclasses)
+      live@subclasses[keep] <- old@subclasses[keep]
+      assign(key, live, envir = ns)
+    }
+  }
   # R caches conditional NAMESPACE imports at installation. Use anchored
   # exportPattern declarations for names that change between Matrix
   # releases so replacing Matrix does not require reinstalling amatrix.
@@ -161,11 +180,18 @@
   }
   keys <- api[startsWith(api, ".__T__")]
   for (key in keys) {
-    if (!exists(key, envir = ns, inherits = FALSE)) {
-      src <- getExportedValue("Matrix", key)
-      methods <- list2env(as.list(src, all.names = TRUE), parent = parent.env(src))
-      assign(key, methods, envir = ns)
+    src <- getExportedValue("Matrix", key)
+    table <- list2env(as.list(src, all.names = TRUE), parent = parent.env(src))
+    # A table serialized by setMethod can include the Matrix implementation
+    # used at build time. Its native symbols may not exist after an upgrade.
+    local <- ns[[key]]
+    if (is.environment(local)) {
+      for (sig in ls(local, all.names = TRUE)) {
+        env <- environment(local[[sig]])
+        if (!is.null(env) && identical(topenv(env), ns)) table[[sig]] <- local[[sig]]
+      }
     }
+    assign(key, table, envir = ns)
   }
   .amatrix_state$matrix_tables <- keys
   invisible(NULL)

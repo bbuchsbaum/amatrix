@@ -6,6 +6,7 @@ on:
     paths:
       - '.github/workflows/matrix-compatibility.yaml'
       - 'tools/check-matrix-compatibility.R'
+      - 'tools/check-matrix-runtime.R'
       - 'tools/matrix-client/**'
       - 'R/**'
       - 'src/**'
@@ -41,6 +42,14 @@ jobs:
       - uses: r-lib/actions/setup-r@v2
         with:
           r-version: ${{ matrix.pair.r }}
+      - name: Provide gettext headers for macOS source builds
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          prefix="$(brew --prefix gettext)"
+          test -f "$prefix/include/libintl.h" || brew install gettext
+          echo "CPATH=$prefix/include${CPATH:+:$CPATH}" >> "$GITHUB_ENV"
+          echo "LIBRARY_PATH=$prefix/lib${LIBRARY_PATH:+:$LIBRARY_PATH}" >> "$GITHUB_ENV"
       - name: Select and verify Matrix
         shell: Rscript {0}
         env:
@@ -72,3 +81,5 @@ jobs:
         run: R CMD INSTALL --preclean .
       - name: Compare installed packages in clean sessions
         run: Rscript --vanilla tools/check-matrix-compatibility.R
+      - name: Load the same amatrix build with R's bundled Matrix
+        run: Rscript --vanilla tools/check-matrix-runtime.R
