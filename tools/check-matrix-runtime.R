@@ -42,6 +42,13 @@ check_wrappers <- function() {
 }
 check_wrappers()
 message("Wrapped double and logical class hierarchies matched Matrix")
+named <- ext$with_amatrix(policy = "cpu", wrap = c("x", "s"), code = {
+  stopifnot(methods::validObject(x), methods::validObject(s),
+            methods::is(x, "adgeMatrix"), methods::is(s, "adgCMatrix"))
+  as.matrix(s %*% x)
+})
+stopifnot(identical(named, expected[[5L]]), identical(probe(), expected))
+message("Named inputs matched the live Matrix product")
 before <- ext[[".__T__colSums:base"]]
 ext$.onLoad(lib, "amatrix")
 stopifnot(identical(before, ext[[".__T__colSums:base"]]))

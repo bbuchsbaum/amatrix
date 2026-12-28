@@ -37,6 +37,80 @@ test_that("a scoped Matrix script uses automatic routing without changing the se
   expect_identical(amatrix::Matrix, Matrix::Matrix)
 })
 
+test_that("existing inputs enter a scope once and use its device policy", {
+  withr::local_options(amatrix.optional_backends = FALSE,
+                       amatrix.uncalibrated_min_elements = 0)
+  backend <- amatrix_test_backend(precision_modes = "fast")
+  x <- Matrix::Matrix(matrix(1:6, 3, dimnames = list(letters[1:3], NULL)), sparse = FALSE)
+  y <- matrix(1:4, 2, dimnames = list(NULL, c("one", "two")))
+  s <- Matrix::sparseMatrix(i = 1:2, j = 2:1, x = c(3, 7))
+  d <- Matrix::Diagonal(3)
+  kept <- adgeMatrix(matrix(1:6, 3), mode = "exact")
+  inputs <- list(x, y, s, d, kept)
+  amatrix_with_test_backend({
+    ans <- with_amatrix(policy = "mlx", precision = "fast",
+                        wrap = c("x", "y", "s", "d", "kept"), code = {
+      first <- x %*% y
+      second <- x %*% y
+      list(x, y, s, d, kept, first, second, Matrix(matrix(1:6, 3), sparse = FALSE))
+    })
+    expect_identical(backend$calls$matmul, 2L)
+    expect_s4_class(ans[[1]], "adgeMatrix")
+    expect_s4_class(ans[[2]], "adgeMatrix")
+    expect_identical(ans[[1]]@preferred_backend, "mlx")
+    expect_identical(ans[[2]]@precision, "fast")
+    expect_s4_class(ans[[3]], "adgCMatrix")
+    expect_identical(ans[[4]], d)
+    expect_identical(ans[[5]], kept)
+    expect_equal(as.matrix(ans[[6]]), as.matrix(x) %*% y)
+    expect_equal(as.matrix(ans[[7]]), as.matrix(x) %*% y)
+    expect_s4_class(ans[[8]], "adgeMatrix")
+  }, backend = backend, name = "mlx")
+  expect_identical(list(x, y, s, d, kept), inputs)
+})
+
+test_that("named scopes resolve just the requested bindings and keep local assignments", {
+  reads <- 0L
+  makeActiveBinding("chosen", function() {
+    reads <<- reads + 1L
+    matrix(c(1, 2, 3, 4), 2)
+  }, environment())
+  makeActiveBinding("unrelated", function() stop("unexpected read"), environment())
+  rowSums <- matrix(1:6, 2)
+  ans <- with_amatrix(policy = "cpu", wrap = c("chosen", "rowSums"), code = {
+    before <- chosen
+    again <- with_amatrix(wrap = "chosen", code = chosen)
+    sums <- rowSums(rowSums)
+    rowSums <- NULL
+    list(before, again, sums)
+  })
+  expect_identical(reads, 1L)
+  expect_s4_class(ans[[1]], "adgeMatrix")
+  expect_identical(ans[[1]], ans[[2]])
+  expect_identical(ans[[3]], base::rowSums(rowSums))
+  expect_identical(rowSums, matrix(1:6, 2))
+})
+
+test_that("invalid named inputs and code errors restore the calling defaults", {
+  old <- list(amatrix_default_policy(), amatrix_default_precision())
+  x <- matrix(1, 1)
+  bad <- structure(x, class = "custom")
+  scalar <- 1
+  for (names in list(character(), NA_character_, c("x", "x"), "")) {
+    expect_error(with_amatrix(wrap = names, code = NULL), "input names")
+  }
+  for (name in c("bad", "scalar")) {
+    expect_error(with_amatrix(policy = "cpu", precision = "fast", wrap = name, code = NULL),
+                 paste0("wrap input '", name, "'"))
+  }
+  expect_error(with_amatrix(precision = "fast", wrap = "missing_matrix_input", code = NULL),
+               "missing_matrix_input")
+  expect_error(with_amatrix(precision = "fast", wrap = "x", code = stop("inside scope")),
+               "inside scope")
+  expect_identical(list(amatrix_default_policy(), amatrix_default_precision()), old)
+  expect_identical(x, matrix(1, 1))
+})
+
 test_that("scoped constructors preserve special classes and restore defaults after errors", {
   old <- amatrix_default_precision()
   plain <- with_amatrix(precision = "strict", code = Matrix(matrix(1:6, 3), sparse = FALSE))

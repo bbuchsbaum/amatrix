@@ -285,6 +285,11 @@ amatrix_set_default_precision <- function(precision) {
 #'   method lookup for these objects. Other storage classes and explicitly qualified calls such as
 #'   \code{Matrix::Matrix()} retain their Matrix behavior. Assignments in the
 #'   block stay local. Return the objects you want to keep from the block.
+#'   To use existing inputs, pass a character vector of variable names, for
+#'   example \code{wrap = c("X", "Y")}. This also enables the local constructors.
+#'   The block wraps each named numeric base matrix, \code{dgeMatrix} or
+#'   \code{dgCMatrix} once. Already wrapped objects keep their policy and
+#'   precision. Other Matrix classes keep their original storage and methods.
 #'
 #' @return The result of evaluating \code{code}.
 #'
@@ -296,14 +301,24 @@ amatrix_set_default_precision <- function(precision) {
 #'   x <- Matrix(matrix(1:6, 3), sparse = FALSE)
 #'   crossprod(x)
 #' })
+#' X <- matrix(1:6, 3)
+#' Y <- matrix(1:4, 2)
+#' with_amatrix(wrap = c("X", "Y"), code = as.matrix(X %*% Y))
 #'
 #' @seealso \code{\link{adgeMatrix}},
 #'   \code{\link{amatrix_set_default_policy}},
 #'   \code{\link{amatrix_set_default_precision}}
 #' @export
 with_amatrix <- function(policy = NULL, precision = NULL, code, wrap = FALSE) {
-  if (!is.logical(wrap) || length(wrap) != 1L || is.na(wrap)) {
-    stop("wrap must be TRUE or FALSE", call. = FALSE)
+  inputs <- NULL
+  if (is.character(wrap)) {
+    if (!length(wrap) || anyNA(wrap) || any(!nzchar(wrap)) || anyDuplicated(wrap)) {
+      stop("wrap needs distinct, nonempty input names", call. = FALSE)
+    }
+    inputs <- unname(wrap)
+    wrap <- TRUE
+  } else if (!is.logical(wrap) || length(wrap) != 1L || is.na(wrap)) {
+    stop("wrap must be TRUE, FALSE or a character vector of input names", call. = FALSE)
   }
   old_policy <- .amatrix_state$default_policy
   old_precision <- .amatrix_state$default_precision
@@ -343,7 +358,23 @@ with_amatrix <- function(policy = NULL, precision = NULL, code, wrap = FALSE) {
         scope[[name]] <- NULL
     }
   }
+  if (!is.null(inputs)) {
+    # Resolve the requested bindings once in the caller. The extra level
+    # lets a matrix named e.g. rowSums coexist with the scoped function.
+    values <- mget(inputs, envir = caller, inherits = TRUE)
+    caller <- list2env(scope, parent = caller)
+    for (name in inputs) values[[name]] <- .amatrix_scope_input(values[[name]], name)
+    scope <- values
+  }
   eval(substitute(code), envir = scope, enclos = caller)
+}
+
+.amatrix_scope_input <- function(x, name) {
+  if (is.matrix(x) && !is.object(x) && (is.double(x) || is.integer(x))) {
+    return(new_adgeMatrix(x))
+  }
+  if (is(x, "Matrix")) return(.amatrix_wrap_general(x))
+  stop(sprintf("wrap input '%s' must be a numeric matrix or Matrix object", name), call. = FALSE)
 }
 
 .amatrix_scope_bindings <- function() {

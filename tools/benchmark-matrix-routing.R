@@ -5,6 +5,8 @@
 # inside the timed region, even when intermediate products stay on device.
 # AMATRIX_ROUTE_AS_MATRIX=1 times as.matrix() for both packages, including
 # expansion of any symmetric storage. Otherwise read their numeric slots.
+# AMATRIX_ROUTE_NAMED=1 includes a new with_amatrix() block, input wrapping
+# and as.matrix() in every timing. Reuse across blocks is intentionally off.
 suppressPackageStartupMessages(library(amatrix))
 if (!requireNamespace("bench", quietly = TRUE)) stop("Install bench to run this script")
 
@@ -13,10 +15,7 @@ measure_route <- function(n, scenario, repetitions, width = n, sparse_nnz = 0L) 
     Matrix::rsparsematrix(n, n, nnz = sparse_nnz)
   } else Matrix(matrix(rnorm(n * n), n), sparse = FALSE)
   b <- Matrix(matrix(rnorm(n * width), n), sparse = FALSE)
-  inputs <- with_amatrix(wrap = TRUE, code = {
-    list(if (sparse_nnz > 0L) as_adgCMatrix(a) else Matrix(as.matrix(a), sparse = FALSE),
-         Matrix(as.matrix(b), sparse = FALSE))
-  })
+  inputs <- with_amatrix(wrap = c("a", "b"), code = list(a, b))
   x <- inputs[[1L]]
   y <- inputs[[2L]]
   stopifnot(is(x, if (sparse_nnz > 0L) "adgCMatrix" else "adgeMatrix"), is(y, "adgeMatrix"))
@@ -28,7 +27,8 @@ measure_route <- function(n, scenario, repetitions, width = n, sparse_nnz = 0L) 
   chain <- scenario == "chain"
   gram <- scenario == "gram"
   cold <- scenario %in% c("cold", "gram")
-  full <- identical(Sys.getenv("AMATRIX_ROUTE_AS_MATRIX"), "1")
+  named <- identical(Sys.getenv("AMATRIX_ROUTE_NAMED"), "1")
+  full <- named || identical(Sys.getenv("AMATRIX_ROUTE_AS_MATRIX"), "1")
   plan_product <- function() {
     if (gram) amatrix_backend_plan(x, "crossprod") else amatrix_backend_plan(x, "matmul", y)
   }
@@ -48,15 +48,32 @@ measure_route <- function(n, scenario, repetitions, width = n, sparse_nnz = 0L) 
     } else z@x
     list(result = z, data = data)
   }
+  release_result <- function(z) amatrix_release_resident(z$result)
+  if (named) {
+    stopifnot(scenario != "reuse")
+    input_names <- if (gram) "a" else c("a", "b")
+    run <- function() with_amatrix(wrap = input_names, code = {
+      z <- if (gram) crossprod(a) else a %*% b
+      if (chain) z <- z %*% a
+      list(result = z, data = as.matrix(z), left = a, right = if (!gram) b)
+    })
+    release_result <- function(z) {
+      amatrix_release_resident(z$result)
+      amatrix_release_resident(z$left)
+      if (!gram) amatrix_release_resident(z$right)
+    }
+  }
   amatrix_fallback_log_reset()
   initial <- plan_product()
   # Matrix need only fill one triangle of a symmetric self-product.
   ref <- if (!full && gram) as.vector(as.matrix(reference()$result)) else reference()$data
   warm <- run()
   relative_error <- sqrt(sum((warm$data - ref)^2) / sum(ref^2))
-  stopifnot(is.finite(relative_error), relative_error < 1e-4)
   device <- amatrix_residency_info(warm$result)$pinned_backend
-  amatrix_release_resident(warm$result)
+  tolerance <- if (is.na(device) || device == "cpu") 1e-10 else 1e-4
+  stopifnot(is.finite(relative_error), relative_error < tolerance,
+            identical(dim(warm$data), dim(ref)), identical(dimnames(warm$data), dimnames(ref)))
+  release_result(warm)
   if (cold) release()
   plan <- plan_product()
   native <- auto <- numeric(repetitions)
@@ -64,9 +81,10 @@ measure_route <- function(n, scenario, repetitions, width = n, sparse_nnz = 0L) 
     if (i %% 2L) native[i] <- bench::bench_time(reference())[["real"]]
     auto[i] <- bench::bench_time(z <- run())[["real"]]
     if (!(i %% 2L)) native[i] <- bench::bench_time(reference())[["real"]]
-    amatrix_release_resident(z$result)
+    release_result(z)
     if (cold) release()
   }
+  if (named) scenario <- paste0("named-", scenario)
   data.frame(n, width, scenario, precision = x@precision, first = initial$chosen,
              planned = plan$chosen, path = plan$chosen_path, result_device = device,
              fallbacks = nrow(amatrix_fallback_log()), relative_error,
@@ -88,6 +106,9 @@ benchmark_routing <- function() {
   # For compressed-by-dense products use AMATRIX_ROUTE_SIZES=4096,
   # AMATRIX_ROUTE_SPARSE_NNZ=1000000 and AMATRIX_ROUTE_WIDTHS=1,16,64,256.
   sparse_nnz <- as.integer(Sys.getenv("AMATRIX_ROUTE_SPARSE_NNZ", "0"))
+  scenarios <- c("cold", "reuse", "chain", "gram")
+  if (identical(Sys.getenv("AMATRIX_ROUTE_NAMED"), "1"))
+    scenarios <- setdiff(scenarios, "reuse")
   stopifnot(all(sizes > 1L), all(widths > 0L), sparse_nnz >= 0L,
             all(sparse_nnz <= as.double(sizes)^2))
   if (sparse_nnz > 0L && !length(widths)) widths <- c(1L, 16L, 64L, 256L)
@@ -95,11 +116,12 @@ benchmark_routing <- function() {
     message("Measuring ", n, " x ", n)
     if (sparse_nnz > 0L) {
       return(do.call(rbind, lapply(widths, function(w) {
-        rbind(measure_route(n, "cold", 9L, w, sparse_nnz),
-              measure_route(n, "reuse", 9L, w, sparse_nnz))
+        do.call(rbind, lapply(intersect(scenarios, c("cold", "reuse")), function(s) {
+          measure_route(n, s, 9L, w, sparse_nnz)
+        }))
       })))
     }
-    square <- lapply(c("cold", "reuse", "chain", "gram"), function(scenario) {
+    square <- lapply(scenarios, function(scenario) {
       measure_route(n, scenario, if (n < 512) 101L else 9L)
     })
     extra <- lapply(setdiff(widths, n), function(w) measure_route(n, "cold", 9L, w))

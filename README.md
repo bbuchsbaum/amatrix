@@ -81,7 +81,19 @@ Inside this block, unqualified calls to `Matrix`, `sparseMatrix`,
 `rsparsematrix`, `bandSparse` and `bdiag` wrap general double dense and
 compressed-column results. Assignments stay local. Structured matrices
 and explicit calls such as `Matrix::Matrix()` keep their original classes.
-For an existing object, use `as_adgCMatrix(X)` or `as_adgeMatrix(X)` once.
+
+For existing inputs, give the block their names. It wraps each numeric base
+matrix, `dgeMatrix` or `dgCMatrix` once. The original variables stay unchanged.
+
+```r
+X <- matrix(rnorm(2048 * 2048), 2048)
+Y <- Matrix::Matrix(matrix(rnorm(2048 * 512), 2048), sparse = FALSE)
+product <- with_amatrix(precision = "fast", wrap = c("X", "Y"), code = X %*% Y)
+as.matrix(product)[1:3, 1:3]
+```
+
+Previously wrapped objects keep their policy and precision. For a wrapper
+that outlives the block, use `as_adgCMatrix(X)` or `as_adgeMatrix(X)`.
 Put the block around the whole calculation, including any loops. Local
 versions of `%*%`, `crossprod`, `tcrossprod`, row and column sums and means
 save repeated method lookup on eligible inputs. Other arguments and

@@ -22,7 +22,12 @@ or \code{"arrayfire"}.}
 results. Local product and margin summary functions avoid repeated
 method lookup for these objects. Other storage classes and explicitly qualified calls such as
 \code{Matrix::Matrix()} retain their Matrix behavior. Assignments in the
-block stay local. Return the objects you want to keep from the block.}
+block stay local. Return the objects you want to keep from the block.
+To use existing inputs, pass a character vector of variable names, for
+example \code{wrap = c("X", "Y")}. This also enables the local constructors.
+The block wraps each named numeric base matrix, \code{dgeMatrix} or
+\code{dgCMatrix} once. Already wrapped objects keep their policy and
+precision. Other Matrix classes keep their original storage and methods.}
 }
 \value{
 The result of evaluating \code{code}.
@@ -40,6 +45,9 @@ product <- with_amatrix(precision = "fast", wrap = TRUE, code = {
   x <- Matrix(matrix(1:6, 3), sparse = FALSE)
   crossprod(x)
 })
+X <- matrix(1:6, 3)
+Y <- matrix(1:4, 2)
+with_amatrix(wrap = c("X", "Y"), code = as.matrix(X \%*\% Y))
 
 }
 \seealso{

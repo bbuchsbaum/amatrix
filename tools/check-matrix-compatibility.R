@@ -163,6 +163,17 @@ stopifnot(is(wrapped, "adgeMatrix"), validObject(wrapped),
           identical(class(Matrix(as.matrix(M), sparse = FALSE)), class(M)))
 message("Scoped dense and sparse constructors matched Matrix")
 
+existing <- with_amatrix(policy = "cpu", precision = "strict", wrap = c("M", "S", "b"), code = {
+  stopifnot(is(M, "adgeMatrix"), is(S, "adgCMatrix"), is(b, "adgeMatrix"),
+            validObject(M), validObject(S), validObject(b))
+  list(as.matrix(M %*% S), as.matrix(M %*% b))
+})
+stopifnot(identical(class(M)[[1L]], "dgeMatrix"), identical(class(S)[[1L]], "dgCMatrix"),
+          identical(b, matrix(1:6, 3, 2)),
+          isTRUE(all.equal(existing[[1]], as.matrix(results$product), tolerance = 1e-10)),
+          isTRUE(all.equal(existing[[2]], as.matrix(M) %*% b, tolerance = 1e-10)))
+message("Named dense, sparse and base inputs matched Matrix")
+
 # The placeholder must stay compact through a version-3 RDS round-trip
 # even on hosts with no device backend installed.
 deferred <- getFromNamespace("new_adgeMatrix_deferred", "amatrix")
