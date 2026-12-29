@@ -105,6 +105,7 @@
   .amatrix_state$dsc_prototype <- new("dsCMatrix", uplo = "U")
   .amatrix_cache_init()
   .amatrix_register_cpu_backend_on_load()
+  .amatrix_state$named_inputs <- .amatrix_named_inputs
   .amatrix_state$matmul_fallback <- .amatrix_fallback_matmul
   .amatrix_state$margin_fallback <- list(
     .am_rowsums_impl, .am_colsums_impl, .am_rowmeans_impl, .am_colmeans_impl

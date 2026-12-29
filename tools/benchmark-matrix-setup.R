@@ -34,10 +34,32 @@ for (data in list(m, r)) {
 }
 
 measure_setup <- function(i) {
+  d <- new("dgeMatrix", Dim = dim(m), x = as.double(m))
+  s <- methods::as(d, "CsparseMatrix")
+  stopifnot(identical(with_amatrix(policy = "cpu", precision = "strict",
+                                    keep_classes = TRUE, code = d %*% d), d %*% d),
+            identical(with_amatrix(keep_classes = TRUE, code = d), d),
+            identical(with_amatrix(wrap = "x", code = x), x),
+            identical(as.matrix(with_amatrix(wrap = "m", code = m)), m),
+            identical(amatrix_materialize_host(with_amatrix(wrap = "d", code = d)), d),
+            identical(amatrix_materialize_host(with_amatrix(wrap = "s", code = s)), s),
+            identical(with_amatrix(wrap = "d", code = colMeans(d)), colMeans(d)),
+            isTRUE(all.equal(as.matrix(with_amatrix(wrap = c("d", "s"), code = d %*% s)),
+                             as.matrix(d %*% s), tolerance = 1e-10)))
   timing <- bench::mark(
     scope_only = with_amatrix(wrap = TRUE, code = NULL),
     scope_both = with_amatrix(policy = "cpu", precision = "strict", wrap = TRUE, code = NULL),
     plain = with_amatrix(code = NULL),
+    read = with_amatrix(keep_classes = TRUE, code = d),
+    explicit = with_amatrix(policy = "cpu", precision = "strict",
+                            keep_classes = TRUE, code = d %*% d),
+    product = d %*% d,
+    named_base = with_amatrix(wrap = "m", code = m),
+    named_dense = with_amatrix(wrap = "d", code = d),
+    named_sparse = with_amatrix(wrap = "s", code = s),
+    named_reuse = with_amatrix(wrap = "x", code = x),
+    named_means = with_amatrix(wrap = "d", code = colMeans(d)),
+    named_product = with_amatrix(wrap = c("d", "s"), code = d %*% s),
     wrapped = with_amatrix(wrap = TRUE, code = colMeans(x)),
     inside = inside(x),
     full = with_amatrix(wrap = TRUE, code = colMeans(Matrix(m, sparse = FALSE))),

@@ -29,6 +29,7 @@ SEXP am_transpose_view(SEXP state, SEXP x);
 SEXP am_transpose_data(SEXP data, SEXP dim, SEXP pool);
 int am_untranspose(am_view *v);
 SEXP am_matrix_arith(SEXP state, SEXP x, SEXP y, SEXP op, SEXP route);
+SEXP am_matrix_simple(SEXP state, SEXP x, SEXP y, int kind, SEXP route);
 SEXP am_matrix_reduce(SEXP state, SEXP x, SEXP op, SEXP remove, SEXP route);
 SEXP am_matrix_upper(SEXP state, SEXP x);
 SEXP am_matrix_read(SEXP x);
@@ -37,6 +38,8 @@ SEXP am_matrix_columns(SEXP state, SEXP x, SEXP j, SEXP drop);
 SEXP am_sparse_product(SEXP state, SEXP x, const am_view *a, const am_view *b,
                        int kind, int self, SEXP dim, SEXP names);
 SEXP am_object_id(SEXP state);
+SEXP am_scope_cpu(SEXP state, SEXP inputs);
+SEXP am_scope_masked(SEXP inputs, SEXP keys);
 SEXP am_scope_matrix(SEXP state, SEXP x, SEXP preferred, SEXP policy,
                      SEXP precision, SEXP min_nnz);
 SEXP am_adopt_checked(SEXP state, SEXP data, SEXP dim, SEXP names, SEXP factors,

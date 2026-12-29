@@ -172,3 +172,110 @@ test_that("prepared short expressions honor explicit settings, masks and errors"
   rowSums <- function(x) invisible(19)
   expect_identical(withVisible(run(mat)), withVisible(invisible(19)))
 })
+
+test_that("literal settings apply before operands and restore nested defaults", {
+  settings <- function() list(amatrix_default_policy(), amatrix_default_precision())
+  old <- settings()
+  on.exit({
+    amatrix_set_default_policy(old[[1L]])
+    amatrix_set_default_precision(old[[2L]])
+  }, add = TRUE)
+  amatrix_set_default_policy("auto")
+  amatrix_set_default_precision("strict")
+  x <- new("dgeMatrix", Dim = c(2L, 1L), x = c(2, -3))
+  run <- function(a) with_amatrix(policy = "cpu", precision = "fast",
+                                 keep_classes = TRUE, code = rowSums(a))
+  for (i in 1:3) {
+    # Exercise both a first selection and an already built template.
+    seen <- 0L
+    expect_identical(run({
+      seen <- seen + 1L
+      expect_identical(settings(), list("cpu", "fast"))
+      expect_identical(with_amatrix(policy = "auto", precision = "strict",
+                                    keep_classes = TRUE, code = colSums(x)), -1)
+      expect_identical(settings(), list("cpu", "fast"))
+      x
+    }), c(2, -3))
+    expect_identical(seen, 1L)
+    expect_identical(settings(), list("auto", "strict"))
+    expect_error(run({
+      amatrix_set_default_policy("mlx")
+      stop("operand error")
+    }), "operand error")
+    expect_identical(settings(), list("auto", "strict"))
+  }
+  get_value <- function(value) with_amatrix(policy = "cpu", precision = "fast",
+                                            wrap = TRUE, code = value)
+  expect_identical(get_value(settings()), list("cpu", "fast"))
+  expect_identical(withVisible(get_value(invisible(9L))), withVisible(invisible(9L)))
+  expect_identical(settings(), list("auto", "strict"))
+})
+
+test_that("nonliteral settings and invalid arguments retain their evaluation order", {
+  saved <- list(amatrix_default_policy(), amatrix_default_precision())
+  history <- character()
+  x <- new("dgeMatrix", x = c(2, 3), Dim = c(2L, 1L))
+  value <- with_amatrix(policy = { history <- c(history, "first"); "cpu" },
+                        precision = { history <- c(history, amatrix_default_policy()); "strict" },
+                        keep_classes = TRUE, code = colMeans(x))
+  expect_identical(value, 2.5)
+  expect_identical(history, c("first", "cpu"))
+  expect_error(with_amatrix(policy = "invalid", precision = stop("too early"),
+                            wrap = TRUE, code = NULL), class = "amatrix_bad_arg")
+  expect_error(with_amatrix(policy = "cpu", precision = "invalid",
+                            keep_classes = TRUE, code = x), class = "amatrix_bad_arg")
+  expect_error(with_amatrix(policy = stop("too early"), wrap = TRUE, keep_classes = TRUE,
+                            code = x), "requires wrap")
+  expect_identical(list(amatrix_default_policy(), amatrix_default_precision()), saved)
+  expect_identical(withVisible(with_amatrix(wrap = TRUE, code = NULL)), withVisible(NULL))
+  expect_identical(with_amatrix(keep_classes = TRUE, code = x), x)
+  expect_identical(with_amatrix(policy = "cpu", wrap = TRUE, code = 17L), 17L)
+  expect_true(is.function(with_amatrix(keep_classes = TRUE, code = rowSums)))
+  expect_identical(with_amatrix(keep_classes = TRUE, code = rowSums)(x), c(2, 3))
+})
+
+test_that("short named blocks retain input identities, storage and lookup order", {
+  h <- matrix(c(1L, 2L, NA_integer_, -4L, 5L, 6L), 2L,
+              dimnames = list(rows = c("a", "b"), cols = LETTERS[1:3]))
+  a <- new("dgeMatrix", Dim = dim(h), Dimnames = dimnames(h), x = as.double(h))
+  s <- as(a, "CsparseMatrix")
+  w <- adgeMatrix(a, mode = "exact")
+  for (value in list(h, h + .5, a, s, w, matrix(0, 0L, 4L),
+                     matrix(seq_len(2047L), 1L), matrix(as.double(seq_len(2048L)), 2L))) {
+    obj <- with_amatrix(policy = "cpu", wrap = "value", code = value)
+    expect_true(validObject(obj))
+    expect_identical(as.matrix(obj), as.matrix(value) * 1.0)
+    expect_identical(rowSums(obj), with_amatrix(policy = "cpu", wrap = "value",
+                                               code = rowSums(value)))
+    if (is(value, "adgeMatrix")) expect_identical(obj, value)
+    if (length(obj@x)) {
+      first <- as.matrix(value)[1L]
+      obj@x[1L] <- 1e3
+      expect_identical(as.matrix(value)[1L], first)
+    }
+  }
+  reads <- character()
+  makeActiveBinding("chosen", function() {
+    reads <<- c(reads, amatrix_default_policy())
+    h
+  }, environment())
+  makeActiveBinding("second", function() {
+    reads <<- c(reads, "second")
+    s
+  }, environment())
+  result <- with_amatrix(policy = "cpu", wrap = c("chosen", "second", "w"),
+                         code = colMeans(chosen))
+  expect_identical(reads, c("cpu", "second"))
+  expect_identical(result, colMeans(a))
+  expect_error(with_amatrix(wrap = c("chosen", "chosen"), code = chosen), "input names")
+  expect_error(with_amatrix(wrap = c("chosen", ""), code = NULL), "input names")
+  expect_identical(reads, c("cpu", "second"))
+  expect_identical(with_amatrix(wrap = "w", code = w), w)
+  `input one` <- h
+  expect_identical(with_amatrix(wrap = "input one", code = rowSums(`input one`)), rowSums(a))
+  expect_identical(with_amatrix(wrap = c(label = "input one"), code = `input one`)@Dimnames,
+                   dimnames(h))
+  wrong <- matrix(TRUE)
+  expect_error(with_amatrix(wrap = c("a", "wrong"), code = a), "wrap input 'wrong'")
+  expect_error(with_amatrix(wrap = "absent_matrix", code = a), "absent_matrix")
+})

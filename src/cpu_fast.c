@@ -25,7 +25,7 @@
     F(residency_generation) F(host_only) F(src_id) F(cache_state) F(modified) \
     F(dge_prototype) F(dgc_prototype) F(factors) F(host_view) \
     F(dense_prototype) F(sparse_prototype) F(transpose_prototype) F(source) \
-    F(default_policy) F(cold_limits) F(cpu_buffers) \
+    F(default_policy) F(default_precision) F(cold_limits) F(cpu_buffers) \
     F(calibration) F(calibration_absent_key) F(host_blas_class) F(accelerate_narrow) \
     F(product_labels) F(solve_cache) F(unnamed_inverse) F(solve_rhs_names) \
     F(matmul) F(crossprod) F(tcrossprod) F(ewise) F(rowSums) F(colSums) \
@@ -685,6 +685,38 @@ static int scope_slots(SEXP x, am_view *v) {
            canonical_storage(v->data, v->dim, v->names, Rf_getAttrib(x, s_factors), v->i, v->p);
 }
 
+/* Small base matrices need fresh, attribute-free double storage. Use
+ * the protected output list to own each copy while validating the rest
+ * of the batch. Large and deferred inputs keep the R constructor's views. */
+static int scope_base(SEXP state, SEXP x, SEXP out, int j, am_view *v) {
+    if (Rf_isObject(x) || (TYPEOF(x) != REALSXP && TYPEOF(x) != INTSXP) ||
+        ALTREP(x) || !Rf_isMatrix(x) || XLENGTH(x) >= 2048) return 0;
+    v->dim = Rf_getAttrib(x, R_DimSymbol);
+#if R_VERSION >= R_Version(4, 5, 0)
+    if (ANY_ATTRIB(v->dim)) return 0;
+#else
+    if (ATTRIB(v->dim) != R_NilValue) return 0;
+#endif
+    SEXP proto = binding(state, s_dense_prototype);
+    v->names = Rf_getAttrib(x, R_DimNamesSymbol);
+    if (v->names == R_NilValue) v->names = Rf_getAttrib(proto, s_Dimnames);
+    v->i = v->p = R_NilValue;
+    R_xlen_t n = XLENGTH(x);
+    v->data = PROTECT(Rf_allocVector(REALSXP, n));
+    SET_VECTOR_ELT(out, j, v->data);
+    UNPROTECT(1);
+    double *data = REAL(v->data);
+    if (TYPEOF(x) == REALSXP) {
+        if (n) memcpy(data, REAL_RO(x), n * sizeof(double));
+    } else {
+        const int *src = INTEGER(x);
+        for (R_xlen_t k = 0; k < n; ++k)
+            data[k] = src[k] == NA_INTEGER ? NA_REAL : (double) src[k];
+    }
+    return canonical_storage(v->data, v->dim, v->names, Rf_getAttrib(proto, s_factors),
+                             R_NilValue, R_NilValue);
+}
+
 SEXP am_scope_matrix(SEXP state, SEXP x, SEXP preferred, SEXP policy,
                      SEXP precision, SEXP min_nnz) {
     if (!scalar_string(preferred) || !allowed(policy, binding(state, s_policies)) ||
@@ -694,12 +726,18 @@ SEXP am_scope_matrix(SEXP state, SEXP x, SEXP preferred, SEXP policy,
     am_view local[8];
     if (n > INT_MAX) return R_NilValue;
     am_view *slots = n <= 8 ? local : (am_view *)R_alloc((size_t)n, sizeof(am_view));
-    for (R_xlen_t j = 0; j < n; ++j)
-        if (!scope_slots(group ? VECTOR_ELT(x, j) : x, slots + j)) return R_NilValue;
+    SEXP out = PROTECT(group ? Rf_shallow_duplicate(x) : x);
+    for (R_xlen_t j = 0; j < n; ++j) {
+        SEXP src = group ? VECTOR_ELT(x, j) : x;
+        if (!scope_slots(src, slots + j) &&
+            (!group || !scope_base(state, src, out, (int) j, slots + j))) {
+            UNPROTECT(1);
+            return R_NilValue;
+        }
+    }
 
     int automatic = string_is(preferred, "mlx") && string_is(policy, "auto") &&
                     string_is(precision, "fast");
-    SEXP out = PROTECT(group ? Rf_shallow_duplicate(x) : x);
     for (R_xlen_t j = 0; j < n; ++j) {
         const am_view *v = slots + j;
         if (v->data == R_NilValue) continue;
@@ -724,6 +762,27 @@ SEXP am_scope_matrix(SEXP state, SEXP x, SEXP preferred, SEXP policy,
     }
     UNPROTECT(1);
     return out;
+}
+
+/* A strict automatic session or a CPU pin never needs device discovery.
+ * Defer attributed settings to identical() in the ordinary R planner. */
+SEXP am_scope_cpu(SEXP state, SEXP inputs) {
+    SEXP policy = binding(state, s_default_policy);
+    SEXP precision = binding(state, s_default_precision);
+    if (TYPEOF(inputs) != VECSXP || !scalar_string(policy) || !scalar_string(precision))
+        return R_NilValue;
+#if R_VERSION >= R_Version(4, 5, 0)
+    if (ANY_ATTRIB(policy) || ANY_ATTRIB(precision)) return R_NilValue;
+#else
+    if (ATTRIB(policy) != R_NilValue || ATTRIB(precision) != R_NilValue) return R_NilValue;
+#endif
+    if (string_value(policy) != name_cpu &&
+        (string_value(policy) != name_auto || !string_is(precision, "strict")))
+        return R_NilValue;
+    SEXP preferred = PROTECT(Rf_ScalarString(name_cpu));
+    SEXP answer = am_scope_matrix(state, inputs, preferred, policy, precision, R_NilValue);
+    UNPROTECT(1);
+    return answer;
 }
 
 /* Return an exact Matrix object without a second wrapper or identity.
@@ -1586,6 +1645,12 @@ SEXP am_matrix_reduce(SEXP state, SEXP x, SEXP op, SEXP remove, SEXP route) {
         LOGICAL(remove)[0] == NA_LOGICAL || Rf_getAttrib(remove, R_DimSymbol) != R_NilValue)
         return R_NilValue;
     return cpu_reduce(state, x, INTEGER(op)[0], LOGICAL(remove)[0], route);
+}
+
+/* Operation indices follow s_simple in short_scope.c. */
+SEXP am_matrix_simple(SEXP state, SEXP x, SEXP y, int kind, SEXP route) {
+    return kind < 3 ? cpu_product(state, x, y, kind, 0, route) :
+                      cpu_reduce(state, x, kind - 3, 0, route);
 }
 
 SEXP am_margin_options(SEXP state, SEXP x, SEXP op, SEXP remove, SEXP dims) {

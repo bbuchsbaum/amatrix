@@ -10,11 +10,11 @@ extern void am_gram_init(DllInfo *dll);
 extern void am_transpose_init(DllInfo *dll);
 extern SEXP am_deferred_placeholder(SEXP length);
 extern SEXP am_force_host(SEXP data);
+extern SEXP am_literal_scope(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
 extern SEXP am_short_scope(SEXP, SEXP, SEXP, SEXP, SEXP);
 extern SEXP am_prepared_scope(SEXP, SEXP, SEXP, SEXP);
 extern SEXP am_first_fast(SEXP);
 extern void am_short_scope_init(void);
-extern SEXP am_scope_masked(SEXP inputs, SEXP keys);
 extern SEXP am_scope_lookup(SEXP env, SEXP symbols, SEXP original);
 extern SEXP am_scope_matches(SEXP visible, SEXP original);
 extern SEXP am_sinkhorn_validate(SEXP x);
@@ -39,6 +39,7 @@ static const R_CallMethodDef call_methods[] = {
   {"am_sparse_segment_sum_c", (DL_FUNC) &am_sparse_segment_sum_c, 6},
   {"am_object_id", (DL_FUNC) &am_object_id, 1},
   {"am_adopt_checked", (DL_FUNC) &am_adopt_checked, 11},
+  {"am_scope_cpu", (DL_FUNC) &am_scope_cpu, 2},
   {"am_scope_matrix", (DL_FUNC) &am_scope_matrix, 6},
   {"am_matrix_transpose", (DL_FUNC) &am_matrix_transpose, 3},
   {"am_transpose_view", (DL_FUNC) &am_transpose_view, 2},
@@ -72,6 +73,7 @@ static const R_CallMethodDef call_methods[] = {
   {"am_cpu_materialize", (DL_FUNC) &am_cpu_materialize, 3},
   {"am_host_matrix", (DL_FUNC) &am_host_matrix, 3},
   {"am_host_vector", (DL_FUNC) &am_host_vector, 1},
+  {"am_literal_scope", (DL_FUNC) &am_literal_scope, 7},
   {"am_short_scope", (DL_FUNC) &am_short_scope, 5},
   {"am_prepared_scope", (DL_FUNC) &am_prepared_scope, 4},
   {"am_first_fast", (DL_FUNC) &am_first_fast, 1},

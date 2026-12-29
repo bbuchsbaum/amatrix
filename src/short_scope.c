@@ -14,6 +14,7 @@
  * that can escape, dynamic lookup, or a different policy. */
 typedef struct {
     SEXP state, policy, precision, code, parent, local, route;
+    SEXP set_policy, set_precision, preferred, inputs;
     const SEXP *symbols, *original;
     int count, used;
     uint64_t mask;
@@ -22,15 +23,18 @@ typedef struct {
 } am_scope;
 
 static SEXP s_policy, s_precision, s_auto, s_strict, s_fast, s_auto_fast, s_scopes, s_wrap, s_visible;
-static SEXP s_first_fast, s_backends, s_health, s_healthy;
-static SEXP s_simple[7];
+static SEXP s_cpu, s_cpu_fast, s_first_fast, s_backends, s_health, s_healthy;
+static SEXP s_simple[7], s_named_inputs;
 static SEXP s_loop, s_assign, s_sequence, s_paren, s_colon;
 
 void am_short_scope_init(void) {
     const char *simple[] = {"%*%", "crossprod", "tcrossprod", "rowSums",
                             "colSums", "rowMeans", "colMeans"};
     for (int j = 0; j < 7; ++j) s_simple[j] = Rf_install(simple[j]);
+    s_named_inputs = Rf_install("named_inputs");
     s_auto = Rf_install("auto");
+    s_cpu = Rf_install("cpu");
+    s_cpu_fast = Rf_install("cpu/fast");
     s_policy = Rf_install("default_policy");
     s_precision = Rf_install("default_precision");
     s_strict = PRINTNAME(Rf_install("strict"));
@@ -138,7 +142,7 @@ static int short_bindings(am_scope *s) {
 /* The default product and margin closures force simple operands in argument
  * order, then immediately call these kernels. Avoid allocating their call
  * frames for a single operation. Reuse the evaluated inputs on a miss. */
-static SEXP simple_call(am_scope *s, SEXP env, SEXP expr) {
+static SEXP simple_call(am_scope *s, SEXP expr) {
     if (s->route == R_NilValue || TYPEOF(expr) != LANGSXP || s->used != 1 ||
         CDR(expr) == R_NilValue || TAG(CDR(expr)) != R_NilValue ||
         TYPEOF(CADR(expr)) != SYMSXP || CADR(expr) == R_MissingArg) return R_NilValue;
@@ -150,12 +154,12 @@ static SEXP simple_call(am_scope *s, SEXP env, SEXP expr) {
         (pair && (kind >= 3 || CDR(CDDR(expr)) != R_NilValue ||
                   TAG(CDDR(expr)) != R_NilValue || TYPEOF(CADDR(expr)) != SYMSXP ||
                   CADDR(expr) == R_MissingArg))) return R_NilValue;
-    SEXP x = PROTECT(Rf_eval(CADR(expr), env));
-    SEXP y = PROTECT(pair ? Rf_eval(CADDR(expr), env) : R_NilValue);
-    SEXP id = PROTECT(Rf_ScalarInteger(kind < 3 ? kind : kind - 3));
-    SEXP no = PROTECT(Rf_ScalarLogical(FALSE));
-    SEXP value = kind < 3 ? am_matrix_product(s->state, x, y, id, s->route) :
-                            am_matrix_reduce(s->state, x, id, no, s->route);
+    /* Only the operator is local. If an operand has the same name
+     * the local binding is observable, so use the full expression. */
+    if (CADR(expr) == op || (pair && CADDR(expr) == op)) return R_NilValue;
+    SEXP x = PROTECT(Rf_eval(CADR(expr), s->parent));
+    SEXP y = PROTECT(pair ? Rf_eval(CADDR(expr), s->parent) : R_NilValue);
+    SEXP value = am_matrix_simple(s->state, x, y, kind, s->route);
     SEXP ans;
     if (value != R_NilValue && value != s->route) {
         PROTECT(value);
@@ -164,15 +168,17 @@ static SEXP simple_call(am_scope *s, SEXP env, SEXP expr) {
         SET_VECTOR_ELT(ans, 1, Rf_ScalarLogical(TRUE));
         UNPROTECT(2);
     } else {
+        SEXP env = PROTECT(R_NewEnv(s->parent, FALSE, 0));
+        Rf_defineVar(op, VECTOR_ELT(s->local, s->refs[0]), env);
         SEXP quote = scope_binding(R_BaseEnv, R_QuoteSymbol);
         SEXP a = PROTECT(Rf_lang2(quote, x));
         SEXP b = PROTECT(Rf_lang2(quote, y));
         SEXP call = PROTECT(pair ? Rf_lang3(op, a, b) : Rf_lang2(op, a));
         SEXP visible = PROTECT(Rf_lang2(scope_binding(R_BaseEnv, s_visible), call));
         ans = Rf_eval(visible, env);
-        UNPROTECT(4);
+        UNPROTECT(5);
     }
-    UNPROTECT(4);
+    UNPROTECT(2);
     return ans;
 }
 
@@ -184,13 +190,35 @@ static int ordinary_braces(SEXP env) {
 
 static SEXP eval_short(void *data) {
     am_scope *s = data;
+    SEXP expr = s->code, ans = R_NilValue;
+    int braces = TYPEOF(expr) == LANGSXP && CAR(expr) == R_BraceSymbol && CDR(expr) != R_NilValue &&
+                 ordinary_braces(s->parent);
+    if (!braces || CDDR(expr) == R_NilValue) {
+        ans = simple_call(s, braces ? CADR(expr) : expr);
+        if (ans != R_NilValue) {
+            REPROTECT(ans, s->answer);
+            return ans;
+        }
+    }
     SEXP env = PROTECT(R_NewEnv(s->parent, FALSE, 0));
     for (int j = 0; j < s->used; ++j) {
         int i = s->refs[j];
         Rf_defineVar(s->symbols[i], VECTOR_ELT(s->local, i), env);
     }
-    SEXP expr = s->code, ans = R_NilValue;
-    if (CAR(expr) == R_BraceSymbol && CDR(expr) != R_NilValue && ordinary_braces(s->parent)) {
+    if (s->inputs != R_NilValue) {
+        /* No more fallthrough after forcing an active or delayed input.
+         * The shared R helper preserves mget errors and conversion rules. */
+        SEXP fn = PROTECT(scope_binding(s->state, s_named_inputs));
+        if (TYPEOF(fn) != CLOSXP) Rf_error("invalid amatrix input handler");
+        SEXP call = PROTECT(Rf_lang3(fn, s->inputs, s->parent));
+        SEXP values = PROTECT(Rf_eval(call, R_BaseEnv));
+        if (TYPEOF(values) != VECSXP || XLENGTH(values) != XLENGTH(s->inputs))
+            Rf_error("invalid amatrix input list");
+        for (R_xlen_t i = 0; i < XLENGTH(values); ++i)
+            Rf_defineVar(Rf_installTrChar(STRING_ELT(s->inputs, i)), VECTOR_ELT(values, i), env);
+        UNPROTECT(3);
+    }
+    if (braces) {
         SEXP tail = CDR(expr);
         for (; CDR(tail) != R_NilValue; tail = CDR(tail)) Rf_eval(CAR(tail), env);
         expr = CAR(tail);
@@ -202,8 +230,6 @@ static SEXP eval_short(void *data) {
             UNPROTECT(1);
         }
     }
-    if (expr == s->code || (CAR(s->code) == R_BraceSymbol && CDDR(s->code) == R_NilValue))
-        ans = simple_call(s, env, expr);
     if (ans == R_NilValue) {
         SEXP call = PROTECT(Rf_lang2(scope_binding(R_BaseEnv, s_visible), expr));
         ans = Rf_eval(call, env);
@@ -227,8 +253,8 @@ static int scope_flag(SEXP x) {
            LOGICAL(x)[0] != NA_LOGICAL;
 }
 
-static int plain_setting(SEXP x) {
-    if (TYPEOF(x) != STRSXP || XLENGTH(x) != 1 || Rf_isObject(x)) return 0;
+static int plain_strings(SEXP x) {
+    if (TYPEOF(x) != STRSXP || Rf_isObject(x)) return 0;
 #if R_VERSION >= R_Version(4, 5, 0)
     return !ANY_ATTRIB(x);
 #else
@@ -236,19 +262,29 @@ static int plain_setting(SEXP x) {
 #endif
 }
 
+static int plain_setting(SEXP x) {
+    return plain_strings(x) && XLENGTH(x) == 1;
+}
+
 static SEXP short_template(am_scope *s, int keep) {
     /* Wrapped functions resolve their own policy when called. Only the
      * ordinary Matrix template captures a preferred device on entry. */
     if (!keep) return scope_binding(s->state, s_wrap);
     /* R uses identical(), which includes names and other attributes. */
-    if (!plain_setting(s->precision) || !plain_setting(s->policy)) return R_NilValue;
+    SEXP precision = s->set_precision == R_NilValue ? s->precision : s->set_precision;
+    SEXP policy = s->set_policy == R_NilValue ? s->policy : s->set_policy;
+    if (!plain_setting(precision) || !plain_setting(policy)) return R_NilValue;
     SEXP cache = scope_binding(s->state, s_scopes);
     if (TYPEOF(cache) != ENVSXP) return R_NilValue;
-    SEXP key = STRING_ELT(s->policy, 0);
-    if (STRING_ELT(s->precision, 0) != s_strict) {
-        if (STRING_ELT(s->precision, 0) != s_fast || key != PRINTNAME(s_auto))
-            return R_NilValue;
-        return scope_binding(cache, s_auto_fast);
+    SEXP key = STRING_ELT(policy, 0);
+    if (STRING_ELT(precision, 0) != s_strict) {
+        if (STRING_ELT(precision, 0) != s_fast) return R_NilValue;
+        if (key == PRINTNAME(s_cpu)) return scope_binding(cache, s_cpu_fast);
+        if (key != PRINTNAME(s_auto)) return R_NilValue;
+        SEXP tmpl = scope_binding(cache, s_auto_fast);
+        if (TYPEOF(tmpl) != VECSXP || XLENGTH(tmpl) < 5) return R_NilValue;
+        s->preferred = VECTOR_ELT(tmpl, 3);
+        return tmpl;
     }
     return scope_binding(cache, key == PRINTNAME(s_auto) ? s_auto : Rf_installTrChar(key));
 }
@@ -265,15 +301,16 @@ static int prepare_scope(am_scope *s, SEXP tmpl) {
     s->symbols = DATAPTR_RO(symbols);
     s->original = DATAPTR_RO(original);
     s->count = (int) XLENGTH(symbols);
-    return collect_scope(s, s->code, 0) && s->used && short_bindings(s);
+    if (!collect_scope(s, s->code, 0)) return 0;
+    return s->used ? short_bindings(s) : TYPEOF(s->code) != LANGSXP;
 }
 
 /* The R caller has installed on.exit and selected the template. Never
  * force a user operand or replay discovery on a failed syntax check. */
 SEXP am_prepared_scope(SEXP state, SEXP tmpl, SEXP code, SEXP caller) {
     if (TYPEOF(state) != ENVSXP || TYPEOF(caller) != ENVSXP ||
-        TYPEOF(code) != LANGSXP) return R_NilValue;
-    am_scope s = {.state = state, .parent = caller, .code = code};
+        code == R_MissingArg) return R_NilValue;
+    am_scope s = {.state = state, .parent = caller, .code = code, .inputs = R_NilValue};
     if (!prepare_scope(&s, tmpl)) return R_NilValue;
     PROTECT_WITH_INDEX(R_NilValue, &s.answer);
     SEXP ans = eval_short(&s);
@@ -281,28 +318,56 @@ SEXP am_prepared_scope(SEXP state, SEXP tmpl, SEXP code, SEXP caller) {
     return ans;
 }
 
-SEXP am_short_scope(SEXP state, SEXP wrap, SEXP keep, SEXP code, SEXP caller) {
-    if (TYPEOF(state) != ENVSXP || TYPEOF(caller) != ENVSXP ||
-        !scope_flag(wrap) || !scope_flag(keep) || LOGICAL(wrap)[0] == LOGICAL(keep)[0] ||
-        TYPEOF(code) != LANGSXP) return R_NilValue;
-    am_scope s;
-    s.state = state;
-    s.parent = caller;
-    s.code = code;
-    s.mask = 0;
-    s.used = 0;
+/* Install settings only after the expression and the template have
+ * been checked. The enclosing cleanup also runs on an error or interrupt. */
+static SEXP run_short(void *data) {
+    am_scope *s = data;
+    if (s->set_policy != R_NilValue && s->set_policy != s->policy)
+        Rf_defineVar(s_policy, s->set_policy, s->state);
+    if (s->set_precision != R_NilValue && s->set_precision != s->precision)
+        Rf_defineVar(s_precision, s->set_precision, s->state);
+    if (s->preferred != R_NilValue &&
+        !R_compute_identical(am_first_fast(s->state), s->preferred, 0)) return R_NilValue;
+    return eval_short(s);
+}
+
+static SEXP short_scope(SEXP state, SEXP wrap, SEXP keep, SEXP code, SEXP caller,
+                        SEXP policy, SEXP precision) {
+    int named = plain_strings(wrap) && !ALTREP(wrap);
+    if (TYPEOF(state) != ENVSXP || TYPEOF(caller) != ENVSXP || code == R_MissingArg ||
+        !scope_flag(keep) || (!named && !scope_flag(wrap)) ||
+        (named || LOGICAL(wrap)[0]) == LOGICAL(keep)[0]) return R_NilValue;
+    am_scope s = {.state = state, .code = code, .parent = caller, .inputs = named ? wrap : R_NilValue,
+                  .set_policy = policy, .set_precision = precision, .preferred = R_NilValue};
     s.precision = PROTECT(scope_binding(state, s_precision));
     s.policy = PROTECT(scope_binding(state, s_policy));
     SEXP tmpl = PROTECT(short_template(&s, LOGICAL(keep)[0]));
     if (!prepare_scope(&s, tmpl) ||
-        (LOGICAL(keep)[0] && STRING_ELT(s.precision, 0) == s_fast &&
-         (s.route == R_NilValue ||
-          !R_compute_identical(am_first_fast(state), VECTOR_ELT(tmpl, 3), 0)))) {
+        (named && LOGICAL(am_scope_masked(wrap, Rf_getAttrib(s.local, R_NamesSymbol)))[0])) {
         UNPROTECT(3);
         return R_NilValue;
     }
     PROTECT_WITH_INDEX(R_NilValue, &s.answer);
-    SEXP ans = R_ExecWithCleanup(eval_short, &s, restore_short, &s);
+    SEXP ans = R_ExecWithCleanup(run_short, &s, restore_short, &s);
     UNPROTECT(4);
     return ans;
+}
+
+SEXP am_short_scope(SEXP state, SEXP wrap, SEXP keep, SEXP code, SEXP caller) {
+    return short_scope(state, wrap, keep, code, caller, R_NilValue, R_NilValue);
+}
+
+SEXP am_literal_scope(SEXP state, SEXP wrap, SEXP keep, SEXP code, SEXP caller,
+                      SEXP policy, SEXP precision) {
+    /* Do not force computations out of order, accept attributed values
+     * or duplicate the R validators for the less common device policies. */
+    if (policy != R_NilValue &&
+        (!plain_setting(policy) || (STRING_ELT(policy, 0) != PRINTNAME(s_cpu) &&
+                                    STRING_ELT(policy, 0) != PRINTNAME(s_auto))))
+        return R_NilValue;
+    if (precision != R_NilValue &&
+        (!plain_setting(precision) || (STRING_ELT(precision, 0) != s_strict &&
+                                       STRING_ELT(precision, 0) != s_fast)))
+        return R_NilValue;
+    return short_scope(state, wrap, keep, code, caller, policy, precision);
 }

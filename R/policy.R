@@ -359,6 +359,18 @@ with_amatrix <- function(policy = NULL, precision = NULL, code, wrap = FALSE,
     stop("keep_classes must be TRUE or FALSE", call. = FALSE)
   if (keep_classes && wrap)
     stop("keep_classes requires wrap = FALSE", call. = FALSE)
+  # Literal settings need no R callback to evaluate or validate them.
+  # A symbol, promise expression or unfamiliar value falls through, so
+  # that precision can still depend on the newly installed policy.
+  if (nargs() > 2L && (wrap || keep_classes) && !missing(code)) {
+    result <- .Call(am_literal_scope, .amatrix_state, if (is.null(inputs)) wrap else inputs,
+                    keep_classes, substitute(code), parent.frame(),
+                    substitute(policy), substitute(precision))
+    if (!is.null(result)) {
+      if (result[[2L]]) return(result[[1L]])
+      return(invisible(result[[1L]]))
+    }
+  }
   old_policy <- .amatrix_state$default_policy
   old_precision <- .amatrix_state$default_precision
 
@@ -424,7 +436,7 @@ with_amatrix <- function(policy = NULL, precision = NULL, code, wrap = FALSE,
     }
   }
   if (!is.null(inputs))
-    values <- .amatrix_scope_inputs(mget(inputs, envir = caller, inherits = TRUE))
+    values <- .amatrix_named_inputs(inputs, caller)
   if (!is.null(locals)) {
     env <- list2env(scope, parent = caller, hash = FALSE)
     # Leave active bindings (2) in their original environment so that
@@ -456,6 +468,15 @@ with_amatrix <- function(policy = NULL, precision = NULL, code, wrap = FALSE,
       bindings$local[[key]]
     else fn
   }, assign.env = env)
+}
+
+# Resolve all promises and active bindings once, before choosing a device.
+# The grouped CPU path leaves already wrapped objects and their policy intact.
+.amatrix_named_inputs <- function(inputs, caller) {
+  values <- mget(inputs, envir = caller, inherits = TRUE)
+  group <- .Call(am_scope_cpu, .amatrix_state, values)
+  if (!is.null(group)) return(group)
+  .amatrix_scope_inputs(values)
 }
 
 .amatrix_scope_inputs <- function(values,

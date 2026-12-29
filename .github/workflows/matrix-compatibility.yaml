@@ -233,6 +233,7 @@ jobs:
             Rscript --vanilla tools/summarize-matrix-core.R --tiny "paired/$mode-raw.csv" > "paired/$mode.csv"
             cat "paired/$mode.csv"
           done
+          Rscript --vanilla tools/benchmark-matrix-setup.R > paired/setup.csv
           Rscript --vanilla tools/benchmark-matrix-setup.R --blocks > paired/blocks.csv
           Rscript --vanilla tools/benchmark-matrix-setup.R --single > paired/single.csv
           Rscript --vanilla tools/benchmark-matrix-margins.R > paired/margins.csv

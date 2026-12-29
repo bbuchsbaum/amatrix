@@ -210,6 +210,14 @@ local({
               identical(fun(unserialize(serialize(x, NULL))), ref))
   }
   b <- Matrix::t(a)
+  h <- matrix(c(1L, NA_integer_, 2L, 3L, 0L, -4L), 2L,
+              dimnames = list(letters[1:2], LETTERS[1:3]))
+  w <- with_amatrix(policy = "cpu", precision = "strict", wrap = c("h", "x"), code = h)
+  stopifnot(is(w, "adgeMatrix"), validObject(w), identical(as.matrix(w), 1.0 * h),
+            identical(with_amatrix(wrap = "x", code = x), x),
+            identical(with_amatrix(wrap = "a", code = rowSums(a)), rowSums(a)))
+  w@x[1L] <- 8
+  stopifnot(h[1L] == 1L)
   stopifnot(identical(with_amatrix(keep_classes = TRUE, code = a %*% b), a %*% b),
             identical(with_amatrix(keep_classes = TRUE, code = rowSums(a)), rowSums(a)),
             identical(with_amatrix(policy = "cpu", precision = "strict", keep_classes = TRUE,
