@@ -24,7 +24,7 @@ typedef struct {
 
 static SEXP s_policy, s_precision, s_auto, s_strict, s_fast, s_auto_fast, s_scopes, s_wrap, s_visible;
 static SEXP s_cpu, s_cpu_fast, s_first_fast, s_backends, s_health, s_healthy;
-static SEXP s_simple[7], s_named_inputs;
+static SEXP s_simple[7], s_named_inputs, s_probe;
 static SEXP s_loop, s_assign, s_sequence, s_paren, s_colon;
 
 void am_short_scope_init(void) {
@@ -32,6 +32,7 @@ void am_short_scope_init(void) {
                             "colSums", "rowMeans", "colMeans"};
     for (int j = 0; j < 7; ++j) s_simple[j] = Rf_install(simple[j]);
     s_named_inputs = Rf_install("named_inputs");
+    s_probe = Rf_install("probe");
     s_auto = Rf_install("auto");
     s_cpu = Rf_install("cpu");
     s_cpu_fast = Rf_install("cpu/fast");
@@ -64,14 +65,16 @@ static SEXP scope_binding(SEXP env, SEXP name) {
 }
 
 /* Only a positive result from the live first-choice driver is conclusive.
- * Keep the closure in R, without copying device handles or native pointers.
+ * A driver can supply a prepared .Call in its own R environment and
+ * remove it on unload. Never copy a device handle or a native pointer.
  * The descriptor is rebuilt on registration in .amatrix_index_cold_support. */
 SEXP am_first_fast(SEXP state) {
     SEXP entry = scope_binding(state, s_first_fast);
     if (TYPEOF(entry) != VECSXP || XLENGTH(entry) != 5) return R_NilValue;
     SEXP key = VECTOR_ELT(entry, 1), flag = VECTOR_ELT(entry, 3);
     SEXP ready = VECTOR_ELT(entry, 4);
-    if (TYPEOF(key) != SYMSXP || TYPEOF(flag) != SYMSXP || TYPEOF(ready) != CLOSXP ||
+    if (TYPEOF(key) != SYMSXP || TYPEOF(flag) != SYMSXP ||
+        (TYPEOF(ready) != CLOSXP && TYPEOF(ready) != ENVSXP) ||
         scope_binding(scope_binding(state, s_backends), key) != VECTOR_ELT(entry, 0))
         return R_NilValue;
     SEXP health = scope_binding(scope_binding(state, s_health), key);
@@ -81,8 +84,13 @@ SEXP am_first_fast(SEXP state) {
         STRING_ELT(status, 0) != s_healthy || Rf_GetOption1(flag) != R_NilValue)
         return R_NilValue;
     PROTECT(entry);
-    SEXP call = PROTECT(Rf_lang1(ready));
-    SEXP ok = PROTECT(Rf_eval(call, R_BaseEnv));
+    int prepared = TYPEOF(ready) == ENVSXP;
+    SEXP call = PROTECT(prepared ? scope_binding(ready, s_probe) : Rf_lang1(ready));
+    if (TYPEOF(call) != LANGSXP) {
+        UNPROTECT(2);
+        return R_NilValue;
+    }
+    SEXP ok = PROTECT(Rf_eval(call, prepared ? ready : R_BaseEnv));
     SEXP name = TYPEOF(ok) == LGLSXP && XLENGTH(ok) == 1 && LOGICAL(ok)[0] == TRUE &&
                 scope_binding(state, s_first_fast) == entry ? VECTOR_ELT(entry, 2) : R_NilValue;
     UNPROTECT(3);

@@ -3,7 +3,7 @@ test_that("tiny summaries survive R replacement, reuse, serialization and collec
   x <- adgeMatrix(a, mode = "exact")
   for (op in list(rowSums, colSums, rowMeans, colMeans)) {
     reference <- op(a)
-    for (i in seq_len(18L)) v <- op(x)
+    for (i in seq_len(40L)) v <- op(x)
     expect_identical(v, reference)
     v[1] <- 1e10
     names(v) <- seq_along(v)
@@ -27,13 +27,34 @@ test_that("tiny summaries survive R replacement, reuse, serialization and collec
   exercise <- function() {
     z <- adgeMatrix(a, mode = "exact")
     reg.finalizer(z@finalizer_env, function(e) collected <<- TRUE)
-    for (i in seq_len(16L)) invisible(rowSums(z))
+    for (i in seq_len(40L)) invisible(rowSums(z))
     invisible(NULL)
   }
   exercise()
   gc()
   gc()
   expect_true(collected)
+})
+
+test_that("changing lengths of reduction bursts preserve the current values and axes", {
+  reps <- c(1L, 4L, 8L, 17L, 40L, 8L, 40L)
+  for (op in list(rowSums, colSums, rowMeans, colMeans)) {
+    for (i in seq_along(reps)) {
+      nr <- c(3L, 31L, 32L, 33L, 32L, 32L, 32L)[i]
+      m <- matrix(as.double(seq_len(nr * 32L)) - i, nr)
+      x <- adgeMatrix(m, mode = "exact")
+      for (j in seq_len(reps[i])) y <- op(x)
+      expect_identical(y, op(m))
+      y[1L] <- -1000
+      expect_identical(op(x), op(m))
+      changed <- x
+      changed@x[length(m)] <- m[length(m)] <- -2000
+      expect_identical(op(changed), op(m))
+      dimnames(m) <- list(paste0("r", seq_len(nr)), paste0("c", 1:32))
+      changed@Dimnames <- dimnames(m)
+      expect_identical(op(changed), op(m))
+    }
+  }
 })
 
 test_that("warm summaries recheck live device overrides, drivers and residency", {
@@ -49,13 +70,13 @@ test_that("warm summaries recheck live device overrides, drivers and residency",
   ops <- function(x) list(rowSums(x), colSums(x), rowMeans(x), colMeans(x))
   amatrix_with_test_backend({
     x <- adgeMatrix(h, precision = "fast", backend = "mlx")
-    for (i in 1:16) result <- ops(x)
+    for (i in 1:40) result <- ops(x)
     expect_identical(result, ops(h))
     expect_null(count$rowSums)
     unrelated <- amatrix_bind_resident(adgeMatrix(h + 1, precision = "fast",
                                                  backend = "mlx"), "mlx")
     on.exit(amatrix_release_resident(unrelated), add = TRUE)
-    for (i in 1:16) result <- ops(x)
+    for (i in 1:40) result <- ops(x)
     expect_identical(result, ops(h))
     expect_null(count$rowSums)
     withr::with_options(list(amatrix.test.force = TRUE), {

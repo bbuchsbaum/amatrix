@@ -156,6 +156,42 @@ test_that("automatic short blocks recheck the live driver before using a templat
   }, backend = b, name = "mlx")
 })
 
+test_that("prepared device queries are tied to the registered callback and session", {
+  withr::local_options(list(amatrix.optional_backends = FALSE, amatrix.test.force = NULL))
+  session <- new.env(parent = baseenv())
+  session$enabled <- TRUE
+  session$probe <- quote(isTRUE(enabled))
+  session$ready <- function() session$enabled
+  b <- make_recording_backend(new.env(parent = emptyenv()), precision_modes = "fast")
+  attr(b, "amatrix.fast_probe") <- list(
+    available = b$available, precision_modes = b$precision_modes, ready = session$ready,
+    session = session, override = quote(amatrix.test.force)
+  )
+  check <- function() .Call(am_first_fast, .amatrix_state)
+  amatrix_with_test_backend({
+    .amatrix_backend_health_mark("mlx", "healthy")
+    expect_identical(check(), "mlx")
+    session$enabled <- FALSE
+    expect_null(check())
+    session$enabled <- TRUE
+    withr::with_options(list(amatrix.test.force = TRUE), expect_null(check()))
+    .amatrix_backend_health_mark("mlx", "unhealthy")
+    expect_null(check())
+    .amatrix_backend_health_mark("mlx", "healthy")
+    expect_identical(check(), "mlx")
+    # Once unloaded, even a surviving registration cannot issue the call.
+    session$probe <- NULL
+    expect_null(check())
+    session$probe <- quote(stop("stale query"))
+    other <- b
+    attr(other, "amatrix.fast_probe")$ready <- function() TRUE
+    amatrix_with_test_backend({
+      .amatrix_backend_health_mark("mlx", "healthy")
+      expect_identical(check(), "mlx")
+    }, backend = other, name = "mlx")
+  }, backend = b, name = "mlx")
+})
+
 test_that("prepared short expressions honor explicit settings, masks and errors", {
   withr::local_options(amatrix.optional_backends = FALSE)
   old <- list(amatrix_default_policy(), amatrix_default_precision())

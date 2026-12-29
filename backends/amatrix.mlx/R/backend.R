@@ -1441,7 +1441,8 @@ amatrix_mlx_backend <- function() {
   # A replaced availability or precision function invalidates this hint.
   attr(backend, "amatrix.fast_probe") <- list(
     available = backend$available, precision_modes = backend$precision_modes,
-    ready = .amatrix_mlx_fast_ready, override = quote(amatrix.mlx.available)
+    ready = .amatrix_mlx_fast_ready, override = quote(amatrix.mlx.available),
+    session = .amatrix_mlx_session
   )
   # A warm coefficient matrix alone does not justify solving a narrow
   # system through float32. Other resident methods retain their own rules.

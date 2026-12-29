@@ -21,7 +21,7 @@
 #define AM_SYMBOLS(F) \
     F(Dim) F(Dimnames) F(x) F(p) F(i) F(preferred_backend) F(policy) F(precision) \
     F(object_id) F(finalizer_env) F(host_deferred) F(object_counter) F(session_id) \
-    F(backends) F(builtin_cpu) F(cpu) F(backend_health) F(policies) F(precisions) F(auto_spmm) \
+    F(backends) F(builtin_cpu) F(cpu) F(healthy) F(mlx) F(backend_health) F(policies) F(precisions) F(auto_spmm) \
     F(residency_generation) F(host_only) F(src_id) F(cache_state) F(modified) \
     F(dge_prototype) F(dgc_prototype) F(factors) F(host_view) \
     F(dense_prototype) F(sparse_prototype) F(transpose_prototype) F(source) \
@@ -126,7 +126,7 @@ static SEXP cold_support(SEXP state, SEXP registry, SEXP preferred, SEXP policy)
     SEXP name = string_value(preferred);
     if (name == R_NilValue || name == NA_STRING || !CHAR(name)[0] ||
         !single_preference(state, policy, preferred)) return R_NilValue;
-    SEXP key = Rf_installTrChar(name);
+    SEXP key = name == PRINTNAME(s_mlx) ? s_mlx : Rf_installTrChar(name);
     SEXP limits = binding(binding(state, s_cold_support), key);
     if (TYPEOF(limits) != VECSXP || XLENGTH(limits) != 4) return R_NilValue;
     SEXP backend = binding(registry, key);
@@ -294,7 +294,7 @@ static inline int original_cpu(SEXP state, SEXP registry) {
     SEXP health = binding(binding(state, s_backend_health), s_cpu);
     if (health != R_NilValue &&
         (TYPEOF(health) != VECSXP || !XLENGTH(health) ||
-         !string_is(VECTOR_ELT(health, 0), "healthy"))) return 0;
+         string_value(VECTOR_ELT(health, 0)) != PRINTNAME(s_healthy))) return 0;
     return 1;
 }
 
@@ -1712,14 +1712,19 @@ SEXP am_default_matmul(SEXP x, SEXP y) {
 /* At most one recent result per margin. A weak key prevents a cached
  * wrapper (or any of its factors) keeping a dead input alive. The address
  * in 'recent' is only an admission hint; compare the rooted object too. */
-#define MARGIN_CELLS 256
-/* Building a weak reference costs more than a short pair of reductions.
- * Leave one-off calls and alternating operands on the uncached path. */
+#define MARGIN_CELLS 1024
+/* The previous run of calls predicts whether a snapshot will pay off.
+ * For streams of different inputs, never copy the data on first use.
+ * For short bursts wait longer, and after sustained reuse start earlier.
+ * The thresholds only affect admission, never validity. */
+#define MARGIN_SHORT 4
 #define MARGIN_WARMUP 8
+#define MARGIN_LONG 16
 typedef struct {
     uintptr_t recent;
     SEXP ref;
     int repeats;
+    int admit; /* 0: check ref, positive: save on that call, -1: ineligible */
 } margin_slot;
 static margin_slot margin_slots[4];
 enum {
@@ -1730,7 +1735,7 @@ enum {
 static void clear_margins(void) {
     for (int k = 0; k < 4; ++k) {
         SEXP ref = margin_slots[k].ref;
-        margin_slots[k] = (margin_slot) {0, NULL, 0};
+        margin_slots[k] = (margin_slot) {0};
         if (ref) {
             R_RunWeakRefFinalizer(ref);
             R_ReleaseObject(ref);
@@ -1811,7 +1816,7 @@ static void margin_save(SEXP state, SEXP x, int kind, SEXP result, margin_slot *
     R_PreserveObject(ref);
     SEXP old = slot->ref;
     slot->ref = ref;
-    slot->repeats = MARGIN_WARMUP;
+    slot->admit = 0;
     slot->recent = (uintptr_t)x;
     if (old) {
         R_RunWeakRefFinalizer(old);
@@ -1846,25 +1851,28 @@ static SEXP default_reduce(SEXP x, int kind) {
     if (state == R_NilValue) Rf_error("amatrix is no longer loaded");
     margin_slot *slot = margin_slots + kind;
     int repeat = slot->recent == (uintptr_t)x;
-    if (repeat && slot->repeats == MARGIN_WARMUP && slot->ref) {
+    if (repeat && !slot->admit && slot->ref) {
         SEXP cached = margin_hit(state, x, slot->ref);
         if (cached != R_NilValue) {
+            if (slot->repeats < MARGIN_LONG) ++slot->repeats;
             UNPROTECT(1);
             return cached;
         }
         /* Revalidate through the planner. A new residency generation or
          * session policy can still leave this input on the CPU. */
-        slot->repeats = 1;
+        slot->repeats = 0;
+        slot->admit = MARGIN_WARMUP;
     }
     SEXP ans = cpu_reduce(state, x, kind, 0, R_NilValue);
     if (ans != R_NilValue) {
         if (!repeat) {
+            slot->admit = slot->repeats >= MARGIN_LONG ? MARGIN_SHORT :
+                          slot->repeats >= MARGIN_SHORT ? MARGIN_LONG : MARGIN_WARMUP;
             slot->recent = (uintptr_t)x;
             slot->repeats = 1;
-        } else if (slot->repeats > 0 && slot->repeats < MARGIN_WARMUP &&
-                   ++slot->repeats == MARGIN_WARMUP) {
+        } else if (slot->admit > 0 && ++slot->repeats == slot->admit) {
             PROTECT(ans);
-            slot->repeats = 0; /* Unless admitted, stop retrying this input. */
+            slot->admit = -1; /* Unless admitted, stop retrying this input. */
             margin_save(state, x, kind, ans, slot);
             UNPROTECT(1);
         }

@@ -337,7 +337,13 @@
     .amatrix_state$first_fast <- if (is.list(probe) && is.function(probe$ready) &&
         is.symbol(probe$override) && identical(probe$available, backend$available) &&
         identical(probe$precision_modes, backend$precision_modes)) {
-      list(backend, as.name(name), name, probe$override, probe$ready)
+      # Use the prepared expression only for the callback that provided
+      # it. Older drivers and replacements still use the live closure.
+      session <- probe[["session"]]
+      ready <- if (is.environment(session) && identical(session$ready, probe$ready)) {
+        session
+      } else probe$ready
+      list(backend, as.name(name), name, probe$override, ready)
     }
   }
   supports <- backend[["supports"]]

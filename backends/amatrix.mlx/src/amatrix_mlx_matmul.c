@@ -2496,7 +2496,7 @@ static SEXP amatrix_mlx_ewise_resident_real(SEXP lhs_key, SEXP rhs, SEXP op, SEX
 
 #endif
 
-SEXP amatrix_mlx_native_available_bridge(void) {
+static SEXP amatrix_mlx_probe_available(const char *probe) {
 #ifdef HAVE_MLXC
   /* Probing is default-ON: set AMATRIX_MLX_PROBE_GPU=0 to opt out.
      Historical note: on MLX <= 0.29.x mlx_default_gpu_stream_new()
@@ -2508,7 +2508,6 @@ SEXP amatrix_mlx_native_available_bridge(void) {
      and the core registry now runs the first probe of a session in a
      disposable child process, so a regression degrades to CPU instead
      of aborting the session. */
-  const char *probe = getenv("AMATRIX_MLX_PROBE_GPU");
   if (probe != NULL && strcmp(probe, "0") == 0) {
     return ScalarLogical(0);
   }
@@ -2520,8 +2519,13 @@ SEXP amatrix_mlx_native_available_bridge(void) {
   mlx_stream_free(stream);
   return ScalarLogical(1);
 #else
+  (void)probe;
   return ScalarLogical(0);
 #endif
+}
+
+SEXP amatrix_mlx_native_available_bridge(void) {
+  return amatrix_mlx_probe_available(getenv("AMATRIX_MLX_PROBE_GPU"));
 }
 
 /* An unset or empty flag needs the isolated first probe in R. Check
@@ -2530,7 +2534,7 @@ SEXP amatrix_mlx_native_available_bridge(void) {
 SEXP amatrix_mlx_configured_available_bridge(void) {
   const char *probe = getenv("AMATRIX_MLX_PROBE_GPU");
   if (!probe || !*probe) return ScalarLogical(NA_LOGICAL);
-  return amatrix_mlx_native_available_bridge();
+  return amatrix_mlx_probe_available(probe);
 }
 
 SEXP amatrix_mlx_bridge_info_bridge(void) {
