@@ -114,6 +114,33 @@ test_that("named Matrix inputs keep labels, factor caches and independent identi
   expect_identical(anyDuplicated(vapply(vals, slot, "", name = "object_id")), 0L)
 })
 
+test_that("grouped Matrix inputs preserve names, values and independent lifetimes", {
+  a <- new("dgeMatrix", x = c(1, 2, 0, 4, 3, -1), Dim = c(2L, 3L),
+           Dimnames = list(rows = c("a", "b"), columns = NULL))
+  b <- as(a, "CsparseMatrix")
+  originals <- rep(list(a, b), 6L)
+  names(originals) <- paste0("value ", seq_along(originals))
+  env <- list2env(originals, parent = environment())
+  got <- eval(quote(with_amatrix(wrap = names(originals), policy = "cpu", code = {
+    mget(names(originals), envir = environment())
+  })), env)
+  expect_identical(names(got), names(originals))
+  expect_identical(anyDuplicated(vapply(got, slot, "", name = "object_id")), 0L)
+  for (i in seq_along(got)) {
+    expect_true(validObject(got[[i]]))
+    expect_identical(amatrix_materialize_host(got[[i]]), originals[[i]])
+    expect_identical(got[[i]]@policy, "cpu")
+  }
+  got[[1L]]@x[1L] <- 99
+  expect_identical(got[[3L]]@x[1L], 1)
+  expect_identical(a@x[1L], 1)
+  # A mixed group leaves an already wrapped object's policy alone.
+  old <- adgeMatrix(a, mode = "exact")
+  pair <- with_amatrix(wrap = c("a", "old"), policy = "cpu", code = list(a, old))
+  expect_identical(pair[[2L]], old)
+  expect_identical(amatrix_materialize_host(pair[[1L]]), a)
+})
+
 test_that("named scopes resolve just the requested bindings and keep local assignments", {
   reads <- 0L
   makeActiveBinding("chosen", function() {

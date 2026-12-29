@@ -432,8 +432,8 @@ with_amatrix <- function(policy = NULL, precision = NULL, code, wrap = FALSE,
 }
 
 .amatrix_scope_inputs <- function(values,
-                                  policy = amatrix_default_policy(),
-                                  precision = amatrix_default_precision(),
+                                  policy = .amatrix_state$default_policy,
+                                  precision = .amatrix_state$default_precision,
                                   preferred = .amatrix_default_preferred_backend(policy, precision)) {
   # The default argument is a shared promise. Discover the device once,
   # and only when a named input actually needs a new wrapper.
@@ -442,6 +442,11 @@ with_amatrix <- function(policy = NULL, precision = NULL, code, wrap = FALSE,
     if (isS4(x)) {
       storage <- class(x)[[1L]]
       if (storage == "dgeMatrix" || storage == "dgCMatrix") {
+        if (i == 1L && length(values) > 1L) {
+          group <- .Call(am_scope_matrix, .amatrix_state, values, preferred, policy, precision,
+                         .amatrix_state$auto_spmm[["nnz"]])
+          if (!is.null(group)) return(group)
+        }
         obj <- .Call(am_scope_matrix, .amatrix_state, x, preferred, policy, precision,
                      .amatrix_state$auto_spmm[["nnz"]])
         if (is.null(obj)) {

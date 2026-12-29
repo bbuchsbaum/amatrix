@@ -204,8 +204,14 @@
   # Cold sparse accelerators require a dense right-hand side. The
   # wrapped sparse pair may densify or return general storage.
   if (.amatrix_plain_csc(x) && (is.null(y) || .amatrix_plain_csc(y))) return(NULL)
-  a <- .amatrix_matrix_input(x, route)
-  b <- .amatrix_matrix_input(y, route)
+  if (isS4(x) && isS4(y)) {
+    pair <- .amatrix_scope_inputs(list(x, y), route$policy, route$precision, route$preferred)
+    a <- pair[[1L]]
+    b <- pair[[2L]]
+  } else {
+    a <- .amatrix_matrix_input(x, route)
+    b <- .amatrix_matrix_input(y, route)
+  }
   result <- NULL
   keep_view <- FALSE
   on.exit({

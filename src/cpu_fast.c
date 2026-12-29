@@ -650,40 +650,74 @@ SEXP am_adopt_checked(SEXP state, SEXP data, SEXP dim, SEXP names, SEXP factors,
     return wrap(state, data, dim, names, i, p, preferred, policy, precision, src_id);
 }
 
-/* A named scope already chose its device for this group of inputs. Read
- * general Matrix slots together and apply the same validity checks as the
- * individual constructors. Leave cached factors and unusual slots to R. */
-SEXP am_scope_matrix(SEXP state, SEXP x, SEXP preferred, SEXP policy,
-                     SEXP precision, SEXP min_nnz) {
-    if (!Rf_isS4(x) || !scalar_string(preferred) ||
-        !allowed(policy, binding(state, s_policies)) ||
-        !allowed(precision, binding(state, s_precisions))) return R_NilValue;
+/* A named scope already chose its device for this group of inputs. Check
+ * every slot before creating any identities, so cached factors and mixed
+ * inputs can still use the individual constructors in the original order. */
+static int scope_slots(SEXP x, am_view *v) {
+    if (!Rf_isS4(x)) return 0;
     SEXP cls = Rf_getAttrib(x, R_ClassSymbol);
+    /* The R scope also passes existing wrappers through unchanged. The
+     * shallow copy already has their slots, policy and residency owner. */
+    if (string_value(cls) == cls_dense || string_value(cls) == cls_sparse) {
+        v->data = R_NilValue;
+        return 1;
+    }
     int sparse = string_value(cls) == cls_dgc;
     if ((!sparse && string_value(cls) != cls_dge) ||
-        !string_is(Rf_getAttrib(cls, s_package), "Matrix")) return R_NilValue;
-    SEXP data = Rf_getAttrib(x, s_x);
+        !string_is(Rf_getAttrib(cls, s_package), "Matrix")) return 0;
+    v->data = Rf_getAttrib(x, s_x);
 #if R_VERSION >= R_Version(4, 5, 0)
-    if (ANY_ATTRIB(data)) return R_NilValue;
+    if (ANY_ATTRIB(v->data)) return 0;
 #else
-    if (ATTRIB(data) != R_NilValue) return R_NilValue;
+    if (ATTRIB(v->data) != R_NilValue) return 0;
 #endif
-    SEXP dim = Rf_getAttrib(x, s_Dim), names = Rf_getAttrib(x, s_Dimnames);
-    SEXP i = sparse ? Rf_getAttrib(x, s_i) : R_NilValue;
-    SEXP p = sparse ? Rf_getAttrib(x, s_p) : R_NilValue;
-    if ((sparse && p == R_NilValue) ||
-        !canonical_storage(data, dim, names, Rf_getAttrib(x, s_factors), i, p))
-        return R_NilValue;
-    SEXP ans = PROTECT(wrap(state, data, dim, names, i, p, preferred, policy, precision, R_NilValue));
-    int can_switch = !sparse || (min_nnz != R_NilValue && XLENGTH(data) >= Rf_asReal(min_nnz));
-    if (ans != R_NilValue && can_switch && string_is(preferred, "mlx") &&
-        string_is(policy, "auto") && string_is(precision, "fast")) {
-        SEXP enabled = PROTECT(Rf_ScalarLogical(TRUE));
-        Rf_defineVar(s_auto_spmm, enabled, Rf_getAttrib(ans, s_finalizer_env));
+    v->dim = Rf_getAttrib(x, s_Dim);
+    v->names = Rf_getAttrib(x, s_Dimnames);
+    v->i = sparse ? Rf_getAttrib(x, s_i) : R_NilValue;
+    v->p = sparse ? Rf_getAttrib(x, s_p) : R_NilValue;
+    return (!sparse || v->p != R_NilValue) &&
+           canonical_storage(v->data, v->dim, v->names, Rf_getAttrib(x, s_factors), v->i, v->p);
+}
+
+SEXP am_scope_matrix(SEXP state, SEXP x, SEXP preferred, SEXP policy,
+                     SEXP precision, SEXP min_nnz) {
+    if (!scalar_string(preferred) || !allowed(policy, binding(state, s_policies)) ||
+        !allowed(precision, binding(state, s_precisions))) return R_NilValue;
+    int group = TYPEOF(x) == VECSXP && !Rf_isS4(x);
+    R_xlen_t n = group ? XLENGTH(x) : 1;
+    am_view local[8];
+    if (n > INT_MAX) return R_NilValue;
+    am_view *slots = n <= 8 ? local : (am_view *)R_alloc((size_t)n, sizeof(am_view));
+    for (R_xlen_t j = 0; j < n; ++j)
+        if (!scope_slots(group ? VECTOR_ELT(x, j) : x, slots + j)) return R_NilValue;
+
+    int automatic = string_is(preferred, "mlx") && string_is(policy, "auto") &&
+                    string_is(precision, "fast");
+    SEXP out = PROTECT(group ? Rf_shallow_duplicate(x) : x);
+    for (R_xlen_t j = 0; j < n; ++j) {
+        const am_view *v = slots + j;
+        if (v->data == R_NilValue) continue;
+        SEXP obj = PROTECT(wrap(state, v->data, v->dim, v->names, v->i, v->p,
+                                preferred, policy, precision, R_NilValue));
+        if (obj == R_NilValue) {
+            UNPROTECT(2);
+            return R_NilValue;
+        }
+        if (automatic && (v->p == R_NilValue ||
+                          (min_nnz != R_NilValue && XLENGTH(v->data) >= Rf_asReal(min_nnz)))) {
+            SEXP enabled = PROTECT(Rf_ScalarLogical(TRUE));
+            Rf_defineVar(s_auto_spmm, enabled, Rf_getAttrib(obj, s_finalizer_env));
+            UNPROTECT(1);
+        }
+        if (!group) {
+            UNPROTECT(2);
+            return obj;
+        }
+        SET_VECTOR_ELT(out, j, obj);
         UNPROTECT(1);
     }
     UNPROTECT(1);
-    return ans;
+    return out;
 }
 
 /* Return an exact Matrix object without a second wrapper or identity.
