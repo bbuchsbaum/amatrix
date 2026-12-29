@@ -65,11 +65,58 @@ solve(A, c(1, 2))
 rowSums(X, sparseResult = TRUE)
 ```
 
-To use amatrix kernels with existing code, put the constructor calls in
-`with_amatrix(wrap = TRUE, ...)`. The block below permits float32 so that a
-compatible GPU can run sufficiently large products. Small host operations
-usually stay on the CPU. Omit `precision = "fast"` for the session default,
-which starts in strict double precision.
+### Accelerate a calculation and keep Matrix classes
+
+Put the calculation, including its loops, in one `with_amatrix()` block.
+With `keep_classes = TRUE` the inputs and intermediate results keep their
+ordinary Matrix classes. The default session precision is strict double.
+Add `precision = "fast"` to allow float32 on an available accelerator.
+The planner chooses a device for each eligible operation, accounting for
+input size and transfer costs. Small operations usually stay on the CPU.
+On Apple Silicon with the native MLX and Metal add-ons installed,
+the same block can use MLX for a large dense product and Metal for a
+wide sparse product. There is no need to set a backend on either operand.
+Leaving the block restores the previous session precision.
+
+```r
+library(amatrix)
+X <- Matrix(matrix(rnorm(2048 * 2048), 2048), sparse = FALSE)
+Y <- Matrix(matrix(rnorm(2048 * 1024), 2048), sparse = FALSE)
+result <- with_amatrix(keep_classes = TRUE, precision = "fast", code = {
+  P <- X %*% Y
+  stopifnot(is(P, "dgeMatrix"))
+  list(totals = rowSums(P), gram = crossprod(P))
+})
+```
+
+An unread dense result can go straight into another operation on the same
+GPU. For example, MLX can reuse `P` for the sums and the cross-product.
+R still sees an ordinary double vector in `P@x`. Reading the values, editing
+the data or changing its shape can require a transfer. Set
+`options(amatrix.defer_host = FALSE)` to request eager downloads.
+
+Unqualified calls inside the block can use accelerated products, arithmetic,
+sums, means, transposes, diagonal and column extraction, solves and QR
+helpers. Other classes and arguments use the installed Matrix methods.
+For example, `Matrix::crossprod(P)` explicitly requests Matrix's own generic.
+Assignments stay local. Functions defined outside the block keep their own
+lexical scope. A dense solve can cache its factors privately, so code that
+inspects `X@factors` can see a difference.
+
+For repeated calls, define the function inside the block once. Its
+unqualified operators keep using the block's settings when you call it
+later. The function accepts ordinary Matrix objects.
+
+```r
+multiply <- with_amatrix(keep_classes = TRUE, code = function(a, b) a %*% b)
+A <- Matrix(matrix(c(1, 2, 3, 4), 2L), sparse = FALSE)
+stopifnot(identical(multiply(A, A), A %*% A))
+```
+
+### Work with amatrix objects
+
+Use `wrap = TRUE` to inspect device residency and retain explicit control
+over individual objects.
 
 ```r
 library(amatrix)
@@ -91,8 +138,12 @@ matrix, `dgeMatrix` or `dgCMatrix` once. The original variables stay unchanged.
 ```r
 X <- matrix(rnorm(2048 * 2048), 2048)
 Y <- Matrix::Matrix(matrix(rnorm(2048 * 512), 2048), sparse = FALSE)
-product <- with_amatrix(precision = "fast", wrap = c("X", "Y"), code = X %*% Y)
-as.matrix(product)[1:3, 1:3]
+run <- with_amatrix(precision = "fast", wrap = c("X", "Y"), code = {
+  plan <- amatrix_backend_plan(X, "matmul", Y)
+  list(backend = plan$chosen, product = X %*% Y)
+})
+run$backend
+as.matrix(run$product)[1:3, 1:3]
 ```
 
 Previously wrapped objects keep their policy and precision. For a wrapper
@@ -104,29 +155,54 @@ classes go through the original generic. Functions defined outside the
 block keep their own lexical scope.
 
 The package still depends on Matrix. See `help("matrix-exports")` for the
-re-exported functions. Code that checks exact classes should keep the
-original constructors. For example,
-a wrapped dense cross-product returns an `adgeMatrix`, while Matrix can
-return a symmetric `dpoMatrix`. On CPU, large self-products can use the
+re-exported functions. A wrapped dense cross-product returns an
+`adgeMatrix`, while Matrix can return a symmetric `dpoMatrix`. A wrapped
+QR returns an `amQR`. On CPU, large self-products can use the
 upper triangle until an operation needs the full matrix. Sparse pairs
 stay compressed. Use `amatrix_materialize_host()` to get a regular
-`dgeMatrix` or `dgCMatrix` from a wrapped result.
+`dgeMatrix` or `dgCMatrix` from a wrapped matrix, or a `qr` or `sparseQR`
+from a wrapped QR factor.
 
-On an M3 Max with Matrix 1.7-3 and Apple Accelerate, ordinary wrapped S4
-calls beat Matrix in all 28 original cases at sizes 32 and 512. Adding
-sizes 1 through 16 brought the total to 89 wins, one tie and eight losses.
-The losses were dense `rowSums()` and `colMeans()` at sizes 1 through 8.
+### Performance against Matrix
 
-Inside one wrapped block, amatrix won all 98 cases in both strict and
-automatic modes. Median paired speedups were 2.38× and 2.03× respectively.
-The closest result was a 0.8% advantage for the automatic 512 × 512 dense
-product. These measurements exclude wrapping and first dispatch. Machine
-load, storage format, BLAS and GPU transfer costs can change the outcome.
+On an Apple M3 Max with R 4.5.1, Matrix 1.7-3 and Apple Accelerate,
+amatrix won all 28 cases in the [original benchmark](planning_docs/benchmarks/matrix-original-20261229.csv)
+across six fresh processes, with a median speedup of 1.75×. The closest
+result was a 512 × 512 dense product at 1.004×.
+
+All six paths also won the original 28 cases in a paired comparison.
+The table includes 70 additional cases at sizes 1, 2, 4, 8 and 16.
+Each entry gives wins and median speedup across the 98 cases.
+
+| How the expression ran | Strict double | Automatic, float32 allowed |
+|---|---:|---:|
+| Ordinary Matrix classes inside one block | 98/98, 3.19× | 98/98, 2.84× |
+| Wrapped objects inside one block | 98/98, 2.53× | 98/98, 2.23× |
+| Wrapped objects using S4 directly | 90/98, 1.71× | 88/98, 1.51× |
+
+Direct S4 tied or lost on some tiny dense row sums and column means.
+[Hosted CPU checks](planning_docs/benchmarks/matrix-hosted-timings-20261229.csv)
+with Matrix 1.7-8 on Ubuntu, macOS and Windows also found 98/98 wins
+for both kinds of block. Direct S4 won 90/98 on each system.
+
+The [paired measurements](planning_docs/benchmarks/matrix-core-20261229.csv)
+use preconstructed objects after first dispatch and exclude block entry.
+[Including setup](planning_docs/benchmarks/matrix-blocks-20261229.csv),
+Matrix was faster for a single 4 × 4 product. At eight products inside
+one class-preserving block, amatrix was 1.41× faster. With the function
+[defined once](planning_docs/benchmarks/matrix-prepared-20261229.csv),
+one product took 1.23 µs against 2.99 µs for Matrix.
+
+[Automatic routing](planning_docs/benchmarks/matrix-routing-20261229.csv)
+won 78/78 comparisons that included reading the full result on the host.
+The CPU handled 26, MLX handled 44 and Metal handled eight. A separate
+slot-read test won 71/78. Results depend on the machine, BLAS, access
+pattern and transfer costs.
 
 To compare preconstructed inputs on your machine, install the package and
 run `Rscript tools/benchmark-matrix-core.R --paired --tiny` with the
-optional `bench` package installed. Add `--scoped` to time calls defined
-inside one `with_amatrix(wrap = TRUE)` block and `--auto` to permit
+optional `bench` package installed. Add `--keep-classes` for the ordinary
+Matrix block or `--scoped` for the wrapped block. Add `--auto` to permit
 float32. Save the CSV output and run
 `Rscript tools/summarize-matrix-core.R --tiny --require-faster run.csv`
 to flag any case where Matrix ties or wins. See the
@@ -155,8 +231,9 @@ automatically, it only considers Metal once the sparse input has at least
 transposition, or 512 rows for a dense left operand. The final choice
 depends on the dimensions, transfer costs and any local calibration.
 An explicit backend, a disabled driver or a live device binding takes priority.
-Check `amatrix_backend_plan(X, "matmul", Y)` before the call and
-`amatrix_residency_info(result)` afterwards.
+Call `amatrix_backend_plan()` on wrapped inputs before the operation,
+as in the named-input example. Use `amatrix_residency_info()` on the
+wrapped result to inspect its current device binding.
 
 MLX and Metal can keep intermediate results on device until R reads the values.
 `options(amatrix.defer_host = FALSE)` requests eager downloads. After an
@@ -170,49 +247,54 @@ double products with all dimensions at least 32 use a blocked CPU kernel.
 If R uses an optimized library under a generic filename, set
 `options(amatrix.host_blas = "optimized")` to keep using it.
 
-On Apple Silicon, x86-64 Linux and x86-64 Windows, CPU kernels can reuse up to 64 MiB of idle output
-storage after garbage collection. Check `amatrix_memory_stats()$cpu_workspace`,
-release idle storage with `amatrix_gc()`, or disable reuse with
-`options(amatrix.cpu_workspace_mb = 0)`.
+On Apple Silicon, x86-64 Linux and x86-64 Windows, CPU kernels can reuse
+up to 64 MiB of idle output storage after garbage collection. Check
+`amatrix_memory_stats()$cpu_workspace`, release idle storage with
+`amatrix_gc()`, or disable reuse with `options(amatrix.cpu_workspace_mb = 0)`.
+On Apple Silicon, arithmetic starts using multiple workers at smaller
+sizes when the result needs fresh storage.
 
-For larger sparse-by-dense products, the CPU backend can divide independent
-output columns or rows among up to six workers. It uses system dispatch on
-macOS and OpenMP when available elsewhere. Set
-`options(amatrix.cpu_threads = 1L)` for serial execution of these kernels
-and the Apple Silicon matrix-vector kernel. This option leaves the BLAS
-and GPU settings unchanged. Use `Rscript tools/benchmark-matrix-mixed.R`
+The CPU backend can divide larger sparse-by-dense products among up to
+six workers. It uses system dispatch on macOS and OpenMP when available
+elsewhere. Set `options(amatrix.cpu_threads = 1L)` to run amatrix's CPU
+kernels serially. This leaves BLAS and GPU settings unchanged.
+Use `Rscript tools/benchmark-matrix-mixed.R`
 to compare both operand orders with Matrix, or add `--edges` to check
 narrow and partial groups of columns.
 
-For library code, the default per-object path is to wrap at the boundary with `mode = "fast"` and then keep the rest of the code generic:
+For library code, set `mode = "fast"` at the boundary and keep the
+calculation generic. Here every column of `responses` has the same
+design matrix.
 
 ```r
-X_am <- as_adgeMatrix(X, mode = "fast")
-fit <- am_many_lm(X_am, Y, method = "qr", cache = TRUE)
+design <- matrix(rnorm(120 * 6), 120)
+responses <- matrix(rnorm(120 * 8), 120)
+X_am <- as_adgeMatrix(design, mode = "fast")
+fit <- am_many_lm(X_am, responses, method = "qr", cache = TRUE)
 ```
 
-That asks `amatrix` to prefer an available fast-capable accelerator automatically and otherwise fall back to CPU. You do not need to hardcode `"mlx"` or set session-global defaults first.
-
-If a caller wants to flip defaults for one local block instead of one object, use `with_amatrix()`:
+The equivalent choice for a local block is `precision = "fast"`.
 
 ```r
-with_amatrix(policy = "auto", precision = "fast", {
-  X_am <- as_adgeMatrix(X)
-  fit <- am_many_lm(X_am, Y, method = "qr", cache = TRUE)
+fit <- with_amatrix(policy = "auto", precision = "fast", code = {
+  X_am <- as_adgeMatrix(design)
+  am_many_lm(X_am, responses, method = "qr", cache = TRUE)
 })
 ```
 
-Persistent session setters such as `amatrix_set_default_policy()` and `amatrix_set_default_precision()` are still available for power users who genuinely want session-wide behavior, for example from `.Rprofile`.
-
-For especially hot repeated paths, you can still bind resident storage explicitly with `amatrix_bind_resident()`, but that should be an optimization step rather than the default package-author workflow.
+For explicit control over the lifetime of device buffers, see
+`amatrix_bind_resident()`.
 
 If you maintain a package and want a complete worked example of this adoption path, see [`demopkg/amatrix.demo`](demopkg/amatrix.demo) in this repo: logistic regression via IRLS whose hot kernels are `amatrix` calls — the same function runs on plain matrices (CPU) and on `adgeMatrix` inputs (GPU), verified against `stats::glm.fit()` and benchmarked with `logit_demo_benchmark()`.
 
 ## Which hardware is supported?
 
-- **CPU**: always available, and the reference for correctness.
-- **Apple Silicon** (`amatrix.mlx`): the supported accelerator. It is used automatically for `mode = "fast"` when installed.
-- **NVIDIA, AMD and Intel GPUs** (`amatrix.arrayfire`, `amatrix.opencl`): the backends exist and pass the conformance suite, but so far they have only been certified on Apple hardware. They are enabled on request with `amatrix_use_gpu()` and should be treated as experimental elsewhere.
+- **CPU** supplies the double-precision reference and is always available.
+- **Apple Silicon** can use `amatrix.mlx` automatically for eligible
+  fast-precision operations. Add `amatrix.metal` for sparse products.
+- **OpenCL and ArrayFire** require a compatible runtime and backend.
+  Use `amatrix_use_gpu()` to enable one for the session. The timing data
+  here cover Apple hardware. Other GPU configurations are experimental.
 
 If you maintain a package, see the *Using amatrix in Your Own Package* article (`vignette("package-authors", package = "amatrix")`) for the adoption pattern, imports, precision choices and how to test without a GPU.
 
@@ -228,39 +310,40 @@ If you maintain a package, see the *Using amatrix in Your Own Package* article (
 
 - `adgeMatrix(x)` uses the conservative default path and is safe on CPU-only machines.
 - `adgeMatrix(x, mode = "exact")` pins execution to strict CPU semantics.
-- `adgeMatrix(x, mode = "fast")` (also spelled `mode = "float32"`) **permits single-precision arithmetic** so an accelerator can be used: about 7 significant digits instead of 16, so results differ from base R at roughly the `1e-6` relative level. With no accelerator available it falls back to the CPU in double precision. Use it when your algorithm tolerates float32; leave the default when it does not.
+- `adgeMatrix(x, mode = "fast")` (also spelled `mode = "float32"`)
+  permits single precision. A supported GPU can compute in float32.
+  The CPU fallback stays in double precision. Check accuracy on your
+  data before enabling fast precision for a whole analysis.
 
 ## Backend tiers
 
-amatrix makes explicit support claims per backend. Tier labels track what the
-quality gates have actually proven on the current release, not aspiration.
+| Tier | Backend | Behavior |
+|---|---|---|
+| Authoritative | `cpu` | Double-precision reference for the conformance tests. |
+| Provisional | `mlx` | First choice on Apple Silicon for eligible fast work. |
+| Experimental | `metal` | Can run eligible sparse products automatically alongside MLX. Call `amatrix_use_gpu("metal")` to select Metal directly. |
+| Provisional | `arrayfire` | Explicit probe. ArrayFire defaults to its CPU runtime on Apple Silicon. |
+| Experimental | `opencl` | Use `amatrix_use_gpu("opencl")` to request activation. Coverage depends on the device and driver. |
+| Experimental | Other registered backends | Check support and accuracy before use. |
 
-| Tier             | Backend(s)                     | What it means                                                                                          |
-|------------------|--------------------------------|--------------------------------------------------------------------------------------------------------|
-| **Authoritative**| `cpu`                          | Reference of record for correctness. Always available. CPU failures are stop-ship.                    |
-| **Supported**    | `mlx` (Apple Silicon)          | Default Apple Silicon fast path when installed and healthy. Conformance-green on dense/model workloads. |
-| **Explicit probe** | `arrayfire`, `opencl`, `metal` | Installed and loadable, but enabled only on explicit request — one call: `amatrix_use_gpu()`. Supported surface is backend-specific and evidence-backed. |
-| **Experimental** | other registered backends      | Limited or local-only coverage. Health probe may route away silently. Not a general beta fast-path claim. |
-
-Each tier is backed by the cross-backend conformance suite (`devtools::test()`)
-and the benchmark regression gate: a backend earns "Supported" only once it is
-conformance-green on the dense and model workloads and holds the speed contract
-against the CPU baseline. At runtime, the tier claim plus the current health
-state from the first-use canary probe is available via:
-
-```r
-amatrix_backend_status()
-```
-
-Optional backends ship as separate packages: `amatrix.mlx`,
-`amatrix.arrayfire`, `amatrix.opencl`, `amatrix.metal`. Install only the
-ones you need — the core package works on pure CPU with no accelerator
-dependencies.
+Inspect availability and health for the current session with
+`amatrix_backend_status()`.
 
 ## Installation
 
-Core `amatrix` is CPU-only and has no accelerator dependencies. Install it from
-the `bbuchsbaum` R-universe:
+The core package requires R 4.3 or later and Matrix. To use the
+implementation described here, install from this checkout in a shell
+with the R build tools available. The last two commands are optional
+on Apple Silicon and require the prerequisites below.
+
+```sh
+R CMD INSTALL .
+R CMD INSTALL backends/amatrix.mlx
+R CMD INSTALL backends/amatrix.metal
+```
+
+For the packaged version, use the `bbuchsbaum` R-universe. Its build
+may differ from this branch.
 
 ```r
 install.packages(
@@ -269,64 +352,60 @@ install.packages(
 )
 ```
 
-GPU execution comes from optional sister packages — install the one that matches
-your platform from the same repository:
+GPU execution comes from optional add-ons. On Apple Silicon you can
+install both the dense and sparse backends.
 
 ```r
-# Apple Silicon GPU via MLX
 install.packages(
-  "amatrix.mlx",
+  c("amatrix.mlx", "amatrix.metal"),
   repos = c("https://bbuchsbaum.r-universe.dev", "https://cloud.r-project.org")
 )
 ```
 
 | Backend package     | Platform                     | System prerequisite                                                       |
 |:--------------------|:-----------------------------|:-------------------------------------------------------------------------|
-| `amatrix.mlx`       | macOS arm64 (Apple Silicon)  | Homebrew `mlx-c`, or `MLX_C_PREFIX`; builds a mock bridge without it      |
+| `amatrix.mlx`       | macOS arm64 (Apple Silicon)  | Homebrew `mlx-c` or `MLX_C_PREFIX`. Without it the build uses a mock bridge.      |
 | `amatrix.metal`     | macOS                        | Xcode Command Line Tools                                                  |
 | `amatrix.arrayfire` | any OS with ArrayFire >= 3.8 | ArrayFire runtime (on arm64 macOS it pins to the CPU runtime by default)  |
-| `amatrix.opencl`    | unix with OpenCL + CLBlast   | OpenCL driver and CLBlast; enable with `amatrix_use_gpu()`                |
+| `amatrix.opencl`    | unix with OpenCL + CLBlast   | OpenCL driver and CLBlast. Enable with `amatrix_use_gpu()`.                |
 
-Install only the backends you need; the core package works on pure CPU without
-any of them.
+## Automatic GPU selection
 
-## GPU in one line
-
-On **Apple Silicon** the GPU is zero-config: install `amatrix.mlx` and MLX
-probing is on by default in every launch mode. The first operation that needs
-the GPU probes it in a disposable child process and routes eligible work to MLX
-automatically — there is nothing to call.
+On Apple Silicon, install `amatrix.mlx` with its native library and allow
+float32 using `precision = "fast"` inside a block or `mode = "fast"` on an
+object. On first use amatrix can probe MLX in a separate process. If MLX
+is the automatic choice, eligible sparse products can also use an
+installed `amatrix.metal` backend. Specifying a backend explicitly
+prevents this automatic switch.
 
 ```r
 library(amatrix)
-#> amatrix GPU backends: mlx ready (activates on first use). See amatrix_gpu_status().
-
 X <- adgeMatrix(matrix(rnorm(4096 * 4096), 4096), mode = "fast")
-Z <- X %*% X   # runs on the GPU
+Z <- X %*% X
+amatrix_residency_info(Z)
 ```
 
-**Everywhere else** (OpenCL, ArrayFire, Metal) the backends are opt-in, so turn
-one on with a single call that enables, health-checks, and adopts the best
-installed backend:
+To enable GPU use across the session, call `amatrix_use_gpu()` once.
+This also lets you opt into backends such as OpenCL. On success the
+call sets the session precision to `"fast"`. Pass a backend name only
+if you want to set a specific policy.
 
 ```r
 amatrix_use_gpu()
-#> amatrix: GPU enabled - opencl backend (float32 'fast' precision, ~1e-4 vs
-#> float64; 'strict' float64 stays on CPU). amatrix_gpu_status() for details.
+amatrix_gpu_status()
 ```
 
-To see why you are (or are not) on the GPU, call `amatrix_gpu_status()`. GPU work
-runs in float32 (`mode = "fast"`, conformance tolerance ~`1e-4`); strict float64
-always stays on the CPU. See the [GPU article](https://bbuchsbaum.github.io/amatrix/articles/gpu.html)
-for the full story.
+Strict double precision stays on the CPU. Tests compare float32 results
+at a tolerance of `1e-4`. Performance and accuracy depend on the workload.
+See the [GPU article](https://bbuchsbaum.github.io/amatrix/articles/gpu.html)
+for backend setup and the [routing checks](planning_docs/quality-tracking.md#37-automatic-gpu-routing-and-host-reads)
+for device traces and measurements.
 
 ## CPU-only / quiet startup
 
-The default policy is already CPU-first, and attaching the package does no GPU
-probing — the one-line note is purely informational, printed only when an
-optional backend package is installed. If you want it quiet (for example on a
-shared CPU-only machine, or in scripts and reports), pick the level that suits
-you:
+The default policy is `"auto"` and the default precision is `"strict"`.
+Attaching the package checks for installed add-ons without probing
+devices. You can control the startup message and backend discovery.
 
 - **Suppress the note for one call:**
   `suppressPackageStartupMessages(library(amatrix))` — always works, no config.

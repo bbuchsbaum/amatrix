@@ -1,0 +1,9 @@
+name,median_us,median_bytes,rounds
+wrap_base,5.780952051,0,7
+wrap_dense,4.714995157,0,7
+wrap_sparse,65.53850835,0,7
+named_base,11.33658225,0,7
+named_means,126.4645252,8240,7
+base_means,660.509977,8240,7
+Matrix_means,1281.168079,8488032,7
+wrap_and_write,512.9715428,8388656,7

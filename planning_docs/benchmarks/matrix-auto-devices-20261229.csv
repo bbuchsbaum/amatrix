@@ -1,0 +1,3 @@
+"operation","device","first_error","traced_error","wrapped_error"
+"sparse_dense","metal",2.82973528302406e-07,2.82973528302406e-07,2.82973528302406e-07
+"dense_dense","mlx",7.04112163495887e-07,7.04112163495887e-07,7.04112163495887e-07
