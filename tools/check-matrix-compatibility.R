@@ -346,14 +346,26 @@ local({
                      observe(chol(x)), observe(chol2inv(chol(x))),
                      observe(lu(x)), observe(expand(lu(x))),
                      observe(Cholesky(x)), observe(BunchKaufman(x)),
-                     observe(Schur(x, vectors = FALSE)), observe(qr.R(qr(x))))
+                     observe(Schur(x, vectors = FALSE)), observe(qr.R(qr(x))),
+                     observe(chol(x, pivot = TRUE)),
+                     observe(Cholesky(x, perm = FALSE, LDL = FALSE, super = FALSE)),
+                     observe(Cholesky(x, perm = FALSE, LDL = TRUE, super = FALSE)),
+                     observe(Cholesky(x, perm = TRUE, LDL = FALSE, super = TRUE)),
+                     observe(expand(Cholesky(x, perm = FALSE, LDL = FALSE, super = FALSE))),
+                     observe(solve(Cholesky(x), diag(nrow(x)))))
   })
   reference <- run
   environment(reference) <- environment()
-  for (m in list(a, as(a, "CsparseMatrix"))) {
-    x <- if (is(m, "dgCMatrix")) adgCMatrix(m, mode = "exact") else adgeMatrix(m, mode = "exact")
-    expected <- reference(m)
-    got <- run(x)
+  # A second chol(..., pivot = TRUE) on an already cached dsCMatrix can
+  # lose pivot and rank in Matrix 1.5-0. Start both sides independently.
+  sparse <- as(a, "CsparseMatrix")
+  symmetric <- forceSymmetric(a)
+  for (m in list(a, sparse, symmetric, pack(symmetric), forceSymmetric(sparse),
+                 forceSymmetric(sparse, uplo = "L"), triu(a), Diagonal(x = c(4, 3, 2)))) {
+    x <- switch(class(m)[1L], dgCMatrix = adgCMatrix(m, mode = "exact"),
+                dgeMatrix = adgeMatrix(m, mode = "exact"), m)
+    expected <- reference(unserialize(serialize(m, NULL)))
+    got <- run(unserialize(serialize(x, NULL)))
     for (i in seq_along(expected)) {
       stopifnot(identical(got[[i]]$class, expected[[i]]$class),
                 identical(got[[i]]$warnings, expected[[i]]$warnings),

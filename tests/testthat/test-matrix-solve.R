@@ -71,5 +71,12 @@ test_that("ordinary Matrix solves use the selected device and release its keys",
     expect_equal(got, solve(a, a))
     expect_length(capture$keys, 3L)
     expect_false(any(vapply(capture$keys, backend$resident_has, logical(1))))
+    capture$keys <- NULL
+    nested <- with_amatrix(policy = "mlx", precision = "fast", keep_classes = TRUE,
+                           code = solve(identity(a), identity(a)))
+    expect_identical(class(nested), class(a))
+    expect_equal(nested, got)
+    expect_length(capture$keys, 3L)
+    expect_false(any(vapply(capture$keys, backend$resident_has, logical(1))))
   }, backend = backend, name = "mlx")
 })
