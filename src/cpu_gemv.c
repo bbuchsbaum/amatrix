@@ -58,22 +58,19 @@ int am_reference_gemv(SEXP matrix, SEXP vector, double *out, int m, int k, int t
 #if defined(__APPLE__) && defined(__aarch64__)
 #include <R_ext/BLAS.h>
 
-/* Split by row so each dot product stays on one worker. The product
- * dispatcher skips short, uneven stripes where the tail dominates. */
-#define PARTS 3
-
+/* Split by row so each dot product stays on one worker. */
 struct stripes {
     const double *a, *x;
     double *y;
-    size_t rows, cols;
+    size_t rows, cols, parts;
 };
 
 static void multiply_rows(void *arg, size_t part) {
     const struct stripes *s = arg;
     const size_t ld = s->rows;
     const size_t rows = ld - ld % 64;
-    const size_t first = (rows * part / PARTS) & ~(size_t)15;
-    const size_t end = (rows * (part + 1) / PARTS) & ~(size_t)15;
+    const size_t first = (rows * part / s->parts) & ~(size_t)15;
+    const size_t end = (rows * (part + 1) / s->parts) & ~(size_t)15;
     size_t m = end - first, k = 0;
     const double *restrict a = s->a + first, *restrict x = s->x;
     double *restrict y = s->y + first;
@@ -91,11 +88,13 @@ static void multiply_rows(void *arg, size_t part) {
 }
 
 int am_parallel_gemv(SEXP data, SEXP rhs, double *out, size_t m, size_t k) {
-    if (am_cpu_workers(PARTS) != PARTS) return 0;
+    int parts = am_cpu_workers(5);
+    /* Three stripes pay for dispatch only on the larger products. */
+    if (parts < 3 || (parts == 3 && m * k < 2048 * 2048)) return 0;
     /* Resolve ALTREP inputs on the R thread. Workers never enter R or
      * BLAS, and dispatch_apply_f joins all of them before returning. */
-    struct stripes work = {REAL_RO(data), REAL_RO(rhs), out, m, k};
-    am_cpu_for(PARTS, &work, multiply_rows);
+    struct stripes work = {REAL_RO(data), REAL_RO(rhs), out, m, k, (size_t)parts};
+    am_cpu_for(parts, &work, multiply_rows);
     /* Accelerate accumulates the final, incomplete block differently.
      * Let it compute those rows directly with the original column stride. */
     if (m % 64) {

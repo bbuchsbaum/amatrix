@@ -1137,8 +1137,8 @@ static SEXP cpu_product(SEXP state, SEXP x, SEXP y, SEXP op, int planned, SEXP r
 #if defined(__APPLE__) && defined(__aarch64__)
                     /* Smaller products already fit in cache on the host
                      * and don't reliably repay the cost of dispatch. */
-                    handled = handled || (!ta && !tb && m >= 1792 && m <= 4096 && k >= 1024 && k <= 4096 &&
-                              m * k >= 2048 * 2048 &&
+                    handled = handled || (!ta && !tb && m >= 1280 && m <= 4096 && k >= 1024 && k <= 4096 &&
+                              m * k >= 1280 * 1536 &&
                               Rf_asLogical(binding(state, s_accelerate_narrow)) == TRUE &&
                               am_parallel_gemv(a.data, b.data, out, m, k));
 #endif
