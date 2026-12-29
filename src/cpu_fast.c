@@ -10,6 +10,9 @@
 #include <arm_neon.h>
 #define AM_CSC_NEON
 #endif
+#if defined(__x86_64__) && defined(__SSE2__)
+#include <emmintrin.h>
+#endif
 
 /* Everything here is optional. NULL hands the operation back to the full
  * R planner, including any nonstandard class, policy or residency state.
@@ -1057,6 +1060,23 @@ static int scalar(SEXP x) {
         Rf_getAttrib(x, R_NamesSymbol) == R_NilValue;
 }
 
+/* Some x86-64 builds at -O2 leave a variable-length loop scalar. Pair
+ * the multiplies explicitly, with no alignment or vector length contract
+ * on R's input, the result or the start of a worker's slice. */
+static inline void scale_values(double *restrict out, const double *u, R_xlen_t len, double s) {
+    R_xlen_t i = 0;
+#if defined(__x86_64__) && defined(__SSE2__)
+    const __m128d factor = _mm_set1_pd(s);
+    for (; i <= len - 8; i += 8) {
+        _mm_storeu_pd(out + i,     _mm_mul_pd(_mm_loadu_pd(u + i),     factor));
+        _mm_storeu_pd(out + i + 2, _mm_mul_pd(_mm_loadu_pd(u + i + 2), factor));
+        _mm_storeu_pd(out + i + 4, _mm_mul_pd(_mm_loadu_pd(u + i + 4), factor));
+        _mm_storeu_pd(out + i + 6, _mm_mul_pd(_mm_loadu_pd(u + i + 6), factor));
+    }
+#endif
+    for (; i < len; ++i) out[i] = u[i] * s;
+}
+
 static inline void arithmetic(double *restrict out, const double *u, const double *v,
                               R_xlen_t len, char op, double s, int reverse) {
     if (v) {
@@ -1069,7 +1089,7 @@ static inline void arithmetic(double *restrict out, const double *u, const doubl
     } else {
         switch (op) {
         case '+': for (R_xlen_t i = 0; i < len; ++i) out[i] = u[i] + s; break;
-        case '*': for (R_xlen_t i = 0; i < len; ++i) out[i] = u[i] * s; break;
+        case '*': scale_values(out, u, len, s); break;
         case '-': for (R_xlen_t i = 0; i < len; ++i) out[i] = reverse ? s - u[i] : u[i] - s; break;
         case '/': for (R_xlen_t i = 0; i < len; ++i) out[i] = reverse ? s / u[i] : u[i] / s; break;
         }
@@ -1130,9 +1150,9 @@ static SEXP cpu_arith(SEXP state, SEXP x, SEXP y, SEXP op, SEXP route) {
      * The workers only visit disjoint ranges of plain doubles. */
     int workers = 1;
     if (len >= 1048576) workers = am_cpu_workers(4);
-#if defined(__linux__)
-    /* A second worker pays for the smaller range on Linux. On macOS
-     * and Windows the launch cost can exceed a single pass over 2 MiB. */
+#if defined(__linux__) || defined(_WIN64)
+    /* Two OpenMP workers for intermediate lengths. On Apple platforms
+     * dispatch can cost more than a single pass over 2 MiB. */
     else if (len >= 262144) workers = am_cpu_workers(2);
 #endif
     if (workers == 1) {

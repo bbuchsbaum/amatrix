@@ -1,3 +1,19 @@
+test_that("scalar products preserve special values across vector and worker boundaries", {
+  withr::local_options(list(amatrix.cpu_threads = 2L))
+  for (n in c(1:19, 262143L, 262144L, 262149L)) {
+    a <- rep_len(c(1, 1.25, 2^-1022, 0, -0, NA_real_, NaN, Inf, -Inf), n)
+    x <- new("dgeMatrix", Dim = c(n, 1L), x = a)
+    wrapped <- adgeMatrix(x, mode = "exact")
+    for (s in c(-3, 0, 0.125)) {
+      expected <- (x * s)@x
+      actual <- (wrapped * s)@x
+      expect_identical(actual, expected)
+      expect_identical(1 / actual, 1 / expected)
+      expect_identical((s * wrapped)@x, expected)
+    }
+  }
+})
+
 test_that("parallel arithmetic covers every element including uneven tails", {
   withr::local_options(list(amatrix.cpu_threads = 1L))
   set.seed(4877)

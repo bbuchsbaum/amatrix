@@ -17,6 +17,7 @@ on:
       - 'tools/check-matrix-compatibility.R'
       - 'tools/check-matrix-runtime.R'
       - 'tools/benchmark-matrix-core.R'
+      - 'tools/benchmark-matrix-arithmetic.R'
       - 'tools/benchmark-matrix-factors.R'
       - 'tools/benchmark-matrix-mixed.R'
       - 'tools/summarize-matrix-core.R'
@@ -139,6 +140,8 @@ jobs:
           done
           Rscript --vanilla tools/benchmark-matrix-mixed.R > paired/mixed.csv
           cat paired/mixed.csv
+          Rscript --vanilla tools/benchmark-matrix-arithmetic.R > paired/arithmetic.csv
+          cat paired/arithmetic.csv
           Rscript --vanilla tools/benchmark-matrix-mixed.R --plain > paired/plain.csv
           cat paired/plain.csv
           Rscript --vanilla tools/benchmark-matrix-factors.R > paired/factors.csv
