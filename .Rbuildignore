@@ -6,6 +6,7 @@
 ^\.omc$
 ^\.beads$
 ^\.mote$
+^\.dashboard$
 ^CLAUDE\.md$
 ^AGENTS\.md$
 ^tools$

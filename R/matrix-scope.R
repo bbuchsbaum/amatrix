@@ -184,7 +184,7 @@
     local[[name]] <- .amatrix_expand_helper(original[[name]])
   }
   list(original = original[names(local)], local = local,
-       symbols = lapply(names(local), as.name), preferred = route$preferred)
+       symbols = lapply(names(local), as.name), preferred = route$preferred, route = route)
 }
 
 .amatrix_expand_helper <- function(generic) {

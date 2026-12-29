@@ -109,6 +109,11 @@
     .am_rowsums_impl, .am_colsums_impl, .am_rowmeans_impl, .am_colmeans_impl
   )
   .Call(am_margin_context, .amatrix_state, TRUE)
+  # Resolve the installed Matrix generics once, after method registration.
+  # No preferred device is discovered for a strict block.
+  .amatrix_state$matrix_scopes$auto <- .amatrix_make_matrix_bindings(
+    list(preferred = "cpu", policy = "auto", precision = "strict"))
+  .amatrix_state$scope_bindings <- .amatrix_scope_bindings()
 }
 
 # TRUE when the user has asked for a silent attach, via either
@@ -121,6 +126,9 @@
 }
 
 .onAttach <- function(libname, pkgname) {
+  # R completes the local qr.solve method table after .onLoad. Match
+  # the generic the user can now see, including on a second attachment.
+  .amatrix_state$matrix_scopes$auto$original$qr.solve <- qr.solve
   # One-line GPU visibility note. Cheap checks only: installed-package
   # lookups (no namespace loads) and pure policy evaluation — no
   # probing, registration, or subprocess work at attach time. Silent

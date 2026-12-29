@@ -335,6 +335,17 @@ amatrix_set_default_precision <- function(precision) {
 #' @export
 with_amatrix <- function(policy = NULL, precision = NULL, code, wrap = FALSE,
                          keep_classes = FALSE) {
+  # Avoid forcing a second user argument before validating the first.
+  # The native path accepts just a single logical switch and the current
+  # strict defaults. A NULL reply leaves the expression unevaluated.
+  if (missing(policy) && missing(precision) && (missing(wrap) || missing(keep_classes))) {
+    result <- .Call(am_short_scope, .amatrix_state, wrap, keep_classes,
+                    substitute(code), parent.frame())
+    if (!is.null(result)) {
+      if (result[[2L]]) return(result[[1L]])
+      return(invisible(result[[1L]]))
+    }
+  }
   inputs <- NULL
   if (is.character(wrap)) {
     inputs <- if (is.null(attributes(wrap))) wrap else as.vector(wrap, mode = "character")

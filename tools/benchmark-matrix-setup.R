@@ -5,6 +5,7 @@
 # Use --outputs to time conversion to plain Matrix classes.
 # Use --blocks to include scope entry and cleanup for short product loops.
 # Use --prepared to define both functions once, then time the same loops.
+# Use --single for one expression, including block setup and cleanup.
 options(amatrix.optional_backends = FALSE)
 suppressPackageStartupMessages(library(amatrix))
 if (!requireNamespace("bench", quietly = TRUE)) stop("Install bench to run this script")
@@ -102,9 +103,46 @@ measure_blocks <- function(i, prepared = FALSE) {
 }
 
 measure <- measure_setup
+measure_single <- function(i) {
+  # Both sides use identical arguments. Check exact classes as well as
+  # numeric values before alternating which expression is measured first.
+  reference <- list(product = function(x) x %*% x, gram = function(x) crossprod(x),
+                    tgram = function(x) tcrossprod(x), rows = function(x) rowSums(x),
+                    cols = function(x) colSums(x), row_means = function(x) rowMeans(x),
+                    col_means = function(x) colMeans(x))
+  scoped <- list(
+    product = function(x) with_amatrix(keep_classes = TRUE, code = x %*% x),
+    gram = function(x) with_amatrix(keep_classes = TRUE, code = crossprod(x)),
+    tgram = function(x) with_amatrix(keep_classes = TRUE, code = tcrossprod(x)),
+    rows = function(x) with_amatrix(keep_classes = TRUE, code = rowSums(x)),
+    cols = function(x) with_amatrix(keep_classes = TRUE, code = colSums(x)),
+    row_means = function(x) with_amatrix(keep_classes = TRUE, code = rowMeans(x)),
+    col_means = function(x) with_amatrix(keep_classes = TRUE, code = colMeans(x))
+  )
+  do.call(rbind, lapply(c(1L, 4L, 16L, 32L), function(n) {
+    a <- new("dgeMatrix", Dim = c(n, n), x = rnorm(n * n))
+    do.call(rbind, lapply(names(scoped), function(op) {
+      ref <- reference[[op]]
+      candidate <- scoped[[op]]
+      expected <- ref(a)
+      got <- candidate(a)
+      stopifnot(identical(class(got), class(expected)),
+                isTRUE(all.equal(got, expected, tolerance = 1e-10)))
+      first <- if (i %% 2L) ref else candidate
+      second <- if (i %% 2L) candidate else ref
+      times <- bench::mark(first(a), second(a), iterations = 500L, check = FALSE)
+      us <- as.numeric(times$median) * 1e6
+      if (!(i %% 2L)) us <- rev(us)
+      data.frame(round = i, n, op, Matrix_us = us[1L], amatrix_us = us[2L],
+                 speedup = us[1L] / us[2L])
+    }))
+  }))
+}
+
 args <- commandArgs(trailingOnly = TRUE)
-if (sum(c("--inputs", "--outputs", "--blocks", "--prepared") %in% args) > 1L)
+if (sum(c("--inputs", "--outputs", "--blocks", "--prepared", "--single") %in% args) > 1L)
   stop("Run one comparison at a time")
+if ("--single" %in% args) measure <- measure_single
 if ("--blocks" %in% args) measure <- measure_blocks
 if ("--prepared" %in% args)
   measure <- function(i) measure_blocks(i, prepared = TRUE)
