@@ -53,10 +53,18 @@ expressions <- quote({
   S <- sparseMatrix(i = c(1, 2, 2, 3), j = c(1, 1, 2, 3), x = c(2, 4, 1, 3))
   A <- crossprod(S) + Diagonal(3)
   b <- matrix(1:6, 3, 2)
+  H <- Matrix(matrix(c(0, 7, 1, 1, 2, 1, 0, 1, 1), 3L, 3L,
+                     dimnames = list(row = letters[1:3], col = LETTERS[1:3])), sparse = FALSE)
+  Y <- matrix(1:6 + 0, 3L, dimnames = list(row = letters[1:3], rhs = c("u", "v")))
+  Q <- qr(H)
   Z <- sparse.model.matrix(~ 0 + f, data.frame(f = factor(rep(letters[1:3], 2))))
   v <- sparseVector(i = c(1L, 3L), x = c(1, 2), length = 6L)
   results <- list(
     dense = crossprod(M), sparse = A, solve = solve(A, b),
+    dense_inverse = solve(H), dense_rhs = solve(H, Y), vector_rhs = solve(H, Y[, 1L]),
+    dense_qr = Q, dense_Q = qr.Q(Q), dense_R = qr.R(Q), dense_coef = qr.coef(Q, Y),
+    dense_qy = qr.qy(Q, Y), dense_qty = qr.qty(Q, Y), dense_qr_solve = qr.solve(Q, Y),
+    dense_fitted = qr.fitted(Q, Y), dense_resid = qr.resid(Q, Y),
     factor_solve = solve(Cholesky(A), b), det = det(A), norm = norm(A, "F"),
     scaled = 2 * S, product = M %*% S, inner = t(M) %*% M,
     design = Z, bind = cbind(Z, Z), subset = Z[, 1:2],
@@ -92,6 +100,8 @@ expressions <- quote({
     }
   )
   api <- getNamespaceExports("Matrix")
+  if (package_version(getNamespaceVersion("Matrix")) >= "1.6-0")
+    results$dense_lu_solve <- solve(lu(H), Y)
   if ("rowScale" %in% api) results$row_scale <- rowScale(S, c(1, 2, 3))
   if ("colScale" %in% api) results$col_scale <- colScale(M, c(1, 2, 3))
   if ("dimScale" %in% api) results$both_scale <- dimScale(S, c(1, 2, 3), c(3, 2, 1))
@@ -219,6 +229,16 @@ local({
   }, environment())
   sums <- with_amatrix(policy = "cpu", wrap = "rowSums", code = rowSums(rowSums))
   stopifnot(identical(reads, 1L), identical(sums, c(12, 15)))
+})
+local({
+  run <- function(qr = stop("unused qr"), rowMeans = stop("unused rowMeans")) {
+    delayedAssign("colMeans", stop("unused colMeans"))
+    rowSums <- matrix(seq_len(6L), 2L)
+    keep <- with_amatrix(policy = "cpu", keep_classes = TRUE, code = rowSums(rowSums))
+    wrap <- with_amatrix(policy = "cpu", wrap = TRUE, code = rowSums(rowSums))
+    stopifnot(identical(keep, c(9, 12)), identical(wrap, keep))
+  }
+  run()
 })
 message("Named dense, sparse and base inputs matched Matrix")
 

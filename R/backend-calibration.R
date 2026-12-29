@@ -551,7 +551,19 @@ amatrix_benchmark_report <- function(baseline_path = file.path("tools", "baselin
       # The hybrid MLX solver keeps only the wide RHS and result on device.
       # Its supports() method also checks RHS width against the system size.
       if (op == "solve" && backend_name == "mlx" &&
-          is.function(.amatrix_state$backends$mlx$solve_host_resident)) element_floor <- 256^2
+          is.function(.amatrix_state$backends$mlx$solve_host_resident)) {
+        element_floor <- 256^2
+        # Against optimized LAPACK the two cold transfers pay off at
+        # about two million RHS elements. Resident or explicitly selected
+        # solves retain the driver's wider range of supported shapes.
+        # The same object flag used for automatic sparse products records
+        # that the caller left the MLX preference to the package.
+        if (is.null(setting) && is.null(getOption("amatrix.mlx.available")) &&
+            isTRUE(x@finalizer_env$auto_spmm) && identical(x@policy, "auto") &&
+            identical(amatrix_default_policy(), "auto") &&
+            !is.null(y) && as.double(nrow(x)) * .amatrix_rhs_width(y) < 2^21 &&
+            !.amatrix_object_is_resident(y, backend_name)) return(FALSE)
+      }
       min_elements <- max(min_elements, element_floor)
     }
   }

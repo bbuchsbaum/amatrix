@@ -39,11 +39,14 @@ SEXP am_adopt_checked(SEXP state, SEXP data, SEXP dim, SEXP names, SEXP factors,
 SEXP am_cpu_product(SEXP state, SEXP x, SEXP y, SEXP op);
 SEXP am_cpu_planned_product(SEXP state, SEXP x, SEXP y, SEXP op);
 SEXP am_lu_apply(SEXP lu, SEXP piv, SEXP dims, SEXP rhs);
+SEXP am_lu_values(SEXP lu, SEXP piv, SEXP rhs, int n, int p, int plain);
 SEXP am_sparse_qr_cache(SEXP x, SEXP result);
 SEXP am_qr_apply(SEXP state, SEXP qr, SEXP y, SEXP op, SEXP complete);
 SEXP am_qr_factor(SEXP x);
+SEXP am_matrix_qr(SEXP state, SEXP x);
 SEXP am_qr_result(SEXP state, SEXP data, int m, int n, SEXP names, SEXP backend, SEXP precision);
 SEXP am_cpu_solve(SEXP state, SEXP x, SEXP y, SEXP planned);
+SEXP am_matrix_solve(SEXP state, SEXP x, SEXP y, SEXP route);
 SEXP am_dense_lu(SEXP state, SEXP symbol, SEXP cache, SEXP a, SEXP b, int n, int p);
 SEXP am_cpu_arith(SEXP state, SEXP x, SEXP y, SEXP op);
 SEXP am_cpu_reduce(SEXP state, SEXP x, SEXP op);

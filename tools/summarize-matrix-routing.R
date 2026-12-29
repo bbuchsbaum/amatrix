@@ -25,15 +25,17 @@ routing_grid <- function(mode) {
 }
 
 summarize_routes <- function(files, mode = "matrix") {
-  if (!mode %in% c("matrix", "slot", "named", "keep", "solve")) stop("Unknown output mode")
+  if (!mode %in% c("matrix", "slot", "named", "keep", "solve", "keep-solve"))
+    stop("Unknown output mode")
   if (!length(files) || anyDuplicated(normalizePath(files, mustWork = TRUE)))
     stop("Supply each routing file exactly once")
   output <- if (mode == "slot") "slot" else "matrix"
   key <- function(d) sprintf("%d/%d/%d/%s", d$n, d$width, d$sparse_nnz, d$scenario)
-  grid <- if (mode == "solve") {
+  grid <- if (mode %in% c("solve", "keep-solve")) {
     expand.grid(n = c(256, 512, 768, 1024, 1536, 2048),
                 width = c(1, 128, 4096, 8192), sparse_nnz = 0,
-                scenario = c("solve", "solve-reuse"), stringsAsFactors = FALSE)
+                scenario = if (mode == "solve") c("solve", "solve-reuse") else "keep-solve",
+                stringsAsFactors = FALSE)
   } else routing_grid(mode)
   measures <- c("Matrix_ms", "amatrix_ms", "speedup")
   required <- c(names(grid), "precision", "output", "result_device", "fallbacks",
@@ -76,7 +78,7 @@ if (sys.nframe() == 0L) {
   args <- commandArgs(trailingOnly = TRUE)
   flags <- startsWith(args, "--")
   if (sum(flags) != sum(args == "--require-faster") || sum(!flags) < 2L)
-    stop("Usage: summarize-matrix-routing.R [--require-faster] matrix|slot|named|keep|solve run1.csv ...")
+    stop("Usage: summarize-matrix-routing.R [--require-faster] matrix|slot|named|keep|solve|keep-solve run1.csv ...")
   inputs <- args[!flags]
   results <- summarize_routes(inputs[-1L], inputs[1L])
   write.csv(results, row.names = FALSE)

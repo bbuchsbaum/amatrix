@@ -297,7 +297,9 @@ amatrix_set_default_precision <- function(precision) {
 #' @param keep_classes Use local operators on ordinary \code{dgeMatrix} and
 #'   \code{dgCMatrix} inputs, preserving Matrix classes at intermediate steps.
 #'   General products, cross-products, sums and means, arithmetic, column
-#'   extraction and \code{as.matrix()} can use accelerated kernels. The
+#'   extraction, dense solves, QR helpers and \code{as.matrix()} can use
+#'   accelerated kernels. Dense solves cache factors privately and need
+#'   not populate the input's \code{factors} slot. The
 #'   block captures the current device preference and precision. Large
 #'   eligible operations can use a GPU with \code{precision = "fast"}.
 #'   With automatic host reads, a dense result can pass directly to
@@ -372,51 +374,61 @@ with_amatrix <- function(policy = NULL, precision = NULL, code, wrap = FALSE,
   scope <- bindings$local
   keys <- names(scope)
   masked <- !is.null(inputs) && .Call(am_scope_masked, inputs, keys)
+  locals <- .Call(am_scope_locals, caller, bindings$symbols)
   if (masked) {
-    visible <- .amatrix_masked_functions(keys, inputs, caller)
-  } else {
-    visible <- mget(keys, envir = caller, mode = "function",
-                    ifnotfound = list(NULL), inherits = TRUE)
+    if (is.null(locals)) locals <- integer(length(keys))
+    locals[keys %in% inputs] <- 3L
   }
-  if (!.Call(am_scope_matches, visible, bindings$original)) {
+  original <- bindings$original
+  if (!is.null(locals)) {
+    scope <- scope[locals == 0L]
+    original <- original[locals == 0L]
+  }
+  visible <- mget(names(scope), envir = caller, mode = "function",
+                  ifnotfound = list(NULL), inherits = TRUE)
+  if (!.Call(am_scope_matches, visible, original)) {
     for (name in names(visible)) {
       fn <- visible[[name]]
       # Constructors can be absent in a namespace-only call. The operators
       # and margin functions may resolve to base instead of Matrix.
-      if (!identical(fn, bindings$original[[name]]) && !identical(fn, baseenv()[[name]]))
+      if (!identical(fn, original[[name]]) && !identical(fn, baseenv()[[name]]) &&
+          !(keep_classes && .amatrix_inherited_operator(name, fn)))
         scope[[name]] <- NULL
     }
   }
-  if (!is.null(inputs)) {
+  if (!is.null(inputs))
     values <- .amatrix_scope_inputs(mget(inputs, envir = caller, inherits = TRUE))
-    if (masked) {
-      # A matrix named e.g. rowSums can coexist with the scoped function
-      # when function lookup can continue in the parent environment.
-      caller <- list2env(scope, parent = caller)
-      scope <- values
-    } else {
-      scope <- c(scope, values)
-    }
+  if (!is.null(locals)) {
+    env <- list2env(scope, parent = caller, hash = FALSE)
+    # Leave active bindings (2) in their original environment so that
+    # successive uses of the same name still perform separate reads.
+    for (i in which(locals == 1L | locals == 3L))
+      .amatrix_delay_binding(keys[[i]], locals[[i]] == 3L, bindings, keep_classes, env)
+    if (!is.null(inputs)) env <- list2env(values, parent = env, hash = FALSE)
+    return(eval(substitute(code), envir = env))
   }
+  if (!is.null(inputs)) scope <- c(scope, values)
   eval(substitute(code), envir = scope, enclos = caller)
 }
 
-.amatrix_masked_functions <- function(keys, inputs, caller) {
-  # mode = "function" would force an active input binding just to skip
-  # its non-function value. Start the lookup one environment above it.
-  visible <- vector("list", length(keys))
-  names(visible) <- keys
-  for (key in keys) {
-    env <- caller
-    if (key %in% inputs) {
-      while (!identical(env, emptyenv()) && !exists(key, envir = env, inherits = FALSE))
-        env <- parent.env(env)
-      if (identical(env, emptyenv())) next
-      env <- parent.env(env)
-    }
-    visible[key] <- list(get0(key, envir = env, mode = "function", inherits = TRUE))
+.amatrix_delay_binding <- function(key, input, bindings, keep_classes, env) {
+  # Capture the name before the loop advances. A named input occupies
+  # the child frame, so look above its source for the function.
+  force(key)
+  where <- parent.env(env)
+  if (input) {
+    while (!identical(where, emptyenv()) && !exists(key, envir = where, inherits = FALSE))
+      where <- parent.env(where)
+    if (!identical(where, emptyenv())) where <- parent.env(where)
   }
-  visible
+  delayedAssign(key, {
+    fn <- get0(key, envir = where, mode = if (input) "function" else "any", inherits = TRUE)
+    if (is.function(fn) && (identical(fn, bindings$original[[key]]) ||
+                            identical(fn, baseenv()[[key]]) ||
+                            (keep_classes && .amatrix_inherited_operator(key, fn))))
+      bindings$local[[key]]
+    else fn
+  }, assign.env = env)
 }
 
 .amatrix_scope_inputs <- function(values,
@@ -459,8 +471,9 @@ with_amatrix <- function(policy = NULL, precision = NULL, code, wrap = FALSE,
   local <- lapply(constructors, .amatrix_scoped_constructor)
   local$Matrix <- .amatrix_scoped_matrix
   ops <- .amatrix_scoped_ops()
+  local <- c(local, lapply(ops, "[[", "run"))
   list(original = c(constructors, lapply(ops, "[[", "generic")),
-       local = c(local, lapply(ops, "[[", "run")))
+       local = local, symbols = lapply(names(local), as.name))
 }
 
 .amatrix_wrap_general <- function(value) {

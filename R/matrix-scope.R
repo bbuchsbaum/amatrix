@@ -2,19 +2,82 @@
 # constructors and generic method tables are unchanged. Keep generic calls
 # lazy on other classes and use the same caller masking rules as wrap.
 .amatrix_matrix_bindings <- function() {
-  policy <- amatrix_default_policy()
-  precision <- amatrix_default_precision()
+  policy <- .amatrix_state$default_policy
+  precision <- .amatrix_state$default_precision
+  preferred <- .amatrix_default_preferred_backend(policy, precision)
+  # At most one template per policy and precision. Always resolve the
+  # current preference first, including registration and health changes.
+  cache <- .amatrix_state$matrix_scopes
+  key <- paste0(policy, "/", precision)
+  existing <- cache[[key]]
+  if (identical(existing$preferred, preferred)) return(existing)
+  route <- list(preferred = preferred, policy = policy, precision = precision)
+  cache[[key]] <- .amatrix_make_matrix_bindings(route)
+  cache[[key]]
+}
+
+.amatrix_make_matrix_bindings <- function(route) {
   # Field order shared with matrix_cpu. Capture the preference of this
   # block, never a driver, device handle or native address.
-  route <- list(preferred = .amatrix_default_preferred_backend(policy, precision),
-                policy = policy, precision = precision)
+  force(route)
   original <- list(
+    solve = Matrix::solve,
+    qr = Matrix::qr, qr.Q = Matrix::qr.Q, qr.R = Matrix::qr.R, qr.solve = qr.solve,
+    qr.qy = Matrix::qr.qy, qr.qty = Matrix::qr.qty, qr.coef = Matrix::qr.coef,
+    qr.fitted = Matrix::qr.fitted, qr.resid = Matrix::qr.resid,
     `%*%` = base::`%*%`, crossprod = Matrix::crossprod, tcrossprod = Matrix::tcrossprod,
     rowSums = Matrix::rowSums, colSums = Matrix::colSums,
     rowMeans = Matrix::rowMeans, colMeans = Matrix::colMeans,
     `+` = base::`+`, `-` = base::`-`, `*` = base::`*`, `[` = base::`[`, as.matrix = Matrix::as.matrix
   )
   local <- list(
+    qr = function(x, ...) {
+      if (!...length()) {
+        value <- .Call(am_matrix_qr, .amatrix_state, x)
+        if (!is.null(value)) return(value)
+      }
+      Matrix::qr(x, ...)
+    },
+    qr.R = function(qr, complete = FALSE, ...) {
+      if (!...length()) {
+        value <- .Call(am_qr_apply, NULL, qr, NULL, 0L, complete)
+        if (!is.null(value)) return(value)
+      }
+      Matrix::qr.R(qr, complete, ...)
+    },
+    qr.Q = function(qr, complete = FALSE, Dvec) {
+      if (!missing(Dvec)) return(Matrix::qr.Q(qr, complete, Dvec))
+      value <- .Call(am_qr_apply, NULL, qr, NULL, 1L, complete)
+      if (!is.null(value)) return(value)
+      Matrix::qr.Q(qr, complete)
+    },
+    qr.qy = .amatrix_matrix_qr_rhs(Matrix::qr.qy, 2L),
+    qr.qty = .amatrix_matrix_qr_rhs(Matrix::qr.qty, 3L),
+    qr.coef = .amatrix_matrix_qr_rhs(Matrix::qr.coef, 4L),
+    qr.fitted = function(qr, y, k) {
+      if (!missing(k)) return(Matrix::qr.fitted(qr, y, k))
+      value <- .Call(am_qr_apply, NULL, qr, y, 5L, FALSE)
+      if (!is.null(value)) return(value)
+      Matrix::qr.fitted(qr, y)
+    },
+    qr.resid = .amatrix_matrix_qr_rhs(Matrix::qr.resid, 6L),
+    qr.solve = function(a, b, tol = 1e-7) {
+      if (missing(b)) return(qr.solve(a, tol = tol))
+      if (missing(tol)) {
+        value <- .Call(am_qr_apply, NULL, a, b, 7L, FALSE)
+        if (!is.null(value)) return(value)
+      }
+      qr.solve(a, b, tol)
+    },
+    solve = function(a, b, ...) {
+      if (!...length() && (missing(b) || !is.null(b))) {
+        rhs <- if (!missing(b)) b
+        value <- .Call(am_matrix_solve, .amatrix_state, a, rhs, route)
+        if (is.list(value)) value <- .amatrix_matrix_compute(route, a, rhs, "solve")
+        if (!is.null(value)) return(value)
+      }
+      if (missing(b)) Matrix::solve(a, ...) else Matrix::solve(a, b, ...)
+    },
     `%*%` = function(x, y) {
       value <- .Call(am_matrix_product, .amatrix_state, x, y, 0L, route)
       if (is.list(value)) value <- .amatrix_matrix_compute(route, x, y, "%*%")
@@ -60,7 +123,28 @@
       Matrix::as.matrix(x, ...)
     }
   )
-  list(original = original, local = local)
+  list(original = original[names(local)], local = local, preferred = route$preferred,
+       symbols = lapply(names(local), as.name))
+}
+
+.amatrix_inherited_operator <- function(name, fn) {
+  # An outer block's amatrix functions yield to the inner policy. Never
+  # inspect or evaluate the contents of an arbitrary caller's closure.
+  if (!is.function(fn)) return(FALSE)
+  for (template in as.list(.amatrix_state$matrix_scopes)) {
+    if (identical(fn, template$local[[name]])) return(TRUE)
+  }
+  FALSE
+}
+
+.amatrix_matrix_qr_rhs <- function(generic, kind) {
+  force(generic)
+  force(kind)
+  function(qr, y) {
+    value <- .Call(am_qr_apply, NULL, qr, y, kind, FALSE)
+    if (!is.null(value)) return(value)
+    generic(qr, y)
+  }
 }
 
 .amatrix_matrix_margin <- function(generic, kind, route) {
@@ -130,6 +214,7 @@
     amatrix_release_resident(a)
   })
   result <- switch(op,
+    solve = am_solve(a, b),
     `%*%` = am_matmul(a, b),
     crossprod = am_crossprod(a, b),
     tcrossprod = am_tcrossprod(a, b),
@@ -141,5 +226,5 @@
     return(.amatrix_plain_dge(result@x, result@Dim, result@Dimnames, result@factors))
   }
   host <- amatrix_materialize_host(result)
-  if (is.null(y)) .Call(am_matrix_upper, .amatrix_state, host) else host
+  if (is.null(y) && op != "solve") .Call(am_matrix_upper, .amatrix_state, host) else host
 }

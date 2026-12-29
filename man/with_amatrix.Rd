@@ -39,7 +39,9 @@ precision. Other Matrix classes keep their original storage and methods.}
 \item{keep_classes}{Use local operators on ordinary \code{dgeMatrix} and
 \code{dgCMatrix} inputs, preserving Matrix classes at intermediate steps.
 General products, cross-products, sums and means, arithmetic, column
-extraction and \code{as.matrix()} can use accelerated kernels. The
+extraction, dense solves, QR helpers and \code{as.matrix()} can use
+accelerated kernels. Dense solves cache factors privately and need
+not populate the input's \code{factors} slot. The
 block captures the current device preference and precision. Large
 eligible operations can use a GPU with \code{precision = "fast"}.
 With automatic host reads, a dense result can pass directly to

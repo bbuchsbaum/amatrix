@@ -36,11 +36,25 @@ static SEXP labels(SEXP dn, int j) {
  * written directly into its final matrix. Options, wide or
  * empty inputs and nonfinite entries stay with base. */
 SEXP am_qr_factor(SEXP x) {
-    SEXP dim = Rf_getAttrib(x, R_DimSymbol);
+    SEXP dim, dn;
+    if (Rf_isS4(x)) {
+        SEXP cls = Rf_getAttrib(x, R_ClassSymbol);
+        SEXP pkg = Rf_getAttrib(cls, Rf_install("package"));
+        if (!Rf_inherits(x, "dgeMatrix") || TYPEOF(pkg) != STRSXP || XLENGTH(pkg) != 1 ||
+            strcmp(CHAR(STRING_ELT(pkg, 0)), "Matrix")) return R_NilValue;
+        dim = Rf_getAttrib(x, Rf_install("Dim"));
+        dn = Rf_getAttrib(x, Rf_install("Dimnames"));
+        if (TYPEOF(dn) != VECSXP || XLENGTH(dn) != 2) return R_NilValue;
+        if (VECTOR_ELT(dn, 0) == R_NilValue && VECTOR_ELT(dn, 1) == R_NilValue &&
+            Rf_getAttrib(dn, R_NamesSymbol) == R_NilValue) dn = R_NilValue;
+        x = Rf_getAttrib(x, Rf_install("x"));
+    } else {
+        dim = Rf_getAttrib(x, R_DimSymbol);
+        dn = Rf_getAttrib(x, R_DimNamesSymbol);
+    }
     if (TYPEOF(x) != REALSXP || Rf_isObject(x) ||
         TYPEOF(dim) != INTSXP || XLENGTH(dim) != 2) return R_NilValue;
     int m = INTEGER(dim)[0], p = INTEGER(dim)[1];
-    SEXP dn = Rf_getAttrib(x, R_DimNamesSymbol);
     if (p <= 0 || m < p || XLENGTH(x) > INT_MAX || XLENGTH(x) != (double)m * p ||
         !valid_names(dn, m, p))
         return R_NilValue;
@@ -80,7 +94,9 @@ SEXP am_qr_factor(SEXP x) {
 }
 
 SEXP am_qr_apply(SEXP state, SEXP qr, SEXP y, SEXP op, SEXP complete) {
-    if (TYPEOF(qr) != VECSXP || XLENGTH(qr) < 7 || !Rf_inherits(qr, "qr") ||
+    int plain = state == R_NilValue;
+    if (TYPEOF(qr) != VECSXP || (plain ? XLENGTH(qr) != 4 : XLENGTH(qr) < 7) ||
+        !Rf_inherits(qr, "qr") ||
         Rf_getAttrib(qr, Rf_install("useLAPACK")) != R_NilValue ||
         TYPEOF(op) != INTSXP || XLENGTH(op) != 1 ||
         TYPEOF(complete) != LGLSXP || XLENGTH(complete) != 1 ||
@@ -93,10 +109,18 @@ SEXP am_qr_apply(SEXP state, SEXP qr, SEXP y, SEXP op, SEXP complete) {
     SEXP aux = VECTOR_ELT(qr, 2), pivot = VECTOR_ELT(qr, 3);
     SEXP names = Rf_getAttrib(qr, R_NamesSymbol);
     SEXP dim = Rf_getAttrib(x, R_DimSymbol);
-    if (TYPEOF(names) != STRSXP || XLENGTH(names) < 7 ||
-        strcmp(CHAR(STRING_ELT(names, 5)), "backend") ||
-        strcmp(CHAR(STRING_ELT(names, 6)), "precision") ||
-        TYPEOF(x) != REALSXP || TYPEOF(dim) != INTSXP || XLENGTH(dim) != 2 ||
+    if (TYPEOF(names) != STRSXP) return R_NilValue;
+    if (plain) {
+        if (XLENGTH(Rf_getAttrib(qr, R_ClassSymbol)) != 1 || XLENGTH(names) != 4 ||
+            strcmp(CHAR(STRING_ELT(names, 0)), "qr") ||
+            strcmp(CHAR(STRING_ELT(names, 1)), "rank") ||
+            strcmp(CHAR(STRING_ELT(names, 2)), "qraux") ||
+            strcmp(CHAR(STRING_ELT(names, 3)), "pivot") || Rf_isObject(x))
+            return R_NilValue;
+    } else if (XLENGTH(names) < 7 ||
+               strcmp(CHAR(STRING_ELT(names, 5)), "backend") ||
+               strcmp(CHAR(STRING_ELT(names, 6)), "precision")) return R_NilValue;
+    if (TYPEOF(x) != REALSXP || TYPEOF(dim) != INTSXP || XLENGTH(dim) != 2 ||
         TYPEOF(rank) != INTSXP || XLENGTH(rank) != 1 ||
         TYPEOF(aux) != REALSXP || TYPEOF(pivot) != INTSXP) return R_NilValue;
     int m = INTEGER(dim)[0], p = INTEGER(dim)[1];
@@ -106,6 +130,13 @@ SEXP am_qr_apply(SEXP state, SEXP qr, SEXP y, SEXP op, SEXP complete) {
         !valid_names(dn, m, p))
         return R_NilValue;
 
+    /* The ordinary path can receive externally constructed QR objects.
+     * Delegate nontrivial pivoting to the original methods. */
+    if (plain) {
+        const int *order = INTEGER_RO(pivot);
+        for (int j = 0; j < p; ++j)
+            if (order[j] != j + 1) return R_NilValue;
+    }
     int vector = 0, rows = m, cols = p;
     if (what == GET_R) {
         if (!full) rows = p;
@@ -127,6 +158,7 @@ SEXP am_qr_apply(SEXP state, SEXP qr, SEXP y, SEXP op, SEXP complete) {
     const double *a = REAL_RO(x);
     int coefficients = what == COEF || what == SOLVE;
     SEXP data = PROTECT(vector && !coefficients ? Rf_duplicate(y) :
+                        plain && !vector ? Rf_allocMatrix(REALSXP, rows, cols) :
                         Rf_allocVector(REALSXP, (R_xlen_t)rows * cols));
     double *out = REAL(data);
     if (what == GET_R) {
@@ -194,6 +226,13 @@ SEXP am_qr_apply(SEXP state, SEXP qr, SEXP y, SEXP op, SEXP complete) {
         UNPROTECT(1);
     }
     PROTECT(axes);
+    if (plain) {
+        if (axes != R_NilValue && (!coefficients || labels(axes, 0) != R_NilValue ||
+                                    labels(axes, 1) != R_NilValue))
+            Rf_setAttrib(data, R_DimNamesSymbol, axes);
+        UNPROTECT(2);
+        return data;
+    }
     SEXP ans = am_qr_result(state, data, rows, cols, axes, VECTOR_ELT(qr, 5), VECTOR_ELT(qr, 6));
     UNPROTECT(1);
     UNPROTECT(1);

@@ -25,7 +25,7 @@
     F(product_labels) F(solve_cache) F(unnamed_inverse) F(solve_rhs_names) \
     F(matmul) F(crossprod) F(tcrossprod) F(ewise) F(rowSums) F(colSums) \
     F(margin_fallback) F(empty_mean) F(nan_as_missing) F(resident_entry) F(cold_support) F(auto) \
-    F(sparse_qr) F(package) F(dpo_prototype) F(dsc_prototype) F(uplo)
+    F(sparse_qr) F(package) F(dpo_prototype) F(dsc_prototype) F(uplo) F(perm)
 
 #define DECLARE(name) static SEXP s_##name;
 AM_SYMBOLS(DECLARE)
@@ -769,10 +769,18 @@ static SEXP margins(SEXP state, SEXP x, int i, SEXP y, int j, int solve) {
 
 /* Like products, a cold solve can skip planning when no accelerator accepts
  * the shape. A live override, unknown bound or new registration goes to R. */
-static int solve_on_cpu(SEXP state, SEXP x, int n, int width) {
-    if (cpu_first(x)) return 1;
-    SEXP limits = cold_support(state, binding(state, s_backends),
-                               Rf_getAttrib(x, s_preferred_backend), Rf_getAttrib(x, s_policy));
+static int solve_on_cpu(SEXP state, SEXP x, int n, int width, SEXP route) {
+    SEXP preferred, policy;
+    if (route == R_NilValue) {
+        if (cpu_first(x)) return 1;
+        preferred = Rf_getAttrib(x, s_preferred_backend);
+        policy = Rf_getAttrib(x, s_policy);
+    } else {
+        preferred = VECTOR_ELT(route, 0);
+        policy = VECTOR_ELT(route, 1);
+        if (string_value(preferred) == name_cpu || string_value(policy) == name_cpu) return 1;
+    }
+    SEXP limits = cold_support(state, binding(state, s_backends), preferred, policy);
     if (limits == R_NilValue) return 0;
     SEXP floors = VECTOR_ELT(limits, 1), flag = VECTOR_ELT(limits, 2);
     return TYPEOF(floors) == REALSXP && XLENGTH(floors) == 8 &&
@@ -780,14 +788,28 @@ static int solve_on_cpu(SEXP state, SEXP x, int n, int width) {
            TYPEOF(flag) == SYMSXP && Rf_GetOption1(flag) == R_NilValue;
 }
 
-SEXP am_cpu_solve(SEXP state, SEXP x, SEXP y, SEXP planned) {
+static SEXP cpu_solve(SEXP state, SEXP x, SEXP y, int planned, SEXP route) {
     am_view a, b;
-    if (!view(x, &a) || a.p != R_NilValue || !a.nr || a.nr != a.nc) return R_NilValue;
+    int plain = route != R_NilValue;
+    SEXP perm = R_NilValue;
+    if (!(plain ? matrix_view(x, &a) : view(x, &a))) {
+        if (!plain || y == R_NilValue || !Rf_isS4(x) || !Rf_inherits(x, "denseLU") ||
+            !string_is(Rf_getAttrib(Rf_getAttrib(x, R_ClassSymbol), s_package), "Matrix") ||
+            Rf_asLogical(binding(state, s_solve_rhs_names)) == TRUE ||
+            !matrix_slots(x, &a, 0)) return R_NilValue;
+        perm = Rf_getAttrib(x, s_perm);
+        if (TYPEOF(perm) != INTSXP || XLENGTH(perm) != a.nr) return R_NilValue;
+    }
+    if (a.p != R_NilValue || !a.nr || a.nr != a.nc) return R_NilValue;
     int n = a.nr, p = n, vector = 0;
     SEXP data = R_NilValue, dn = R_NilValue, wrapped = R_NilValue;
     if (y != R_NilValue) {
         if (Rf_isS4(y)) {
-            if (view(y, &b)) {
+            if (plain) {
+                if (!matrix_view(y, &b) || b.p != R_NilValue || b.nr != n || !b.nc)
+                    return R_NilValue;
+                p = b.nc; data = b.data; dn = b.names;
+            } else if (view(y, &b)) {
                 if (b.p != R_NilValue || b.nr != n || !b.nc) return R_NilValue;
                 wrapped = y;
                 p = b.nc; data = b.data; dn = b.names;
@@ -818,9 +840,23 @@ SEXP am_cpu_solve(SEXP state, SEXP x, SEXP y, SEXP planned) {
             (dn != R_NilValue && (TYPEOF(dn) != VECSXP || XLENGTH(dn) != 2)))
             return R_NilValue;
     }
-    if (!builtin_cpu(state, x, R_NilValue, wrapped, NULL) ||
-        (Rf_asLogical(planned) != TRUE && !solve_on_cpu(state, x, n, y == R_NilValue ? 0 : p)))
-        return R_NilValue;
+    if (perm != R_NilValue) {
+        if (vector || TYPEOF(data) != REALSXP) return R_NilValue;
+        SEXP result = PROTECT(am_lu_values(a.data, perm, data, n, p, 1));
+        if (result == R_NilValue) { UNPROTECT(1); return R_NilValue; }
+        SEXP dim = PROTECT(shape(n, p));
+        SEXP names = PROTECT(margins(state, a.names, 1, dn, 1, 1));
+        SEXP ans = am_matrix_result(state, result, dim, names, R_NilValue, R_NilValue, 0, R_NilValue);
+        UNPROTECT(3);
+        return ans;
+    }
+    if (plain) {
+        /* Old Matrix versions retain the RHS matrix class for vectors. */
+        if (vector && Rf_asLogical(binding(state, s_solve_rhs_names)) == TRUE)
+            return R_NilValue;
+        if (!original_cpu(state, binding(state, s_backends))) return route;
+    } else if (!builtin_cpu(state, x, R_NilValue, wrapped, NULL)) return R_NilValue;
+    if (!planned && !solve_on_cpu(state, x, n, y == R_NilValue ? 0 : p, route)) return route;
     SEXP rhs = PROTECT(data == R_NilValue ? data : Rf_coerceVector(data, REALSXP));
     SEXP setting = Rf_GetOption1(opt_cache_lu);
     int use_cache = setting == R_NilValue || Rf_asLogical(setting) == TRUE;
@@ -841,9 +877,28 @@ SEXP am_cpu_solve(SEXP state, SEXP x, SEXP y, SEXP planned) {
     } else if (Rf_asLogical(binding(state, s_solve_rhs_names)) == TRUE) {
         names = PROTECT(dn == R_NilValue ? Rf_allocVector(VECSXP, 2) : dn);
     } else names = PROTECT(margins(state, a.names, 1, dn, 1, 1));
-    SEXP ans = am_cpu_wrap(state, x, result, dim, names, R_NilValue, R_NilValue);
+    SEXP ans = am_cpu_wrap(state, plain ? R_NilValue : x, result, dim, names, R_NilValue, R_NilValue);
     UNPROTECT(5);
     return ans;
+}
+
+SEXP am_cpu_solve(SEXP state, SEXP x, SEXP y, SEXP planned) {
+    return cpu_solve(state, x, y, Rf_asLogical(planned) == TRUE, R_NilValue);
+}
+
+SEXP am_matrix_solve(SEXP state, SEXP x, SEXP y, SEXP route) {
+    if (TYPEOF(route) != VECSXP || XLENGTH(route) != 3) return R_NilValue;
+    return cpu_solve(state, x, y, 0, route);
+}
+
+/* Keep the installed Matrix method in charge of column ordering,
+ * structural deficiency warnings and its sparse factor cache. */
+SEXP am_matrix_qr(SEXP state, SEXP x) {
+    if (!Rf_isS4(x)) return R_NilValue;
+    SEXP cls = Rf_getAttrib(x, R_ClassSymbol);
+    if (string_value(cls) == cls_dgc && string_is(Rf_getAttrib(cls, s_package), "Matrix"))
+        return call_matrix_handler(binding(state, s_sparse_qr), x);
+    return am_qr_factor(x);
 }
 
 int am_reference_blas(SEXP state) {

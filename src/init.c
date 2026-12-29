@@ -10,6 +10,7 @@ extern void am_gram_init(DllInfo *dll);
 extern SEXP am_deferred_placeholder(SEXP length);
 extern SEXP am_force_host(SEXP data);
 extern SEXP am_scope_masked(SEXP inputs, SEXP keys);
+extern SEXP am_scope_locals(SEXP env, SEXP symbols);
 extern SEXP am_scope_matches(SEXP visible, SEXP original);
 extern SEXP am_sinkhorn_validate(SEXP x);
 extern SEXP am_sinkhorn_host(SEXP x, SEXP initial, SEXP limit, SEXP tolerance, SEXP interval, SEXP floor_r);
@@ -44,6 +45,7 @@ static const R_CallMethodDef call_methods[] = {
   {"am_cpu_planned_product", (DL_FUNC) &am_cpu_planned_product, 4},
   {"am_lu_apply", (DL_FUNC) &am_lu_apply, 4},
   {"am_cpu_solve", (DL_FUNC) &am_cpu_solve, 4},
+  {"am_matrix_solve", (DL_FUNC) &am_matrix_solve, 4},
   {"am_cpu_arith", (DL_FUNC) &am_cpu_arith, 4},
   {"am_cpu_reduce", (DL_FUNC) &am_cpu_reduce, 3},
   {"am_margin_options", (DL_FUNC) &am_margin_options, 5},
@@ -57,10 +59,12 @@ static const R_CallMethodDef call_methods[] = {
   {"am_sparse_qr_cache", (DL_FUNC) &am_sparse_qr_cache, 2},
   {"am_qr_apply", (DL_FUNC) &am_qr_apply, 5},
   {"am_qr_factor", (DL_FUNC) &am_qr_factor, 1},
+  {"am_matrix_qr", (DL_FUNC) &am_matrix_qr, 2},
   {"am_cpu_materialize", (DL_FUNC) &am_cpu_materialize, 3},
   {"am_host_matrix", (DL_FUNC) &am_host_matrix, 3},
   {"am_host_vector", (DL_FUNC) &am_host_vector, 1},
   {"am_scope_masked", (DL_FUNC) &am_scope_masked, 2},
+  {"am_scope_locals", (DL_FUNC) &am_scope_locals, 2},
   {"am_scope_matches", (DL_FUNC) &am_scope_matches, 2},
   {NULL, NULL, 0}
 };

@@ -93,6 +93,7 @@
                     error = function(e) FALSE))
   .amatrix_state$cold_limits <- new.env(hash = FALSE, parent = emptyenv())
   .amatrix_state$cpu_buffers <- .Call(am_buffer_pool)
+  .amatrix_state$matrix_scopes <- new.env(hash = FALSE, parent = emptyenv())
   .amatrix_state$resident_entry <- .amatrix_resident_entry
   .amatrix_state$policies <- .amatrix_valid_policies
   .amatrix_state$precisions <- .amatrix_valid_precisions

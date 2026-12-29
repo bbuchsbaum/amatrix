@@ -91,15 +91,26 @@ SEXP am_lu_apply(SEXP lu, SEXP piv, SEXP dims, SEXP rhs) {
     if (n <= 0 || p < 0 || INTEGER(dims)[1] != n || INTEGER(shape)[0] != n ||
         XLENGTH(piv) != n || XLENGTH(lu) != (double)n * n || XLENGTH(rhs) != (double)n * p)
         Rf_error("invalid dimensions for LU solve");
+    return am_lu_values(lu, piv, rhs, n, p, 0);
+}
+
+/* Callers validate the matrix extents. When applying a Matrix factor,
+ * delegate exceptional pivots to its version-specific method. */
+SEXP am_lu_values(SEXP lu, SEXP piv, SEXP rhs, int n, int p, int plain) {
     const int *ipiv = INTEGER_RO(piv);
     const double *values = REAL_RO(lu);
     for (int i = 0; i < n; ++i) {
-        if (ipiv[i] <= i || ipiv[i] > n)
+        if (ipiv[i] <= i || ipiv[i] > n) {
+            if (plain) return R_NilValue;
             Rf_error("invalid LU pivot index");
-        if (values[(R_xlen_t)i * n + i] == 0.0)
+        }
+        if (values[(R_xlen_t)i * n + i] == 0.0) {
+            if (plain) return R_NilValue;
             Rf_error("lu_solve: matrix is exactly singular (zero pivot in U)");
+        }
     }
-    SEXP result = PROTECT(Rf_allocMatrix(REALSXP, n, p));
+    SEXP result = PROTECT(plain ? Rf_allocVector(REALSXP, (R_xlen_t)n * p) :
+                          Rf_allocMatrix(REALSXP, n, p));
     if (p) {
         int info = 0;
         double *out = REAL(result);

@@ -28,6 +28,7 @@ check_matrix_route <- function(run, device, chain) {
     }
   }
   methods <- c("matmul", "matmul_resident", "crossprod", "crossprod_resident",
+               "solve", "solve_resident", "solve_host_resident",
                "spmm", "spmm_resident", "spmm_resident_key")
   for (method in intersect(methods, names(backend)))
     if (is.function(backend[[method]])) backend[[method]] <- count(backend[[method]])
@@ -108,9 +109,9 @@ measure_route <- function(n, scenario, repetitions, width = n, sparse_nnz = 0L) 
     }
   }
   if (keep) {
-    stopifnot(!named, !is_solve, scenario != "reuse")
+    stopifnot(!named, !scenario %in% c("reuse", "solve-reuse"))
     run <- with_amatrix(keep_classes = TRUE, code = function() {
-      z <- if (gram) crossprod(a) else a %*% b
+      z <- if (is_solve) solve(a, b) else if (gram) crossprod(a) else a %*% b
       if (chain) z <- z %*% a
       list(result = z, data = as.matrix(z))
     })
@@ -161,6 +162,7 @@ benchmark_routing <- function() {
   # AMATRIX_ROUTE_SPARSE_NNZ=1000000 and AMATRIX_ROUTE_WIDTHS=1,16,64,256.
   sparse_nnz <- as.integer(Sys.getenv("AMATRIX_ROUTE_SPARSE_NNZ", "0"))
   systems <- identical(Sys.getenv("AMATRIX_ROUTE_SOLVE"), "1")
+  keep <- identical(Sys.getenv("AMATRIX_ROUTE_KEEP_CLASSES"), "1")
   if (systems) {
     if (!nzchar(Sys.getenv("AMATRIX_ROUTE_SIZES"))) sizes <- c(256L, 512L, 768L, 1024L, 1536L, 2048L)
     if (!length(widths)) widths <- c(1L, 128L, 4096L, 8192L)
@@ -175,6 +177,7 @@ benchmark_routing <- function() {
     message("Measuring ", n, " x ", n)
     if (systems) {
       return(do.call(rbind, lapply(widths, function(w) {
+        if (keep) return(measure_route(n, "solve", 9L, w))
         rbind(measure_route(n, "solve", 9L, w), measure_route(n, "solve-reuse", 9L, w))
       })))
     }

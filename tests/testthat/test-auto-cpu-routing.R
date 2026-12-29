@@ -316,6 +316,29 @@ test_that("an unrelated device buffer does not disable CPU kernels for the sessi
   }, backend = b, name = "mlx")
 })
 
+test_that("automatic hybrid solve accounts for a cold right-hand side", {
+  local_cold_routing()
+  withr::local_options(list(amatrix.mlx.available = NULL))
+  b <- make_recording_backend(new.env(parent = emptyenv()), supported_ops = "solve",
+                              precision_modes = "fast")
+  b$solve_host_resident <- function(...) stop("planning must not run the solver")
+  amatrix_with_test_backend({
+    a <- new_adgeMatrix(diag(256L), precision = "fast", preferred_backend = "mlx",
+                        policy = "auto", automatic = TRUE)
+    rhs <- adgeMatrix(matrix(1, 256L, 4096L), precision = "fast", preferred_backend = "mlx")
+    plan <- function(y) amatrix_backend_plan(a, "solve", y)$chosen
+    expect_identical(plan(rhs), "cpu")
+    expect_identical(plan(matrix(1, 256L, 8192L)), "mlx")
+    withr::with_options(list(amatrix.uncalibrated_min_elements = 0), {
+      expect_identical(plan(rhs), "mlx")
+    })
+    explicit <- adgeMatrix(diag(256L), precision = "fast", backend = "mlx")
+    expect_identical(amatrix_backend_plan(explicit, "solve", rhs)$chosen, "mlx")
+    rhs <- amatrix_bind_resident(rhs, "mlx")
+    tryCatch(expect_identical(plan(rhs), "mlx"), finally = amatrix_release_resident(rhs))
+  }, backend = b, name = "mlx")
+})
+
 test_that("per-operation device floors apply only to unsupported cold shapes", {
   local_cold_routing()
   withr::local_options(list(amatrix.test.force = NULL, amatrix.uncalibrated_min_elements = 0))
