@@ -5,11 +5,13 @@ summarize_setup <- function(files, suite, rounds = 7L) {
   grids <- list(
     single = list(n = c(1L, 4L, 16L, 32L),
                   op = c("product", "gram", "tgram", "rows", "cols", "row_means", "col_means")),
+    grouped = list(n = c(1L, 4L, 16L, 32L),
+                   op = c("sums", "margins", "summary", "products", "product_means", "qr")),
     blocks = list(n = c(1L, 4L, 16L), count = c(1L, 2L, 4L, 8L, 16L, 32L)),
     margins = list(n = c(1L, 4L, 16L, 32L), op = c("rowSums", "colSums", "rowMeans", "colMeans"),
                    series = c("1", "2", "8", "32", "repeated"))
   )
-  if (!suite %in% names(grids)) stop("Choose single, blocks or margins")
+  if (!suite %in% names(grids)) stop("Choose single, grouped, blocks or margins")
   if (!length(files) || anyDuplicated(normalizePath(files, mustWork = TRUE)))
     stop("Supply each paired file exactly once")
   if (!is.finite(rounds) || rounds < 1 || rounds != floor(rounds))
@@ -71,8 +73,8 @@ if (sys.nframe() == 0L) {
   args <- commandArgs(trailingOnly = TRUE)
   flags <- startsWith(args, "--")
   suite <- args[flags & !args %in% c("--require-faster", "--require-every-process")]
-  if (length(suite) != 1L || !suite %in% c("--single", "--blocks", "--margins") || all(flags))
-    stop("Usage: summarize-matrix-setup.R --single|--blocks|--margins [--require-faster] [--require-every-process] run1.csv [run2.csv ...]")
+  if (length(suite) != 1L || !suite %in% c("--single", "--grouped", "--blocks", "--margins") || all(flags))
+    stop("Usage: summarize-matrix-setup.R --single|--grouped|--blocks|--margins [--require-faster] [--require-every-process] run1.csv [run2.csv ...]")
   rounds <- if (suite == "--margins") as.numeric(Sys.getenv("AMATRIX_BENCH_ROUNDS", "7")) else 7L
   d <- summarize_setup(args[!flags], substring(suite, 3), rounds)
   write.csv(d, row.names = FALSE)

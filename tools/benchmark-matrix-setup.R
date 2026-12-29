@@ -6,7 +6,8 @@
 # Use --blocks to include scope entry and cleanup for short product loops.
 # Use --prepared to define both functions once, then time the same loops.
 # Use --single for one expression, including block setup and cleanup.
-# Add --auto to --single, --blocks or --prepared to include the cost of
+# Use --grouped to include block setup in a calculation with several results.
+# Add --auto to --single, --grouped, --blocks or --prepared for the cost of
 # live device selection. On Apple Silicon use Rscript -e 'source(...)'.
 args <- commandArgs(trailingOnly = TRUE)
 auto <- "--auto" %in% args
@@ -14,8 +15,8 @@ if (!auto) options(amatrix.optional_backends = FALSE)
 suppressPackageStartupMessages(library(amatrix))
 if (!requireNamespace("bench", quietly = TRUE)) stop("Install bench to run this script")
 if (auto) {
-  if (!any(c("--single", "--blocks", "--prepared") %in% args))
-    stop("Use --auto with --single, --blocks or --prepared")
+  if (!any(c("--single", "--grouped", "--blocks", "--prepared") %in% args))
+    stop("Use --auto with --single, --grouped, --blocks or --prepared")
   device <- amatrix_use_gpu(quiet = TRUE)
   if (identical(device, FALSE)) stop("No accelerator enabled")
   message("Enabled ", device, " in ", amatrix_default_precision(), " precision")
@@ -172,9 +173,54 @@ measure_single <- function(i) {
   }))
 }
 
-if (sum(c("--inputs", "--outputs", "--blocks", "--prepared", "--single") %in% args) > 1L)
+measure_grouped <- function(i) {
+  # Time the whole expression, including entry and cleanup, once on
+  # preconstructed data. Use matching R functions on both sides.
+  reference <- list(
+    sums = function(x, y) list(rows = rowSums(x), cols = colSums(x)),
+    margins = function(x, y) list(rowSums(x), colSums(x), rowMeans(x), colMeans(x)),
+    summary = function(x, y) c(total = sum(rowSums(x)), peak = max(abs(colMeans(x)))),
+    products = function(x, y) list(x %*% y, crossprod(x, y), tcrossprod(x, y)),
+    product_means = function(x, y) {
+      z <- x %*% y
+      list(values = z, means = colMeans(z))
+    },
+    qr = function(x, y) {
+      f <- qr(x)
+      list(Q = qr.Q(f), R = qr.R(f))
+    }
+  )
+  scoped <- lapply(reference, function(f) {
+    body(f) <- substitute(with_amatrix(keep_classes = TRUE, code = computation),
+                          list(computation = body(f)))
+    f
+  })
+  do.call(rbind, lapply(c(1L, 4L, 16L, 32L), function(n) {
+    a <- new("dgeMatrix", Dim = c(n, n), x = rnorm(n * n))
+    b <- new("dgeMatrix", Dim = c(n, n), x = rnorm(n * n))
+    do.call(rbind, lapply(names(scoped), function(op) {
+      ref <- reference[[op]]
+      candidate <- scoped[[op]]
+      expected <- ref(a, b)
+      got <- candidate(a, b)
+      stopifnot(identical(class(got), class(expected)),
+                identical(lapply(got, class), lapply(expected, class)),
+                isTRUE(all.equal(got, expected, tolerance = 1e-10)))
+      first <- if (i %% 2L) ref else candidate
+      second <- if (i %% 2L) candidate else ref
+      times <- bench::mark(first(a, b), second(a, b), iterations = 180L, check = FALSE)
+      us <- as.numeric(times$median) * 1e6
+      if (!(i %% 2L)) us <- rev(us)
+      data.frame(round = i, n, op, Matrix_us = us[1L], amatrix_us = us[2L],
+                 speedup = us[1L] / us[2L])
+    }))
+  }))
+}
+
+if (sum(c("--inputs", "--outputs", "--blocks", "--prepared", "--single", "--grouped") %in% args) > 1L)
   stop("Run one comparison at a time")
 if ("--single" %in% args) measure <- measure_single
+if ("--grouped" %in% args) measure <- measure_grouped
 if ("--blocks" %in% args) measure <- measure_blocks
 if ("--prepared" %in% args)
   measure <- function(i) measure_blocks(i, prepared = TRUE)

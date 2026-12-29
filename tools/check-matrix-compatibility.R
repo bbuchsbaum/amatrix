@@ -214,6 +214,24 @@ local({
     stopifnot(identical(fun(x), ref), identical(fun(other), fun(amatrix_materialize_host(other))),
               identical(fun(unserialize(serialize(x, NULL))), ref))
   }
+  for (obj in list(a, as(a, "CsparseMatrix"), as.matrix(a))) {
+    got <- with_amatrix(keep_classes = TRUE, code =
+      list(rowSums(obj), v = colMeans(obj), crossprod(obj), v = tcrossprod(obj), obj))
+    stopifnot(identical(got, list(rowSums(obj), v = colMeans(obj), crossprod(obj),
+                                  v = tcrossprod(obj), obj)))
+    z <- crossprod(obj)
+    got <- with_amatrix(keep_classes = TRUE, code = {
+      gram <- crossprod(obj)
+      list(value = gram, cols = colMeans(gram))
+    })
+    stopifnot(identical(got, list(value = z, cols = colMeans(z))))
+  }
+  local({
+    list <- function(x, ...) x
+    stopifnot(identical(with_amatrix(keep_classes = TRUE,
+                                     code = list(rowMeans(a), colMeans(undefined))),
+                        rowMeans(a)))
+  })
   b <- Matrix::t(a)
   h <- matrix(c(1L, NA_integer_, 2L, 3L, 0L, -4L), 2L,
               dimnames = list(letters[1:2], LETTERS[1:3]))

@@ -127,3 +127,39 @@ test_that("repeated summaries distinguish explicit, omitted and nonstandard na.r
     expect_identical(counter$calls, 1L)
   }
 })
+
+test_that("single cell margins follow the installed Matrix missing-value convention", {
+  for (value in c(NA_real_, NaN, Inf, -Inf, -0.0, 3.5)) {
+    x <- adgeMatrix(matrix(value, 1L), mode = "exact")
+    h <- amatrix_materialize_host(x)
+    for (f in list(rowSums, colSums, rowMeans, colMeans)) {
+      expect_identical(f(x), f(h))
+      expect_identical(f(x, TRUE), f(h, TRUE))
+      for (i in 1:20) out <- f(x, TRUE)
+      expect_identical(out, f(h, TRUE))
+    }
+  }
+})
+
+test_that("omission preserves row order across isolated and widespread non-finite data", {
+  for (nr in c(1L, 4L, 16L, 32L, 128L)) {
+    for (k in unique(pmin(nr, c(1L, nr %/% 8L + 1L, 8L, 9L, nr)))) {
+      m <- matrix(rep_len(c(1e26, 1, -1e26, 3, -2, 4), nr * 19L), nr,
+                  dimnames = list(rows = paste0("r", seq_len(nr)), cols = LETTERS[1:19]))
+      ix <- seq_len(k)
+      m[ix, 2] <- NA_real_
+      m[nr, ] <- rep_len(c(1e26, 1, -1e26, 3, NA_real_, 2), ncol(m))
+      if (k > 1L) m[1L, ] <- rep(c(NA_real_, NaN), length.out = ncol(m))
+      if (k > 2L) m[2L, 3:4] <- c(Inf, -Inf)
+      if (k > 3L) m[3L, 3] <- Inf
+      x <- adgeMatrix(m, mode = "exact")
+      h <- amatrix_materialize_host(x)
+      for (op in list(rowSums, rowMeans)) expect_identical(op(x, TRUE), op(h, TRUE))
+      answer <- with_amatrix(keep_classes = TRUE, code = {
+        tr <- t(h)
+        list(rowSums(h, TRUE), rowMeans(h, TRUE), colMeans(tr, TRUE))
+      })
+      expect_identical(answer, list(rowSums(h, TRUE), rowMeans(h, TRUE), colMeans(t(h), TRUE)))
+    }
+  }
+})

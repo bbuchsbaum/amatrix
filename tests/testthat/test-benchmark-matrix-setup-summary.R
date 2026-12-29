@@ -44,6 +44,15 @@ test_that("setup reports validate pairs and separate devices, processes and bloc
   expect_error(env$summarize_setup(save(transform(inputs, na_rm = TRUE)), "margins", 2),
                "Invalid reduction settings")
   expect_error(env$summarize_setup(save(inputs), "single", 2), "grid")
+  grouped <- expand.grid(n = c(1L, 4L, 16L, 32L),
+                         op = c("sums", "margins", "summary", "products", "product_means", "qr"),
+                         round = 1:2)
+  grouped <- transform(grouped, Matrix_us = 5, amatrix_us = 4, speedup = 1.25)
+  test <- env$summarize_setup(save(grouped), "grouped", 2)
+  expect_equal(nrow(test), 24L)
+  expect_true(all(test$wins == 2L & test$speedup == 1.25))
+  expect_error(env$summarize_setup(save(grouped), "single", 2), "grid")
+  expect_error(env$summarize_setup(save(grouped[-1L, ]), "grouped", 2), "grid")
   withr::local_envvar(AMATRIX_BENCH_ROUNDS = "2")
   files <- c(save(inputs), save(inputs), save(transform(inputs, Matrix_us = 4, speedup = 1)))
   cli <- function(check) {

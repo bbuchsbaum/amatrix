@@ -237,7 +237,8 @@ jobs:
           Rscript --vanilla tools/benchmark-matrix-setup.R > paired/setup.csv
           Rscript --vanilla tools/benchmark-matrix-setup.R --blocks > paired/blocks.csv
           Rscript --vanilla tools/benchmark-matrix-setup.R --single > paired/single.csv
-          for suite in single blocks; do
+          Rscript --vanilla tools/benchmark-matrix-setup.R --grouped > paired/grouped.csv
+          for suite in single grouped blocks; do
             Rscript --vanilla tools/summarize-matrix-setup.R "--$suite" "paired/$suite.csv"
           done
           for suite in margins margins-sparse margins-na margins-sparse-na; do

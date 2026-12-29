@@ -1490,6 +1490,32 @@ static void omit_missing(double *out, const am_view *a, int cols, int mean, doub
             out[j] = !mean ? sum : (n ? sum / n : empty);
         }
     } else {
+        /* Dense rows are independent. When only a few have missing
+         * values, revisit those rows in column order. For a large fraction
+         * of non-finite rows the sequential pass below has better locality. */
+        if (a->p == R_NilValue) {
+            int limit = a->nr < 8 ? 1 : (a->nr < 64 ? a->nr / 8 : 8);
+            int affected = 0;
+            for (int r = 0; r < a->nr && affected <= limit; ++r)
+                affected += !isfinite(out[r]);
+            if (affected <= limit) {
+                for (int r = 0; r < a->nr; ++r) {
+                    if (isfinite(out[r])) {
+                        if (mean) out[r] /= a->nc;
+                        continue;
+                    }
+                    double sum = 0;
+                    int n = a->nc;
+                    for (int j = 0; j < a->nc; ++j) {
+                        double value = x[r + (R_xlen_t) j * a->nr];
+                        if (isnan(value)) --n;
+                        else sum += value;
+                    }
+                    out[r] = !mean ? sum : (n ? sum / n : empty);
+                }
+                return;
+            }
+        }
         int *count = mean ? (int *) R_alloc(a->nr, sizeof(int)) : NULL;
         if (mean) for (int r = 0; r < a->nr; ++r) count[r] = a->nc;
         memset(out, 0, (size_t) a->nr * sizeof(double));
@@ -1561,7 +1587,8 @@ static SEXP cpu_reduce(SEXP state, SEXP x, int kind, int remove, SEXP route) {
     if (a.p == R_NilValue && len == 1 && count == 1 &&
         VECTOR_ELT(a.names, cols) == R_NilValue) {
         double value = REAL_RO(a.data)[0];
-        if (isfinite(value)) return Rf_ScalarReal(0.0 + value);
+        if (!isnan(value)) return Rf_ScalarReal(0.0 + value);
+        if (remove) return Rf_ScalarReal(kind >= 2 ? Rf_asReal(binding(state, s_empty_mean)) : 0);
     }
     SEXP ans = PROTECT(Rf_allocVector(REALSXP, len));
     double *restrict out = REAL(ans);

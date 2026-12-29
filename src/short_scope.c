@@ -25,12 +25,17 @@ typedef struct {
 static SEXP s_policy, s_precision, s_auto, s_strict, s_fast, s_auto_fast, s_scopes, s_wrap, s_visible;
 static SEXP s_cpu, s_cpu_fast, s_first_fast, s_backends, s_health, s_healthy;
 static SEXP s_simple[7], s_named_inputs, s_probe;
+static const char *const base_calls[] = {"c", "sum", "min", "max", "abs", "sqrt"};
+#define N_BASE_CALLS (sizeof(base_calls) / sizeof(*base_calls))
+static SEXP s_list, s_base[N_BASE_CALLS];
 static SEXP s_loop, s_assign, s_sequence, s_paren, s_colon;
 
 void am_short_scope_init(void) {
     const char *simple[] = {"%*%", "crossprod", "tcrossprod", "rowSums",
                             "colSums", "rowMeans", "colMeans"};
     for (int j = 0; j < 7; ++j) s_simple[j] = Rf_install(simple[j]);
+    s_list = Rf_install("list");
+    for (size_t j = 0; j < N_BASE_CALLS; ++j) s_base[j] = Rf_install(base_calls[j]);
     s_named_inputs = Rf_install("named_inputs");
     s_probe = Rf_install("probe");
     s_auto = Rf_install("auto");
@@ -97,6 +102,14 @@ SEXP am_first_fast(SEXP state) {
     return name;
 }
 
+/* Never read a caller's active or delayed binding while checking for
+ * an ordinary base operation. Even a value mask warrants the full lookup. */
+static int ordinary_base(SEXP env, SEXP name) {
+    for (; env != R_BaseEnv && env != R_EmptyEnv; env = R_ParentEnv(env))
+        if (Rf_isObject(env) || R_existsVarInFrame(env, name)) return 0;
+    return env == R_BaseEnv;
+}
+
 static int collect_scope(am_scope *s, SEXP x, int depth) {
     if (depth > 16) return 0;
     int call = TYPEOF(x) == LANGSXP;
@@ -113,11 +126,21 @@ static int collect_scope(am_scope *s, SEXP x, int depth) {
     } else {
         int i = 0;
         while (i < s->count && s->symbols[i] != key) ++i;
-        if (i == s->count) return !call;
-        uint64_t bit = UINT64_C(1) << i;
-        if (!(s->mask & bit)) {
-            s->mask |= bit;
-            s->refs[s->used++] = i;
+        if (i == s->count) {
+            /* R evaluates nested summaries and dispatches their methods.
+             * A local assignment to a combiner requires ordinary lookup. */
+            size_t j = 0;
+            if (key != s_list) {
+                while (j < N_BASE_CALLS && s_base[j] != key) ++j;
+                if (j == N_BASE_CALLS) return !call;
+            }
+            if (!call || !ordinary_base(s->parent, key)) return 0;
+        } else {
+            uint64_t bit = UINT64_C(1) << i;
+            if (!(s->mask & bit)) {
+                s->mask |= bit;
+                s->refs[s->used++] = i;
+            }
         }
     }
     if (call) {
@@ -147,72 +170,136 @@ static int short_bindings(am_scope *s) {
     return 0;
 }
 
-/* The default product and margin closures force simple operands in argument
- * order, then immediately call these kernels. Avoid allocating their call
- * frames for a single operation. Reuse the evaluated inputs on a miss. */
-static SEXP simple_call(am_scope *s, SEXP expr) {
-    if (s->route == R_NilValue || TYPEOF(expr) != LANGSXP || s->used != 1 ||
-        CDR(expr) == R_NilValue || TAG(CDR(expr)) != R_NilValue ||
-        TYPEOF(CADR(expr)) != SYMSXP || CADR(expr) == R_MissingArg) return R_NilValue;
-    SEXP op = CAR(expr);
+/* Validate the entire expression before forcing any operand. A symbol
+ * that is also a local operator is observable in the block's environment. */
+static int simple_kind(am_scope *s, SEXP expr) {
+    if (TYPEOF(expr) != LANGSXP || CDR(expr) == R_NilValue ||
+        TAG(CDR(expr)) != R_NilValue || TYPEOF(CADR(expr)) != SYMSXP ||
+        CADR(expr) == R_MissingArg) return -1;
     int kind = 0;
-    while (kind < 7 && op != s_simple[kind]) ++kind;
+    while (kind < 7 && CAR(expr) != s_simple[kind]) ++kind;
     int pair = CDDR(expr) != R_NilValue;
-    if (kind == 7 || (kind == 0 && !pair) ||
+    if (kind == 7 || (!pair && kind == 0) ||
         (pair && (kind >= 3 || CDR(CDDR(expr)) != R_NilValue ||
                   TAG(CDDR(expr)) != R_NilValue || TYPEOF(CADDR(expr)) != SYMSXP ||
-                  CADDR(expr) == R_MissingArg))) return R_NilValue;
-    /* Only the operator is local. If an operand has the same name
-     * the local binding is observable, so use the full expression. */
-    if (CADR(expr) == op || (pair && CADDR(expr) == op)) return R_NilValue;
-    SEXP x = PROTECT(Rf_eval(CADR(expr), s->parent));
-    SEXP y = PROTECT(pair ? Rf_eval(CADDR(expr), s->parent) : R_NilValue);
+                  CADDR(expr) == R_MissingArg))) return -1;
+    for (int j = 0; j < s->used; ++j) {
+        SEXP op = s->symbols[s->refs[j]];
+        if (CADR(expr) == op || (pair && CADDR(expr) == op)) return -1;
+    }
+    return kind;
+}
+
+static void bind_scope(am_scope *s, SEXP env) {
+    for (int j = 0; j < s->used; ++j) {
+        int i = s->refs[j];
+        Rf_defineVar(s->symbols[i], VECTOR_ELT(s->local, i), env);
+    }
+}
+
+static SEXP visible_result(SEXP value) {
+    PROTECT(value);
+    SEXP ans = PROTECT(Rf_allocVector(VECSXP, 2));
+    SET_VECTOR_ELT(ans, 0, value);
+    SET_VECTOR_ELT(ans, 1, Rf_ScalarLogical(TRUE));
+    UNPROTECT(2);
+    return ans;
+}
+
+/* Default product and margin closures force simple operands in argument
+ * order. Reuse the evaluated inputs when the full R planner is needed. */
+static SEXP simple_call(am_scope *s, SEXP frame, SEXP expr, int kind, int visible) {
+    int pair = CDDR(expr) != R_NilValue;
+    SEXP x = PROTECT(Rf_eval(CADR(expr), frame));
+    SEXP y = PROTECT(pair ? Rf_eval(CADDR(expr), frame) : R_NilValue);
     SEXP value = am_matrix_simple(s->state, x, y, kind, s->route);
     SEXP ans;
     if (value != R_NilValue && value != s->route) {
-        PROTECT(value);
-        ans = PROTECT(Rf_allocVector(VECSXP, 2));
-        SET_VECTOR_ELT(ans, 0, value);
-        SET_VECTOR_ELT(ans, 1, Rf_ScalarLogical(TRUE));
-        UNPROTECT(2);
+        ans = visible ? visible_result(value) : value;
     } else {
-        SEXP env = PROTECT(R_NewEnv(s->parent, FALSE, 0));
-        Rf_defineVar(op, VECTOR_ELT(s->local, s->refs[0]), env);
+        SEXP env = PROTECT(R_NewEnv(frame, FALSE, 0));
+        bind_scope(s, env);
         SEXP quote = scope_binding(R_BaseEnv, R_QuoteSymbol);
         SEXP a = PROTECT(Rf_lang2(quote, x));
         SEXP b = PROTECT(Rf_lang2(quote, y));
+        SEXP op = CAR(expr);
         SEXP call = PROTECT(pair ? Rf_lang3(op, a, b) : Rf_lang2(op, a));
-        SEXP visible = PROTECT(Rf_lang2(scope_binding(R_BaseEnv, s_visible), call));
-        ans = Rf_eval(visible, env);
+        SEXP code = PROTECT(visible ? Rf_lang2(scope_binding(R_BaseEnv, s_visible), call) : call);
+        ans = Rf_eval(code, env);
         UNPROTECT(5);
     }
     UNPROTECT(2);
     return ans;
 }
 
-static int ordinary_braces(SEXP env) {
-    for (; env != R_BaseEnv && env != R_EmptyEnv; env = R_ParentEnv(env))
-        if (R_existsVarInFrame(env, R_BraceSymbol)) return 0;
-    return env == R_BaseEnv;
+/* A short flat list can share one check of the local bindings. Use
+ * ordinary R evaluation for larger lists or more complicated expressions.
+ * No fallback is possible after forcing the first input. */
+static SEXP simple_result(am_scope *s, SEXP frame, SEXP expr) {
+    if (s->route == R_NilValue || TYPEOF(expr) != LANGSXP) return R_NilValue;
+    if (CAR(expr) != s_list) {
+        int kind = simple_kind(s, expr);
+        return kind < 0 ? R_NilValue : simple_call(s, frame, expr, kind, 1);
+    }
+    int kinds[64], n = 0, named = 0;
+    for (SEXP p = CDR(expr); p != R_NilValue; p = CDR(p)) {
+        if (n == 64) return R_NilValue;
+        SEXP item = CAR(p);
+        if (TYPEOF(item) == SYMSXP && item != R_MissingArg) {
+            if (frame == s->parent) {
+                for (int j = 0; j < s->used; ++j)
+                    if (item == s->symbols[s->refs[j]]) return R_NilValue;
+            }
+            kinds[n] = -1;
+        } else {
+            kinds[n] = simple_kind(s, item);
+            if (kinds[n] < 0) return R_NilValue;
+        }
+        named |= TAG(p) != R_NilValue;
+        ++n;
+    }
+    SEXP values = PROTECT(Rf_allocVector(VECSXP, n));
+    SEXP names = PROTECT(named ? Rf_allocVector(STRSXP, n) : R_NilValue);
+    int j = 0;
+    for (SEXP p = CDR(expr); p != R_NilValue; p = CDR(p), ++j) {
+        SEXP item = CAR(p);
+        SEXP value = PROTECT(kinds[j] < 0 ? Rf_eval(item, frame) :
+                             simple_call(s, frame, item, kinds[j], 0));
+        SET_VECTOR_ELT(values, j, value);
+        UNPROTECT(1);
+        if (TAG(p) != R_NilValue) SET_STRING_ELT(names, j, PRINTNAME(TAG(p)));
+    }
+    if (named) Rf_setAttrib(values, R_NamesSymbol, names);
+    SEXP result = visible_result(values);
+    UNPROTECT(2);
+    return result;
+}
+
+/* Earlier expressions in a block can create a new local binding. */
+static int bindings_unchanged(am_scope *s, SEXP env) {
+    for (int j = 0; j < s->used; ++j) {
+        int i = s->refs[j];
+        SEXP key = s->symbols[i];
+        if (!R_existsVarInFrame(env, key) || R_BindingIsActive(key, env) ||
+            scope_binding(env, key) != VECTOR_ELT(s->local, i)) return 0;
+    }
+    return 1;
 }
 
 static SEXP eval_short(void *data) {
     am_scope *s = data;
     SEXP expr = s->code, ans = R_NilValue;
     int braces = TYPEOF(expr) == LANGSXP && CAR(expr) == R_BraceSymbol && CDR(expr) != R_NilValue &&
-                 ordinary_braces(s->parent);
+                 ordinary_base(s->parent, R_BraceSymbol);
     if (!braces || CDDR(expr) == R_NilValue) {
-        ans = simple_call(s, braces ? CADR(expr) : expr);
+        ans = simple_result(s, s->parent, braces ? CADR(expr) : expr);
         if (ans != R_NilValue) {
             REPROTECT(ans, s->answer);
             return ans;
         }
     }
     SEXP env = PROTECT(R_NewEnv(s->parent, FALSE, 0));
-    for (int j = 0; j < s->used; ++j) {
-        int i = s->refs[j];
-        Rf_defineVar(s->symbols[i], VECTOR_ELT(s->local, i), env);
-    }
+    bind_scope(s, env);
     if (s->inputs != R_NilValue) {
         /* No more fallthrough after forcing an active or delayed input.
          * The shared R helper preserves mget errors and conversion rules. */
@@ -230,6 +317,9 @@ static SEXP eval_short(void *data) {
         SEXP tail = CDR(expr);
         for (; CDR(tail) != R_NilValue; tail = CDR(tail)) Rf_eval(CAR(tail), env);
         expr = CAR(tail);
+        if (s->route != R_NilValue && TYPEOF(expr) == LANGSXP && CAR(expr) == s_list &&
+            ordinary_base(env, s_list) && bindings_unchanged(s, env))
+            ans = simple_result(s, env, expr);
         if (TYPEOF(expr) == SYMSXP && expr != R_MissingArg &&
             R_existsVarInFrame(env, expr) && !R_BindingIsActive(expr, env)) {
             ans = PROTECT(Rf_allocVector(VECSXP, 2));
