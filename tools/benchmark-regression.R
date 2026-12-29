@@ -2577,6 +2577,7 @@ run_worker <- function(args) {
 }
 
 run_master <- function(args) {
+  revision <- .benchmark_git_sha()
   specs <- canonical_backend_specs(
     include_arrayfire = args$include_arrayfire,
     only = args$backends
@@ -2697,7 +2698,7 @@ run_master <- function(args) {
   tryCatch(
     append_benchmark_history(
       results[results$status == "ok", , drop = FALSE],
-      history_path
+      history_path, git_sha = revision
     ),
     error = function(e) {
       message("benchmark-history append failed: ", conditionMessage(e))

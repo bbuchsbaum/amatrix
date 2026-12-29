@@ -406,6 +406,15 @@ prime_backend <- function(obj, backend) {
 }
 
 .benchmark_git_sha <- function() {
+  # An isolated installed library can be several revisions away from the
+  # harness. Never label it with the current working tree's commit.
+  if (nzchar(Sys.getenv("AMATRIX_BENCHMARK_LIBRARY"))) {
+    revision <- Sys.getenv("AMATRIX_BENCHMARK_GIT_SHA")
+    if (!nzchar(revision)) return("unknown")
+    if (!grepl("^[0-9a-fA-F]{4,64}$", revision))
+      stop("AMATRIX_BENCHMARK_GIT_SHA must be a hexadecimal commit ID", call. = FALSE)
+    return(revision)
+  }
   sha <- tryCatch(
     suppressWarnings(system2("git", c("rev-parse", "--short", "HEAD"), stdout = TRUE, stderr = FALSE)),
     error = function(e) character()
@@ -435,7 +444,7 @@ prime_backend <- function(obj, backend) {
   sprintf("%s; BLAS=%s", cpu, .benchmark_blas_label())
 }
 
-append_benchmark_history <- function(df, path) {
+append_benchmark_history <- function(df, path, git_sha = .benchmark_git_sha()) {
   cols <- .benchmark_history_columns()
 
   if (is.null(df) || nrow(df) == 0L) {
@@ -443,7 +452,6 @@ append_benchmark_history <- function(df, path) {
   }
 
   timestamp <- format(Sys.time(), "%Y-%m-%dT%H:%M:%S%z")
-  git_sha <- .benchmark_git_sha()
   host_os <- paste(Sys.info()[["sysname"]], Sys.info()[["release"]], sep = "/")
   host_cpu <- .benchmark_host_cpu()
 

@@ -1,0 +1,38 @@
+test_that("setup reports validate pairs and separate devices, processes and block costs", {
+  script <- testthat::test_path("..", "..", "tools", "summarize-matrix-setup.R")
+  skip_if_not(file.exists(script), "source tree required")
+  env <- new.env(parent = globalenv())
+  sys.source(script, envir = env)
+  tmp <- withr::local_tempdir()
+  save <- function(d) {
+    file <- tempfile(tmpdir = tmp, fileext = ".csv")
+    write.csv(d, file, row.names = FALSE)
+    file
+  }
+  a <- expand.grid(n = c(1, 4, 16), count = 2^(0:5), round = 1:3)
+  a$Matrix_us <- c(3, 10, 110)[a$round]
+  a$amatrix_us <- c(1, 20, 100)[a$round]
+  a$speedup <- a$Matrix_us / a$amatrix_us
+  report <- function(...) env$summarize_setup(c(...), "blocks", 3)
+  first <- save(a)
+  b <- transform(a, Matrix_us = amatrix_us, speedup = 1)
+  both <- report(first, save(b[nrow(b):1L, ]))
+  expect_equal(nrow(both), 18L)
+  expect_true(all(both$speedup == 1 & both$process_wins == 1 & both$wins == 2))
+  expect_true(all(both$processes == 2 & both$rounds == 6))
+  expect_true(all(report(first)$speedup == 1.1))
+  expect_error(report(first, first), "exactly once")
+  expect_error(report(first, save(transform(a, enabled = "mlx"))), "devices")
+  expect_error(report(save(transform(a, prepared = TRUE))), "exclude setup")
+  expect_error(report(save(a[-1L, ])), "grid")
+  expect_error(report(save(a[c(1L, 1L, 3:nrow(a)), ])), "grid")
+  expect_error(report(save(transform(a, speedup = 0.5))), "speedup")
+  expect_error(report(save(transform(a, Matrix_us = Inf))), "timing")
+  inputs <- expand.grid(n = c(1, 4, 16, 32), op = c("rowSums", "colSums", "rowMeans", "colMeans"),
+                        series = c(1, 2, 8, 32, "repeated"), round = 1:2)
+  inputs <- transform(inputs, Matrix_us = 8, amatrix_us = 4, speedup = 2, preferred = "mlx")
+  d <- env$summarize_setup(save(inputs), "margins", 2)
+  expect_equal(nrow(d), 80L)
+  expect_true(all(d$device == "mlx" & d$wins == 2))
+  expect_error(env$summarize_setup(save(inputs), "single", 2), "grid")
+})

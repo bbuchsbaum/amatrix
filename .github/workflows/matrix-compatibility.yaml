@@ -26,6 +26,7 @@ on:
       - 'tools/benchmark-matrix-factors.R'
       - 'tools/benchmark-matrix-mixed.R'
       - 'tools/summarize-matrix-core.R'
+      - 'tools/summarize-matrix-setup.R'
       - 'tools/matrix-client/**'
       - 'R/**'
       - 'src/**'
@@ -237,6 +238,9 @@ jobs:
           Rscript --vanilla tools/benchmark-matrix-setup.R --blocks > paired/blocks.csv
           Rscript --vanilla tools/benchmark-matrix-setup.R --single > paired/single.csv
           Rscript --vanilla tools/benchmark-matrix-margins.R > paired/margins.csv
+          for suite in single blocks margins; do
+            Rscript --vanilla tools/summarize-matrix-setup.R "--$suite" "paired/$suite.csv"
+          done
           Rscript --vanilla tools/benchmark-matrix-mixed.R > paired/mixed.csv
           cat paired/mixed.csv
           Rscript --vanilla tools/benchmark-matrix-arithmetic.R > paired/arithmetic.csv

@@ -107,8 +107,10 @@ is subject to the platform safety checks.
 On Apple Silicon, `mlx` workers are enabled by default. Set
 `AMATRIX_BENCHMARK_MLX_WORKERS=0` to disable them. For a specific installed
 build, set `AMATRIX_BENCHMARK_LIBRARY` to its library directory. The worker
-checks that the loaded package matches that path. The default uses the
-source checkout.
+checks that the loaded package matches that path. Set
+`AMATRIX_BENCHMARK_GIT_SHA` to the commit used for that installation.
+Without it, the history records the installed revision as unknown.
+The default uses the source checkout and captures its commit at startup.
 
 Each GPU worker checks native availability before applying benchmark
 overrides. Set `AMATRIX_MLX_PROBE_GPU=0`, `AMATRIX_METAL_PROBE_GPU=0`,

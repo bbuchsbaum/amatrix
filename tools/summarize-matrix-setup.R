@@ -1,0 +1,70 @@
+#!/usr/bin/env Rscript
+# Summarize independent repetitions of one setup or direct S4 benchmark.
+# For example, Rscript tools/summarize-matrix-setup.R --single run{1,2,3}.csv
+summarize_setup <- function(files, suite, rounds = 7L) {
+  grids <- list(
+    single = list(n = c(1L, 4L, 16L, 32L),
+                  op = c("product", "gram", "tgram", "rows", "cols", "row_means", "col_means")),
+    blocks = list(n = c(1L, 4L, 16L), count = c(1L, 2L, 4L, 8L, 16L, 32L)),
+    margins = list(n = c(1L, 4L, 16L, 32L), op = c("rowSums", "colSums", "rowMeans", "colMeans"),
+                   series = c("1", "2", "8", "32", "repeated"))
+  )
+  if (!suite %in% names(grids)) stop("Choose single, blocks or margins")
+  if (!length(files) || anyDuplicated(normalizePath(files, mustWork = TRUE)))
+    stop("Supply each paired file exactly once")
+  if (!is.finite(rounds) || rounds < 1 || rounds != floor(rounds))
+    stop("The number of rounds must be a positive integer")
+  grid <- grids[[suite]]
+  by <- names(grid)
+  grid$round <- seq_len(rounds)
+  metrics <- c("Matrix_us", "amatrix_us", "speedup")
+  read_run <- function(i) {
+    path <- files[i]
+    d <- read.csv(path, stringsAsFactors = FALSE)
+    if (!all(c(names(grid), metrics) %in% names(d)) ||
+        nrow(d) != prod(lengths(grid)) || anyDuplicated(d[names(grid)]) ||
+        !all(vapply(names(grid), function(k) all(d[[k]] %in% grid[[k]]), logical(1))))
+      stop("Incomplete or duplicated grid in ", path)
+    if (!all(vapply(d[metrics], function(x) is.numeric(x) && all(is.finite(x) & x > 0), logical(1))))
+      stop("Invalid timing in ", path)
+    ratio <- d$Matrix_us / d$amatrix_us
+    if (!all(is.finite(ratio)) || !isTRUE(all.equal(d$speedup, ratio, tolerance = 1e-10)))
+      stop("Invalid paired speedup in ", path)
+    d$speedup <- ratio
+    if (suite == "margins" && !"preferred" %in% names(d)) stop("Missing device in ", path)
+    d$device <- if (suite == "margins") d$preferred else if ("enabled" %in% names(d)) d$enabled else "cpu"
+    if (anyNA(d$device) || !is.character(d$device) || any(!nzchar(d$device)))
+      stop("Invalid device in ", path)
+    if ("prepared" %in% names(d)) stop("Prepared functions exclude setup in ", path)
+    d$process <- i
+    d[c(by, "device", "process", metrics)]
+  }
+  runs <- do.call(rbind, lapply(seq_along(files), read_run))
+  if (length(unique(runs$device)) != 1L) stop("Cannot combine different devices")
+  rows <- lapply(split(runs, runs[by], drop = TRUE), function(g) {
+    process_speedup <- tapply(g$speedup, g$process, median)
+    data.frame(g[1L, c(by, "device")],
+               as.list(vapply(g[metrics], median, numeric(1))),
+               wins = sum(g$speedup > 1), rounds = nrow(g),
+               process_wins = sum(process_speedup > 1), processes = length(files))
+  })
+  d <- do.call(rbind, rows)
+  d[do.call(order, d[by]), ]
+}
+
+if (sys.nframe() == 0L) {
+  args <- commandArgs(trailingOnly = TRUE)
+  flags <- startsWith(args, "--")
+  suite <- args[flags & args != "--require-faster"]
+  if (length(suite) != 1L || !suite %in% c("--single", "--blocks", "--margins") || all(flags))
+    stop("Usage: summarize-matrix-setup.R --single|--blocks|--margins [--require-faster] run1.csv [run2.csv ...]")
+  rounds <- if (suite == "--margins") as.numeric(Sys.getenv("AMATRIX_BENCH_ROUNDS", "7")) else 7L
+  d <- summarize_setup(args[!flags], substring(suite, 3), rounds)
+  write.csv(d, row.names = FALSE)
+  message(sprintf(paste("amatrix was faster than Matrix in %d/%d cases (%s, %s).",
+                        "Median %.3fx, minimum %.3fx. %d/%d rounds won."),
+                  sum(d$speedup > 1), nrow(d), suite, d$device[1], median(d$speedup),
+                  min(d$speedup), sum(d$wins), sum(d$rounds)))
+  if ("--require-faster" %in% args && any(d$speedup <= 1))
+    stop("Ties or losses in the reported grid", call. = FALSE)
+}

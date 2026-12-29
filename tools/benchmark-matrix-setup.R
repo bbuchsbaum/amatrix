@@ -215,5 +215,6 @@ if ("--inputs" %in% args) {
   measure <- measure_inputs
 }
 results <- do.call(rbind, lapply(1:7, measure))
+if ("--prepared" %in% args) results$prepared <- TRUE
 if (auto) results$enabled <- device
 write.csv(results, row.names = FALSE)
