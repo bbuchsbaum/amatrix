@@ -88,6 +88,8 @@ test_that("Metal builds the row index once without disturbing column order", {
     expect_length(s@x, nnz)
     amatrix_metal_profile_reset()
     b$sparse_resident_store("rows", s)
+    expect_identical(amatrix_metal_profile()[["sparse_upload_count"]], 0)
+    uploads <- reuses <- numeric()
     for (trans in c(TRUE, FALSE, FALSE, TRUE)) {
       lhs <- if (trans) Matrix::t(s) else s
       width <- if (nnz == 262144L) 33L else 64L
@@ -95,9 +97,12 @@ test_that("Metal builds the row index once without disturbing column order", {
       b$resident_store("rhs", h)
       value <- b$spmm_resident_key("rows", "rhs", "out", trans)
       expect_identical(value, as.matrix(lhs %*% h))
+      uploads <- c(uploads, amatrix_metal_profile()[["sparse_upload_count"]])
+      reuses <- c(reuses, amatrix_metal_profile()[["sparse_upload_reuse_count"]])
     }
-    expect_identical(amatrix_metal_profile()[["sparse_upload_count"]], 2)
-    expect_identical(amatrix_metal_profile()[["sparse_upload_reuse_count"]], 3)
+    # CSC and CSR each upload once, at first use of that orientation.
+    expect_identical(uploads, c(1, 2, 2, 2))
+    expect_identical(reuses, c(0, 0, 1, 2))
   }
 })
 

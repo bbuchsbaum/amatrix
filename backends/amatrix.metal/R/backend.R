@@ -63,6 +63,21 @@
   .amatrix_metal_rhs_width(y)
 }
 
+# Cold sparse products must pay for packing the sparse layout and for
+# transferring the dense input and output. Work grows as nnz * width,
+# dense transfer as (rows + columns) * width. Registering an explicit
+# threshold or keeping the operands on the device bypasses this estimate.
+.amatrix_metal_cold_block <- function(op, x, width, nnz) {
+  if (is.na(width) || width < 64L) return(FALSE)
+  nr <- as.double(nrow(x))
+  nc <- as.double(ncol(x))
+  if (nnz < 48 * (nr + nc)) return(FALSE)
+  # A short inner product cannot amortize a long transposed output.
+  if (op == "crossprod" && nnz < 80 * nc) return(FALSE)
+  if (nnz < 1e6 || (nr < nc && nnz > 512 * nr)) return(width >= 256L)
+  width >= 128L || (nr >= nc && nnz >= 96 * (nr + nc))
+}
+
 amatrix_metal_capabilities <- function() {
   c("matmul", "crossprod", "tcrossprod")
 }
@@ -300,7 +315,7 @@ amatrix_metal_backend <- function() {
   # Cold uploads are expensive. Resident sparse products have separate
   # thresholds and do not pay for a second upload.
   sparse_min_nnz <- c(amatrix.metal.spmv_min_nnz = Inf,
-                      amatrix.metal.spmm_min_nnz = 1000000)
+                      amatrix.metal.spmm_min_nnz = 500000)
   backend <- list(
     capabilities = function() {
       amatrix_metal_capabilities()
@@ -342,7 +357,7 @@ amatrix_metal_backend <- function() {
       # An explicit nnz limit still enables forced small runs.
       override <- getOption(names(sparse_min_nnz)[idx])
       if (!is.null(override)) return(nnz >= override)
-      !is.na(rhs_width) && rhs_width >= 64L && nnz >= sparse_min_nnz[[idx]]
+      nnz >= sparse_min_nnz[[idx]] && .amatrix_metal_cold_block(op, x, rhs_width, nnz)
     },
     matmul = function(x, y) {
       if (inherits(x, "adgCMatrix")) {
@@ -394,6 +409,10 @@ amatrix_metal_backend <- function() {
       as.numeric(value)
     },
     supports_resident = function(op, x, y = NULL) {
+      if (identical(op, "transpose")) {
+        return(inherits(x, "adgeMatrix") && identical(x@precision, "fast") &&
+                 amatrix_metal_is_available())
+      }
       if (!amatrix_metal_is_available() ||
           !inherits(x, "adgCMatrix") ||
           inherits(y, "sparseMatrix") ||

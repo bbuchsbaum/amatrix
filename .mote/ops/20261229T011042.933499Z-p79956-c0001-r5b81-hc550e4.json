@@ -1,0 +1,1 @@
+{"actor":"bbuchsbaum","entity":"bd-01MAZMP3XG2A8XA7SXA555P8RT","kind":"note","note_kind":"note","op":"20261229T011042.933499Z-p79956-c0001-r5b81-hc550e4","text":"Six core and two MLX failures reproduced. Binary sparse products now use each result width, sparse density bucket and thresholds. Unary and sparse pair semantics preserved.","ts":"2026-12-29T01:10:42.933499Z","v":1}

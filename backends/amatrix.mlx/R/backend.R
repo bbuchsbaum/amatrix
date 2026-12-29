@@ -13,7 +13,7 @@ amatrix_mlx_precision_modes <- function() {
   "fast"
 }
 
-.amatrix_mlx_rhs_width <- function(y) {
+.amatrix_mlx_rhs_width <- function(y, op = "matmul") {
   if (is.null(y)) {
     return(NA_integer_)
   }
@@ -27,7 +27,7 @@ amatrix_mlx_precision_modes <- function() {
     return(1L)
   }
 
-  as.integer(dims[[2L]])
+  as.integer(dims[[if (identical(op, "tcrossprod")) 1L else 2L]])
 }
 
 amatrix_mlx_native_available <- function() {
@@ -1145,7 +1145,7 @@ amatrix_mlx_backend <- function() {
         if (!(op %in% c("matmul", "crossprod", "tcrossprod"))) return(FALSE)
         if (op %in% c("crossprod", "tcrossprod") && is.null(y)) return(FALSE)
         nnz <- length(x@x)
-        rhs_width <- .amatrix_mlx_rhs_width(y)
+        rhs_width <- .amatrix_mlx_rhs_width(y, op)
         idx <- if (!is.na(rhs_width) && rhs_width <= 1L) 1L else 2L
         min_nnz <- getOption(names(sparse_min_nnz)[idx], sparse_min_nnz[[idx]])
         return(nnz >= min_nnz)

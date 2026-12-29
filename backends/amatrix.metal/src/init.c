@@ -3,6 +3,7 @@
 #include <R_ext/Rdynload.h>
 
 extern SEXP amatrix_metal_native_available_bridge(void);
+extern void amatrix_metal_clear_sparse(void);
 extern SEXP amatrix_metal_bridge_info_bridge(void);
 extern SEXP amatrix_metal_profile_set_enabled_bridge(SEXP enabled);
 extern SEXP amatrix_metal_profile_reset_bridge(void);
@@ -48,4 +49,8 @@ void R_init_amatrix_metal(DllInfo *dll) {
   amatrix_metal_init_views(dll);
   R_registerRoutines(dll, NULL, call_methods, NULL, NULL);
   R_useDynamicSymbols(dll, FALSE);
+}
+
+void R_unload_amatrix_metal(DllInfo *dll) {
+  amatrix_metal_clear_sparse();
 }

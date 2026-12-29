@@ -126,6 +126,21 @@ static int sparse_cpu(SEXP rule, SEXP obj, SEXP op, SEXP y) {
     return 1;
 }
 
+/* A cold implicit MLX preference can use a second accelerator on a
+ * sufficiently wide dense block. Defer discovery, health checks and the
+ * more detailed transfer estimate to the R planner. */
+static int wide_sparse_product(SEXP state, SEXP sparse, SEXP dense, SEXP op, int right) {
+    if ((op != s_matmul && op != s_crossprod && op != s_tcrossprod) ||
+        !Rf_isS4(dense) ||
+        binding(Rf_getAttrib(sparse, s_finalizer_env), s_auto_spmm) == R_NilValue ||
+        !Rf_inherits(dense, "adgeMatrix")) return 0;
+    SEXP limits = binding(state, s_auto_spmm), dim = Rf_getAttrib(dense, s_Dim);
+    if (TYPEOF(limits) != INTSXP || XLENGTH(limits) < 2 ||
+        TYPEOF(dim) != INTSXP || XLENGTH(dim) != 2) return 0;
+    int axis = right ? (op == s_crossprod) : (op != s_tcrossprod);
+    return INTEGER(dim)[axis] >= INTEGER(limits)[right && XLENGTH(limits) >= 3 ? 2 : 1];
+}
+
 static int same_cold_shape(SEXP shape, SEXP x, SEXP y) {
     if (TYPEOF(shape) != INTSXP || XLENGTH(shape) != 4 || y == R_NilValue) return 0;
     SEXP lhs = Rf_getAttrib(x, s_Dim);
@@ -240,22 +255,14 @@ static int builtin_cpu(SEXP state, SEXP obj, SEXP op, SEXP y, const am_view *a) 
     SEXP policy = Rf_getAttrib(obj, s_policy);
     if (string_value(policy) == name_cpu) return 1;
     if (a->p == R_NilValue && y != R_NilValue && Rf_inherits(y, "adgCMatrix")) {
+        if (wide_sparse_product(state, y, obj, op, 1)) return 0;
         SEXP rule = cold_support(state, registry, Rf_getAttrib(y, s_preferred_backend),
                                  Rf_getAttrib(y, s_policy));
         return sparse_cpu(rule, y, op, obj);
     }
     SEXP rule = cold_support(state, registry, preferred, policy);
     if (a->p != R_NilValue) {
-        /* A wide dense RHS may justify a second accelerator. Only the
-         * planner can activate it and check health and calibration. */
-        if (op == s_matmul && Rf_isS4(y) &&
-            binding(Rf_getAttrib(obj, s_finalizer_env), s_auto_spmm) != R_NilValue &&
-            Rf_inherits(y, "adgeMatrix")) {
-            SEXP limits = binding(state, s_auto_spmm), dim = Rf_getAttrib(y, s_Dim);
-            if (TYPEOF(limits) == INTSXP && XLENGTH(limits) == 2 &&
-                TYPEOF(dim) == INTSXP && XLENGTH(dim) == 2 &&
-                INTEGER(dim)[1] >= INTEGER(limits)[1]) return 0;
-        }
+        if (wide_sparse_product(state, obj, y, op, 0)) return 0;
         return sparse_cpu(rule, obj, op, y);
     }
     return dense_cpu(rule, op, a) || below_limit(state, obj, op, y);
@@ -644,13 +651,15 @@ int am_reference_blas(SEXP state) {
 /* op = 0 (A B), 1 (A' B), 2 (A B'), 3 (v' A). For the last case return
  * A' v as a single row with A's column names. No intermediate matrix or
  * transpose is needed. R handles ambiguous vector promotions. */
-SEXP am_cpu_product(SEXP state, SEXP x, SEXP y, SEXP op) {
+static SEXP cpu_product(SEXP state, SEXP x, SEXP y, SEXP op, int planned) {
     am_view a, b;
     if (TYPEOF(op) != INTSXP || XLENGTH(op) != 1) return R_NilValue;
     int kind = INTEGER(op)[0];
     SEXP ops[] = {s_matmul, s_crossprod, s_tcrossprod, s_crossprod};
+    /* After a CPU decision skip only accelerator selection. The registry,
+     * health, residency and all input validation still apply. */
     if (kind < 0 || kind > 3 || !view(x, &a) ||
-        !builtin_cpu(state, x, ops[kind], y, &a)) return R_NilValue;
+        !builtin_cpu(state, x, ops[kind], y, planned ? NULL : &a)) return R_NilValue;
     int left = kind == 3, ta = kind == 1 || left, tb = kind == 2;
     int m = ta ? a.nc : a.nr, k = ta ? a.nr : a.nc;
     int self = y == R_NilValue;
@@ -735,6 +744,14 @@ SEXP am_cpu_product(SEXP state, SEXP x, SEXP y, SEXP op) {
     SEXP ans = am_cpu_wrap(state, x, data, dims, dn, R_NilValue, R_NilValue);
     UNPROTECT(3);
     return ans;
+}
+
+SEXP am_cpu_product(SEXP state, SEXP x, SEXP y, SEXP op) {
+    return cpu_product(state, x, y, op, 0);
+}
+
+SEXP am_cpu_planned_product(SEXP state, SEXP x, SEXP y, SEXP op) {
+    return cpu_product(state, x, y, op, 1);
 }
 
 static int scalar(SEXP x) {

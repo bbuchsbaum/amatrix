@@ -72,18 +72,25 @@ amatrix_execution_info <- function(
 
 # MLX accelerates dense products, while Metal has a native sparse kernel.
 # Delay discovery of the latter until both the shape and the opt-in match.
-.amatrix_auto_metal_spmm <- function(x, y) {
+.amatrix_auto_metal_spmm <- function(x, y, op, reverse) {
   limits <- .amatrix_state$auto_spmm
+  # For a dense left operand the result or both operands may need an
+  # additional device transpose. Only a wider block pays for that work.
+  min_width <- if (reverse && length(limits) >= 3L) limits[["right_width"]] else limits[["width"]]
   if (is.null(limits) || !inherits(x, "adgCMatrix") ||
       !isTRUE(x@finalizer_env$auto_spmm) || length(x@x) < limits[["nnz"]] ||
       !identical(x@preferred_backend, "mlx") || !identical(x@policy, "auto") ||
       !identical(x@precision, "fast") || !identical(amatrix_default_policy(), "auto") ||
-      !(inherits(y, "dgeMatrix") || (is.matrix(y) && is.numeric(y))) ||
-      ncol(y) < limits[["width"]] || nrow(y) != ncol(x) ||
+      !(inherits(y, "dgeMatrix") || inherits(y, "aTransposeView") ||
+        (is.matrix(y) && is.numeric(y))) ||
+      .amatrix_rhs_width(y, op) < min_width ||
+      (if (op == "tcrossprod") ncol(y) else nrow(y)) !=
+        (if (op == "crossprod") nrow(x) else ncol(x)) ||
       !is.null(getOption("amatrix.mlx.spmm_min_nnz")) ||
       !.amatrix_optional_backends_enabled() || isTRUE(getOption("amatrix.disable_metal")) ||
       identical(Sys.getenv("AMATRIX_METAL_PROBE_GPU"), "0")) return(FALSE)
 
+  if (inherits(y, "aTransposeView")) y <- y@source
   if (inherits(y, "aMatrix")) {
     resident <- .amatrix_live_resident_backend(y)
     if (!is.null(resident) && !identical(resident, "metal")) return(FALSE)
@@ -164,9 +171,23 @@ amatrix_execution_info <- function(
 #'   \code{\link{amatrix_execution_info}}
 #' @export
 amatrix_backend_plan <- function(x, op, y = NULL) {
+  requested <- op
+  reverse <- inherits(y, "adgCMatrix") && inherits(x, "adgeMatrix") &&
+    isTRUE(y@finalizer_env$auto_spmm) && op %in% c("matmul", "crossprod", "tcrossprod") &&
+    identical(x@precision, y@precision) && identical(x@policy, y@policy) &&
+    identical(x@preferred_backend, y@preferred_backend)
+  if (reverse) {
+    # Inspect the same sparse operand and dimensions as the lowered
+    # product. (D S)' = S' D', (D' S)' = S' D and (D S')' = S D'.
+    dense <- x
+    x <- y
+    y <- if (op == "matmul") t(dense) else dense
+    if (op == "matmul") op <- "crossprod"
+  }
   pinned_backend <- .amatrix_live_resident_backend(x)
   preferred <- .amatrix_backend_preference(x, op = op)
-  if (is.null(pinned_backend) && identical(op, "matmul") && .amatrix_auto_metal_spmm(x, y)) {
+  if (is.null(pinned_backend) && op %in% c("matmul", "crossprod", "tcrossprod") &&
+      .amatrix_auto_metal_spmm(x, y, op, reverse)) {
     preferred <- unique(c(setdiff(preferred, "cpu"), "metal", "cpu"))
   }
   sparse_pair <- inherits(x, "adgCMatrix") && inherits(y, "sparseMatrix") &&
@@ -292,7 +313,7 @@ amatrix_backend_plan <- function(x, op, y = NULL) {
   chosen_idx <- match(TRUE, vapply(candidates, function(candidate) isTRUE(candidate$chosen), logical(1)))
 
   list(
-    op = op,
+    op = requested,
     pinned_backend = pinned_backend,
     preferred = preferred,
     requested_precision = x@precision,

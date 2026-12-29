@@ -21,3 +21,17 @@ test_that("cold Metal sparse support accounts for the width of the result", {
   expect_true(b$supports("matmul", x, rep(1, 1000L)))
   expect_true(b$supports("matmul", x, narrow))
 })
+
+test_that("cold sparse products account for packing and rectangular transfers", {
+  ok <- function(op, nr, nc, width, nnz) {
+    .amatrix_metal_cold_block(op, Matrix::sparseMatrix(i = integer(), j = integer(),
+                                                       dims = c(nr, nc)), width, nnz)
+  }
+  expect_true(ok("matmul", 4096, 4096, 64, 1e6))
+  expect_false(ok("matmul", 1024, 4096, 64, 1e6))
+  expect_true(ok("matmul", 1024, 4096, 256, 1e6))
+  expect_false(ok("crossprod", 2048, 16384, 256, 1e6))
+  expect_true(ok("crossprod", 16384, 2048, 256, 1e6))
+  expect_false(ok("tcrossprod", 4096, 4096, 128, 5e5))
+  expect_true(ok("tcrossprod", 4096, 4096, 256, 5e5))
+})

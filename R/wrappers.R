@@ -298,6 +298,8 @@
 
 .amatrix_retarget_for_sparse_rhs <- function(x, y, vector_as = c("row", "col")) {
   stopifnot(inherits(y, "adgCMatrix"))
+  if (inherits(x, "adgeMatrix") && identical(x@preferred_backend, y@preferred_backend) &&
+      identical(x@policy, y@policy) && identical(x@precision, y@precision)) return(x)
   vector_as <- match.arg(vector_as)
 
   if (is.numeric(x) && is.null(dim(x))) {
@@ -329,13 +331,6 @@
   )
 }
 
-.amatrix_transpose_dimnames <- function(dn) {
-  if (is.null(dn) || length(dn) != 2L) {
-    return(list(NULL, NULL))
-  }
-  rev(dn)
-}
-
 .amatrix_transpose_dense_result <- function(value, template) {
   if (inherits(value, "adgeMatrix")) {
     backend_name <- .amatrix_live_resident_backend(value)
@@ -346,26 +341,20 @@
         source <- .amatrix_prepare_resident_arg(value, backend_name, promote_amatrix = FALSE)
         if (!is.null(source)) {
           out_key <- .amatrix_next_resident_key(backend_name)
+          host <- NULL
           ok <- tryCatch(
             {
               backend$transpose_resident(source$key, out_key)
-              TRUE
+              if (!.amatrix_defer_host_active(backend)) host <- backend$resident_materialize(out_key)
+              isTRUE(backend$resident_has(out_key))
             },
-            error = function(e) {
-              try(backend$resident_drop(out_key), silent = TRUE)
-              FALSE
-            }
+            error = function(e) FALSE
           )
           if (ok) {
-            obj <- new_adgeMatrix_deferred(
-              dim = rev(dim(value)),
-              dimnames = .amatrix_transpose_dimnames(value@Dimnames),
-              preferred_backend = template@preferred_backend,
-              policy = template@policy,
-              precision = template@precision
-            )
-            return(.amatrix_bind_resident(obj, backend_name, out_key))
+            result <- list(value = host, backend = backend_name, resident_key = out_key)
+            return(.amatrix_resident_wrap(template, result, out_dim = rev(dim(value))))
           }
+          try(backend$resident_drop(out_key), silent = TRUE)
         }
       }
     }
@@ -377,7 +366,16 @@
 .amatrix_lower_sparse_rhs_matmul <- function(x, y) {
   lhs <- .amatrix_retarget_for_sparse_rhs(x, y, vector_as = "row")
   if (inherits(y, "adgCMatrix")) {
-    choice <- .amatrix_backend_for(y, "matmul", y = lhs)
+    choice <- if (isTRUE(y@finalizer_env$auto_spmm)) {
+      plan <- .amatrix_backend_for(lhs, "matmul", y = y)
+      if (identical(plan$backend, .amatrix_state$builtin_cpu)) {
+        value <- .Call(am_cpu_planned_product, .amatrix_state, lhs, y, 0L)
+        if (!is.null(value)) return(value)
+      }
+      plan
+    } else {
+      .amatrix_backend_for(y, "matmul", y = lhs)
+    }
     resident <- .amatrix_try_dense_sparse_resident_matmul(lhs, y, choice$name)
     if (!is.null(resident)) {
       return(.amatrix_resident_wrap(lhs, resident, out_dim = c(nrow(lhs), ncol(y))))
@@ -991,6 +989,8 @@
 
   choice <- .amatrix_backend_for(x, "matmul", y = y_eff)
   if (identical(choice$backend, .amatrix_state$builtin_cpu)) {
+    value <- .Call(am_cpu_planned_product, .amatrix_state, x, y, 0L)
+    if (!is.null(value)) return(value)
     return(.amatrix_wrap_computed(x, choice$backend$matmul(x, y_eff)))
   }
   resident <- .amatrix_try_resident_matmul(x, y_eff, choice$name)
@@ -1031,6 +1031,10 @@
   }
   choice <- .amatrix_backend_for(x, "crossprod", y = y)
   if (identical(choice$backend, .amatrix_state$builtin_cpu)) {
+    if (!...length()) {
+      value <- .Call(am_cpu_planned_product, .amatrix_state, x, y, 1L)
+      if (!is.null(value)) return(value)
+    }
     return(.amatrix_wrap_computed(x, choice$backend$crossprod(x, y = y, ...)))
   }
   resident <- .amatrix_try_resident_crossprod(x, y, choice$name)
@@ -1075,6 +1079,10 @@
   }
   choice <- .amatrix_backend_for(x, "tcrossprod", y = y)
   if (identical(choice$backend, .amatrix_state$builtin_cpu)) {
+    if (!...length()) {
+      value <- .Call(am_cpu_planned_product, .amatrix_state, x, y, 2L)
+      if (!is.null(value)) return(value)
+    }
     return(.amatrix_wrap_computed(x, choice$backend$tcrossprod(x, y = y, ...)))
   }
   resident <- .amatrix_try_resident_tcrossprod(x, y, choice$name)

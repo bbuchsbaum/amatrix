@@ -796,7 +796,8 @@ amatrix_benchmark_report <- function(baseline_path = file.path("tools", "baselin
   dims
 }
 
-.amatrix_rhs_width <- function(y) {
+.amatrix_rhs_width <- function(y, op = "matmul") {
+  if (identical(op, "tcrossprod") && length(dim(y)) == 2L) return(as.integer(nrow(y)))
   dims <- .amatrix_rhs_dims(y)
   if (is.null(dims)) {
     return(NA_integer_)
@@ -805,11 +806,15 @@ amatrix_benchmark_report <- function(baseline_path = file.path("tools", "baselin
 }
 
 .amatrix_dispatch_signature <- function(x, op, y = NULL) {
-  if (!identical(op, "matmul")) {
+  # A transposed sparse-by-dense product launches the same SpMM kernel.
+  # Unary Gram matrices and sparse pairs have separate implementations.
+  if (!identical(op, "matmul") &&
+      !(op %in% c("crossprod", "tcrossprod") && inherits(x, "adgCMatrix") &&
+        !is.null(y) && !inherits(y, "sparseMatrix"))) {
     return(op)
   }
 
-  width <- .amatrix_rhs_width(y)
+  width <- .amatrix_rhs_width(y, op)
   if (inherits(x, "adgCMatrix")) {
     bucket <- .amatrix_sparse_density_bucket(x)
     if (!is.na(width) && width <= 1L) {
@@ -827,7 +832,7 @@ amatrix_benchmark_report <- function(baseline_path = file.path("tools", "baselin
 
 .amatrix_dispatch_workload <- function(x, op, y = NULL) {
   sig <- .amatrix_dispatch_signature(x, op, y = y)
-  width <- .amatrix_rhs_width(y)
+  width <- .amatrix_rhs_width(y, op)
   width_eff <- if (is.na(width)) 1 else max(1, as.numeric(width))
 
   # Workloads are element counts and routinely exceed .Machine$integer.max

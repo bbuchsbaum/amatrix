@@ -34,6 +34,7 @@ static const R_CallMethodDef call_methods[] = {
   {"am_object_id", (DL_FUNC) &am_object_id, 1},
   {"am_adopt_checked", (DL_FUNC) &am_adopt_checked, 11},
   {"am_cpu_product", (DL_FUNC) &am_cpu_product, 4},
+  {"am_cpu_planned_product", (DL_FUNC) &am_cpu_planned_product, 4},
   {"am_cpu_solve", (DL_FUNC) &am_cpu_solve, 4},
   {"am_cpu_arith", (DL_FUNC) &am_cpu_arith, 4},
   {"am_cpu_reduce", (DL_FUNC) &am_cpu_reduce, 3},

@@ -5,6 +5,7 @@
 // libc++ __locale, seen with the macOS 26 SDK).
 #include <algorithm>
 #include <chrono>
+#include <climits>
 #include <cstring>
 #include <memory>
 #include <string>
@@ -36,9 +37,15 @@ struct SparseEntry {
   int nrow = 0;
   int ncol = 0;
   int nnz = 0;
-  std::vector<double> values;
-  std::vector<int> p;
-  std::vector<int> i;
+  // Ordinary R vectors live as long as the preserved list. Only the
+  // calling R thread creates or releases it. Kernels own separate buffers.
+  SEXP slots = R_NilValue;
+  const double* values;
+  const int* p;
+  const int* i;
+  ~SparseEntry() {
+    if (slots != R_NilValue) R_ReleaseObject(slots);
+  }
 #ifdef HAVE_METAL
   struct Buffers {
     id<MTLBuffer> ptr = nil;
@@ -280,22 +287,54 @@ static void dense_registry_store(const char* key, DenseEntry* entry) {
   dense_registry[key].reset(entry);
 }
 
-static SparseEntry* sparse_entry_from_slots(const char* key,
-                                            const double* values,
-                                            int nnz,
-                                            const int* p,
-                                            int np,
-                                            const int* i,
-                                            int nrow,
-                                            int ncol) {
+// Hold a reference to each slot, not the wrapper and its finalizer. R
+// copies shared vectors on modification. ALTREP providers need not keep
+// their data pointer stable across calls, so snapshot those slots once.
+static SEXP stable_slot(SEXP x) {
+  if (!ALTREP(x)) return x;
+  R_xlen_t n = XLENGTH(x);
+  SEXP copy = PROTECT(allocVector(TYPEOF(x), n));
+  if (n && TYPEOF(x) == INTSXP) std::memcpy(INTEGER(copy), INTEGER_RO(x), n * sizeof(int));
+  if (n && TYPEOF(x) == REALSXP) std::memcpy(REAL(copy), REAL_RO(x), n * sizeof(double));
+  UNPROTECT(1);
+  return copy;
+}
+
+static SparseEntry* sparse_entry_from_slots(const char* key, SEXP values_r, SEXP p_r,
+                                            SEXP i_r, SEXP dim_r, bool resident) {
+  const int nrow = INTEGER_RO(dim_r)[0], ncol = INTEGER_RO(dim_r)[1];
+  if (nrow < 0 || ncol < 0 || XLENGTH(p_r) != (R_xlen_t)ncol + 1 ||
+      XLENGTH(values_r) > INT_MAX || XLENGTH(i_r) != XLENGTH(values_r))
+    Rf_error("invalid sparse slot lengths");
+  const int nnz = LENGTH(values_r);
+  SEXP slots = R_NilValue;
+  if (resident) {
+    slots = PROTECT(allocVector(VECSXP, 3));
+    SET_VECTOR_ELT(slots, 0, stable_slot(values_r));
+    SET_VECTOR_ELT(slots, 1, stable_slot(p_r));
+    SET_VECTOR_ELT(slots, 2, stable_slot(i_r));
+    values_r = VECTOR_ELT(slots, 0);
+    p_r = VECTOR_ELT(slots, 1);
+    i_r = VECTOR_ELT(slots, 2);
+  }
+  const int* p = INTEGER_RO(p_r);
+  const int* i = INTEGER_RO(i_r);
+  const double* values = REAL_RO(values_r);
+  int bad = p[0] != 0 || p[ncol] != nnz;
+  for (int col = 0; col < ncol; ++col) bad |= p[col] > p[col + 1];
+  for (int j = 0; j < nnz; ++j) bad |= (unsigned)i[j] >= (unsigned)nrow;
+  if (bad) Rf_error("invalid sparse column pointers or row indices");
+  if (resident) R_PreserveObject(slots);
   SparseEntry* entry = new SparseEntry();
   entry->key = key;
   entry->nrow = nrow;
   entry->ncol = ncol;
   entry->nnz = nnz;
-  entry->values.assign(values, values + nnz);
-  entry->p.assign(p, p + np);
-  entry->i.assign(i, i + nnz);
+  entry->values = values;
+  entry->p = p;
+  entry->i = i;
+  entry->slots = slots;
+  if (resident) UNPROTECT(1);
 
   return entry;
 }
@@ -613,8 +652,8 @@ static bool sparse_entry_upload_buffers(SparseEntry* entry, bool use_csc) {
   int* idx = static_cast<int*>([b.idx contents]);
   float* values = static_cast<float*>([b.values contents]);
   if (use_csc) {
-    std::memcpy(ptr, entry->p.data(), (outer + 1) * sizeof(int));
-    std::memcpy(idx, entry->i.data(), nnz * sizeof(int));
+    std::memcpy(ptr, entry->p, (outer + 1) * sizeof(int));
+    std::memcpy(idx, entry->i, nnz * sizeof(int));
     for (size_t j = 0; j < nnz; ++j) values[j] = (float)entry->values[j];
   } else {
     build_row_index(*entry, ptr, idx, values);
@@ -925,9 +964,9 @@ static DenseEntry* sparse_spmm_host_entry(const char* out_key,
   DenseEntry* out = dense_entry_alloc(out_key, out_nrow, dense->ncol, true);
   std::vector<double> out_col_major((size_t) out_nrow * (size_t) dense->ncol);
   spmm_cpu_compute(out_col_major.data(),
-                   sparse->values.data(),
-                   sparse->i.data(),
-                   sparse->p.data(),
+                   sparse->values,
+                   sparse->i,
+                   sparse->p,
                    sparse->nrow,
                    sparse->ncol,
                    b_col_major.data(),
@@ -1073,6 +1112,11 @@ static SEXP make_profile_info() {
 
 }  // namespace
 
+extern "C" void amatrix_metal_clear_sparse(void) {
+  for (auto& pair : sparse_registry) delete pair.second;
+  sparse_registry.clear();
+}
+
 extern "C" SEXP amatrix_metal_native_available_bridge(void) {
 #ifdef HAVE_METAL
   return ScalarLogical(metal_runtime_ready() ? 1 : 0);
@@ -1109,22 +1153,8 @@ extern "C" SEXP amatrix_metal_sparse_store_bridge(SEXP key_r, SEXP values_r, SEX
   }
 
   const char* key = CHAR(asChar(key_r));
-  SparseEntry* entry = sparse_entry_from_slots(
-    key,
-    REAL_RO(values_r),
-    LENGTH(values_r),
-    INTEGER(p_r),
-    LENGTH(p_r),
-    INTEGER(i_r),
-    INTEGER(dim_r)[0],
-    INTEGER(dim_r)[1]
-  );
-
-#ifdef HAVE_METAL
-  if (metal_runtime_ready()) {
-    sparse_entry_upload_buffers(entry, true);
-  }
-#endif
+  // Wait for the first product to tell us whether to upload CSR or CSC.
+  SparseEntry* entry = sparse_entry_from_slots(key, values_r, p_r, i_r, dim_r, true);
 
   sparse_registry_drop(key);
   sparse_registry[std::string(key)] = entry;
@@ -1225,16 +1255,7 @@ extern "C" SEXP amatrix_metal_spmm_bridge(SEXP values_r, SEXP p_r, SEXP i_r, SEX
   if (Rf_nrows(b_r) != INTEGER(dim_r)[trans_lhs ? 0 : 1]) {
     Rf_error("spmm: dimension mismatch");
   }
-  SparseEntry* entry = sparse_entry_from_slots(
-    "bridge",
-    REAL_RO(values_r),
-    LENGTH(values_r),
-    INTEGER(p_r),
-    LENGTH(p_r),
-    INTEGER(i_r),
-    INTEGER(dim_r)[0],
-    INTEGER(dim_r)[1]
-  );
+  SparseEntry* entry = sparse_entry_from_slots("bridge", values_r, p_r, i_r, dim_r, false);
 
   SEXP out = PROTECT(sparse_spmm_direct(entry, b_r, trans_lhs));
   delete entry;

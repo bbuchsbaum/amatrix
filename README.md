@@ -148,14 +148,17 @@ If no accelerator backend is available, the same code still runs on CPU.
 Use `with_amatrix(precision = "fast", wrap = TRUE, code = {...})` for a
 single calculation or call `amatrix_use_gpu()` once for new wrapped
 objects throughout a session. On Apple Silicon with MLX and Metal installed,
-MLX can run dense products and Metal can run sparse-by-dense products.
-When amatrix selects MLX, it probes Metal on demand for sparse inputs with
-at least one million stored entries and at least 64 output columns. A specific
-backend request, a disabled driver or a live device binding takes priority.
+MLX can run dense products and Metal can handle a sparse operand on either
+side of `%*%`, `crossprod()` or `tcrossprod()`. If amatrix selected MLX
+automatically, it only considers Metal once the sparse input has at least
+500,000 stored entries. The dense block needs at least 64 columns after
+transposition, or 512 rows for a dense left operand. The final choice
+depends on the dimensions, transfer costs and any local calibration.
+An explicit backend, a disabled driver or a live device binding takes priority.
 Check `amatrix_backend_plan(X, "matmul", Y)` before the call and
 `amatrix_residency_info(result)` afterwards.
 
-MLX can keep intermediate results on device until R reads the values.
+MLX and Metal can keep intermediate results on device until R reads the values.
 `options(amatrix.defer_host = FALSE)` requests eager downloads. After an
 in-place write through a resident handle, read the updated object with
 `as.matrix()` or `amatrix_materialize_host()`. A raw slot can still contain
