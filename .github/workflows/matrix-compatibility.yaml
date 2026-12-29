@@ -17,6 +17,7 @@ on:
       - '.github/workflows/macos-r-packages.sh'
       - '.github/workflows/matrix-r-version.sh'
       - 'tools/check-matrix-compatibility.R'
+      - 'tools/check-matrix-reductions.R'
       - 'tools/check-matrix-runtime.R'
       - 'tools/benchmark-matrix-core.R'
       - 'tools/benchmark-matrix-margins.R'
@@ -212,6 +213,8 @@ jobs:
         run: R CMD INSTALL --preclean .
       - name: Compare installed packages in clean sessions
         run: Rscript --vanilla tools/check-matrix-compatibility.R
+      - name: Compare dense and sparse reductions with the selected Matrix
+        run: Rscript --vanilla tools/check-matrix-reductions.R
       - name: Load the same amatrix build with R's bundled Matrix
         run: Rscript --vanilla tools/check-matrix-runtime.R
       # Measure only on request. The shared runners test correctness and
