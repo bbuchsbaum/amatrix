@@ -373,9 +373,22 @@ local({
     stopifnot(identical(inspect(f), reference(amatrix_materialize_host(f))))
   }
   f <- am_chol_factor(x)
+  t <- 3L  # A value in the caller must not mask a callable transpose.
   stopifnot(identical(with_amatrix(keep_classes = TRUE, code = {
-    list(diag(f), rowSums(f), isTriangular(object = f, upper = TRUE))
-  }), list(diag(ch), rowSums(ch), isTriangular(object = ch, upper = TRUE))))
+    list(diag(f), rowSums(f), isTriangular(object = f, upper = TRUE),
+         t, t(f), f[, 2L, drop = FALSE], f * 2, x - f)
+  }), list(diag(ch), rowSums(ch), isTriangular(object = ch, upper = TRUE),
+           3L, Matrix::t(ch), ch[, 2L, drop = FALSE], ch * 2, a - ch)))
+  q <- am_qr(x)
+  stopifnot(identical(with_amatrix(keep_classes = TRUE, code = q[]),
+                      amatrix_materialize_host(q)[]))
+  extract <- with_amatrix(keep_classes = TRUE, code = {
+    function(v) list(v[, 1L, drop = FALSE], -v, v * 2, v + v)
+  })
+  for (v in list(x, adgCMatrix(a, mode = "exact"))) {
+    m <- amatrix_materialize_host(v)
+    stopifnot(identical(extract(v), list(m[, 1L, drop = FALSE], -m, m * 2, m + m)))
+  }
 })
 message("Specialized factor classes, options and diagnostics matched Matrix")
 

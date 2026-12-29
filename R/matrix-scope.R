@@ -142,19 +142,23 @@
     rowMeans = .amatrix_matrix_margin(Matrix::rowMeans, 2L, route),
     colMeans = .amatrix_matrix_margin(Matrix::colMeans, 3L, route),
     `+` = function(e1, e2) {
-      if (missing(e2)) return(+e1)
+      if (missing(e2)) return(+.amatrix_plain_input(e1))
       value <- .Call(am_matrix_arith, .amatrix_state, e1, e2, "+", route)
       if (is.list(value)) value <- .amatrix_matrix_compute(route, e1, e2, "+")
       if (!is.null(value)) return(value)
+      if (is.object(e1)) e1 <- .amatrix_plain_input(e1)
+      if (is.object(e2)) e2 <- .amatrix_plain_input(e2)
       empty <- .amatrix_empty_csc_sum(e1, e2)
       if (!is.null(empty)) return(empty)
       e1 + e2
     },
     `-` = function(e1, e2) {
-      if (missing(e2)) return(-e1)
+      if (missing(e2)) return(-.amatrix_plain_input(e1))
       value <- .Call(am_matrix_arith, .amatrix_state, e1, e2, "-", route)
       if (is.list(value)) value <- .amatrix_matrix_compute(route, e1, e2, "-")
       if (!is.null(value)) return(value)
+      if (is.object(e1)) e1 <- .amatrix_plain_input(e1)
+      if (is.object(e2)) e2 <- .amatrix_plain_input(e2)
       empty <- .amatrix_empty_csc_sum(e1, e2)
       if (!is.null(empty)) return(empty)
       e1 - e2
@@ -163,12 +167,16 @@
       value <- .Call(am_matrix_arith, .amatrix_state, e1, e2, "*", route)
       if (is.list(value)) value <- .amatrix_matrix_compute(route, e1, e2, "*")
       if (!is.null(value)) return(value)
+      if (is.object(e1)) e1 <- .amatrix_plain_input(e1)
+      if (is.object(e2)) e2 <- .amatrix_plain_input(e2)
       e1 * e2
     },
     `/` = function(e1, e2) {
       value <- .Call(am_matrix_arith, .amatrix_state, e1, e2, "/", route)
       if (is.list(value)) value <- .amatrix_matrix_compute(route, e1, e2, "/")
       if (!is.null(value)) return(value)
+      if (is.object(e1)) e1 <- .amatrix_plain_input(e1)
+      if (is.object(e2)) e2 <- .amatrix_plain_input(e2)
       e1 / e2
     },
     `[` = .amatrix_matrix_bracket,
@@ -326,10 +334,11 @@
 
 .amatrix_matrix_bracket <- function(x, ..., drop = TRUE) {
   if (isS4(x) && ...length() == 2L && missing(..1) && !missing(..2) &&
-      identical(class(x), .amatrix_dge_class)) {
+      (identical(class(x), .amatrix_dge_class) || inherits(x, "adgeMatrix"))) {
     value <- .Call(am_matrix_columns, .amatrix_state, x, ..2, drop)
     if (!is.null(value)) return(value)
   }
+  if (is.object(x)) x <- .amatrix_plain_input(x)
   if (missing(drop)) x[...] else x[..., drop = drop]
 }
 

@@ -361,11 +361,14 @@ static inline int matrix_slots(SEXP obj, am_view *v, int sparse) {
     return p[0] == 0 && p[v->nc] == XLENGTH(v->i);
 }
 
-static int view(SEXP obj, am_view *v) {
+static int wrapped_slots(SEXP obj, am_view *v) {
     if (!Rf_isS4(obj)) return 0;
     SEXP cls = string_value(Rf_getAttrib(obj, R_ClassSymbol));
     int sparse = cls == cls_sparse;
-    if (!sparse && cls != cls_dense) return 0;
+    return (sparse || cls == cls_dense) && matrix_slots(obj, v, sparse);
+}
+
+static int current_host(SEXP obj) {
     SEXP env = Rf_getAttrib(obj, s_finalizer_env);
     if (TYPEOF(env) != ENVSXP ||
         (R_existsVarInFrame(env, s_host_deferred) && binding(env, s_host_deferred) != R_NilValue)) return 0;
@@ -375,7 +378,11 @@ static int view(SEXP obj, am_view *v) {
         SEXP cache = binding(env, s_cache_state);
         if (cache != R_NilValue && Rf_asLogical(binding(cache, s_modified)) == TRUE) return 0;
     }
-    return matrix_slots(obj, v, sparse);
+    return 1;
+}
+
+static int view(SEXP obj, am_view *v) {
+    return wrapped_slots(obj, v) && current_host(obj);
 }
 
 /* Only the opt-in, class-preserving scope can accelerate two unwrapped
@@ -1339,8 +1346,12 @@ static SEXP cpu_arith(SEXP state, SEXP x, SEXP y, SEXP op, SEXP route) {
     SEXP obj = reverse ? y : x;
     SEXP rhs = reverse ? x : y;
     am_view a, b;
+    int wrapped = 0, other_wrapped = 0;
     if (plain) {
-        if (!matrix_view(obj, &a)) return R_NilValue;
+        if (!matrix_view(obj, &a)) {
+            if (!wrapped_slots(obj, &a)) return R_NilValue;
+            wrapped = 1;
+        }
     } else if (!view(obj, &a) || !builtin_cpu(state, obj, s_ewise, rhs, &a)) return R_NilValue;
     if (!am_valid_csc(&a)) return R_NilValue;
     SEXP second = R_NilValue;
@@ -1351,12 +1362,24 @@ static SEXP cpu_arith(SEXP state, SEXP x, SEXP y, SEXP op, SEXP route) {
         if (a.p != R_NilValue && name[0] != '*' &&
             !(name[0] == '/' && !reverse && s != 0)) return R_NilValue;
     } else {
-        if (a.p != R_NilValue || !Rf_isS4(rhs) || !(plain ? matrix_view(rhs, &b) : view(rhs, &b)) ||
-            b.p != R_NilValue || a.nr != b.nr || a.nc != b.nc ||
+        if (a.p != R_NilValue || !Rf_isS4(rhs)) return R_NilValue;
+        if (plain) {
+            if (!matrix_view(rhs, &b)) {
+                if (!wrapped_slots(rhs, &b)) return R_NilValue;
+                other_wrapped = 1;
+            }
+        } else if (!view(rhs, &b)) return R_NilValue;
+        if (b.p != R_NilValue || a.nr != b.nr || a.nc != b.nc ||
             !R_compute_identical(a.names, b.names, 0)) return R_NilValue;
         second = b.data;
     }
-    if (plain && !matrix_cpu(state, route, obj, rhs, s_ewise, &a)) return route;
+    if (wrapped || other_wrapped) {
+        /* Existing inputs retain their policy and device binding. Delay
+         * reading either data slot until both host copies are current. */
+        if ((wrapped && !current_host(obj)) || (other_wrapped && !current_host(rhs)) ||
+            !(wrapped ? builtin_cpu(state, obj, s_ewise, rhs, &a)
+                      : builtin_cpu(state, rhs, s_ewise, obj, &b))) return route;
+    } else if (plain && !matrix_cpu(state, route, obj, rhs, s_ewise, &a)) return route;
     /* Request pointers only after choosing the host. Both operands may
      * be unread results that the device can consume without a transfer. */
     const double *u = REAL_RO(a.data), *v = second == R_NilValue ? NULL : REAL_RO(second);
@@ -1927,7 +1950,7 @@ static SEXP cpu_columns(SEXP state, SEXP x, SEXP j, SEXP drop, int plain) {
     if (TYPEOF(j) != INTSXP || Rf_isObject(j) || XLENGTH(j) > INT_MAX ||
         Rf_getAttrib(j, R_DimSymbol) != R_NilValue ||
         TYPEOF(drop) != LGLSXP || XLENGTH(drop) != 1 || LOGICAL(drop)[0] == NA_LOGICAL ||
-        !(plain ? matrix_view(x, &a) :
+        !((plain && matrix_view(x, &a)) ||
           (builtin_cpu(state, x, R_NilValue, R_NilValue, NULL) && view(x, &a))) ||
         a.p != R_NilValue ||
         VECTOR_ELT(a.names, 1) != R_NilValue || Rf_getAttrib(a.names, R_NamesSymbol) != R_NilValue)

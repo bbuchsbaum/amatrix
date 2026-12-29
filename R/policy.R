@@ -438,11 +438,14 @@ with_amatrix <- function(policy = NULL, precision = NULL, code, wrap = FALSE,
   if (!is.null(inputs))
     values <- .amatrix_named_inputs(inputs, caller)
   if (!is.null(locals)) {
-    env <- list2env(scope, parent = caller, hash = FALSE)
+    # Function lookup skips ordinary values. A data variable called t
+    # must remain visible even when t(x) needs the block's transpose.
+    fallback <- if (any(locals == 1L)) new.env(parent = caller, hash = FALSE) else caller
+    env <- list2env(scope, parent = fallback, hash = FALSE)
     # Leave active bindings (2) in their original environment so that
     # successive uses of the same name still perform separate reads.
     for (i in which(locals == 1L | locals == 3L))
-      .amatrix_delay_binding(keys[[i]], locals[[i]] == 3L, bindings, keep_classes, env)
+      .amatrix_delay_binding(keys[[i]], locals[[i]] == 3L, bindings, keep_classes, env, caller)
     if (!is.null(inputs)) env <- list2env(values, parent = env, hash = FALSE)
     return(eval(substitute(code), envir = env))
   }
@@ -450,24 +453,33 @@ with_amatrix <- function(policy = NULL, precision = NULL, code, wrap = FALSE,
   eval(substitute(code), envir = scope, enclos = caller)
 }
 
-.amatrix_delay_binding <- function(key, input, bindings, keep_classes, env) {
+.amatrix_delay_binding <- function(key, input, bindings, keep_classes, env, caller) {
   # Capture the name before the loop advances. A named input occupies
   # the child frame, so look above its source for the function.
   force(key)
-  where <- parent.env(env)
+  where <- caller
   if (input) {
     while (!identical(where, emptyenv()) && !exists(key, envir = where, inherits = FALSE))
       where <- parent.env(where)
     if (!identical(where, emptyenv())) where <- parent.env(where)
   }
-  delayedAssign(key, {
-    fn <- get0(key, envir = where, mode = if (input) "function" else "any", inherits = TRUE)
+  resolve <- function(mode) {
+    fn <- get0(key, envir = where, mode = mode, inherits = TRUE)
     if (is.function(fn) && (identical(fn, bindings$original[[key]]) ||
                             identical(fn, baseenv()[[key]]) ||
                             (keep_classes && .amatrix_inherited_operator(key, fn))))
       bindings$local[[key]]
     else fn
-  }, assign.env = env)
+  }
+  delayedAssign(key, resolve(if (input) "function" else "any"), assign.env = env)
+  if (!input) {
+    # Only reached for calls when the nearer promise yielded data. A
+    # callable binding further up can itself be active, so read it afresh.
+    makeActiveBinding(key, function(value) {
+      if (!missing(value)) return(assign(key, value, envir = where, inherits = TRUE))
+      resolve("function")
+    }, parent.env(env))
+  }
 }
 
 # Resolve all promises and active bindings once, before choosing a device.
