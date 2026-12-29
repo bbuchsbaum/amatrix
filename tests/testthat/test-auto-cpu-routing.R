@@ -226,6 +226,13 @@ test_that("faster MLX transfers lower the crossover only when supported", {
       expect_false(ok(x, op = "crossprod"))
       expect_true(ok(g, op = "crossprod"))
       expect_true(ok(g, op = "tcrossprod"))
+      wide <- operand(1536L)
+      expect_false(ok(wide, operand(1536L, 320L)))
+      expect_true(ok(wide, operand(1536L, 384L)))
+      expect_false(ok(wide, operand(1536L, 416L)))
+      rectangle <- operand(1408L, 1536L)
+      expect_false(ok(rectangle, operand(1536L, 512L)))
+      expect_true(ok(rectangle, operand(1536L, 544L)))
       # Inputs alone do not establish that a launch can pay for itself.
       expect_false(ok(x, operand(1024L, 1L)))
       # More work than the aligned 1024-square case, but an uneven last tile.

@@ -1,0 +1,1 @@
+{"actor":"bbuchsbaum","entity":"bd-01MAZHM6A2XSV47VAEDNFRWZ36","kind":"note","note_kind":"note","op":"20261229T001418.979141Z-p47351-c0001-ra9f3-h3f2a91","text":"Reproduced acceptance of oversized RHS both ways. Validate resident rank and rows before execution. 264/264 MLX checks passed with native GPU enabled.","ts":"2026-12-29T00:14:18.979141Z","v":1}

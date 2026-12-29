@@ -603,48 +603,59 @@
   bound
 }
 
-.amatrix_try_resident_matmul <- function(x, y, backend_name) {
-  backend <- .amatrix_get_backend(backend_name)
-
-  # Sparse resident path: LHS is adgCMatrix with spmm_resident support
-  if (inherits(x, "adgCMatrix")) {
-    if (!.amatrix_backend_supports_resident_op(backend, "matmul", x = x, y = y)) {
-      return(NULL)
+# A sparse product can consume the dense operand by key or from the
+# host. Keep temporary inputs alive through the retry, and never publish
+# a key for a partial or failed output. A successful deferred operation
+# returns NULL with a live output key.
+.amatrix_try_resident_spmm <- function(x, y, backend_name, backend, op) {
+  if (!.amatrix_backend_supports_resident_op(backend, op, x = x, y = y)) return(NULL)
+  trans_lhs <- op == "crossprod"
+  trans_rhs <- op == "tcrossprod"
+  lhs <- .amatrix_prepare_resident_arg(x, backend_name)
+  rhs <- out_key <- NULL
+  on.exit({
+    if (!is.null(out_key)) .amatrix_release_resident_key(backend_name, out_key)
+    if (isTRUE(lhs$temporary) || isTRUE(rhs$temporary)) {
+      .amatrix_cleanup_temp_resident_safe(list(lhs, rhs), backend_name)
     }
-    lhs <- .amatrix_prepare_resident_arg(x, backend_name, promote_amatrix = TRUE)
-    if (is.null(lhs) || !isTRUE(lhs$sparse)) return(NULL)
+  }, add = TRUE)
+  if (!isTRUE(lhs$sparse)) return(NULL)
 
-    if (is.function(backend$spmm_resident_key)) {
-      rhs <- .amatrix_prepare_resident_arg(y, backend_name, promote_amatrix = TRUE)
-      if (!is.null(rhs) && !isTRUE(rhs$sparse)) {
-        defer <- .amatrix_defer_host_active()
-        out_key <- .amatrix_next_resident_key(backend_name)
-        ok <- FALSE
-        value <- tryCatch(
-          {
-            ok <- TRUE
-            backend$spmm_resident_key(lhs$key, rhs$key, out_key, trans_lhs = FALSE, defer = defer)
-          },
-          error = function(e) {
-            try(backend$resident_drop(out_key), silent = TRUE)
-            NULL
-          }
-        )
-        .amatrix_cleanup_temp_resident(list(rhs), backend_name)
-        if (isTRUE(ok)) {
-          return(list(value = value, backend = backend_name, resident_key = out_key))
-        }
-      } else {
-        .amatrix_cleanup_temp_resident(list(rhs), backend_name)
+  if (is.function(backend$spmm_resident_key)) {
+    rhs <- .amatrix_prepare_resident_arg(if (trans_rhs) am_transpose(y) else y, backend_name)
+    if (!is.null(rhs) && !isTRUE(rhs$sparse)) {
+      defer <- .amatrix_defer_host_active(backend)
+      out_key <- .amatrix_next_resident_key(backend_name)
+      ok <- tryCatch({
+        value <- backend$spmm_resident_key(lhs$key, rhs$key, out_key,
+                                           trans_lhs = trans_lhs, defer = defer)
+        (!is.null(value) || defer) && isTRUE(backend$resident_has(out_key))
+      }, error = function(e) FALSE)
+      if (ok) {
+        result <- list(value = value, backend = backend_name, resident_key = out_key)
+        out_key <- NULL
+        return(result)
       }
     }
+  }
 
-    if (is.function(backend$spmm_resident)) {
-      rhs_mat <- if (is.matrix(y)) y else as.matrix(.amatrix_host_arg(y))
-      if (!is.double(rhs_mat)) storage.mode(rhs_mat) <- "double"
-      value <- backend$spmm_resident(lhs$key, rhs_mat, trans_lhs = FALSE)
+  if (is.function(backend$spmm_resident)) {
+    host <- if (is.matrix(y)) y else as.matrix(.amatrix_host_arg(y))
+    if (!is.double(host)) storage.mode(host) <- "double"
+    if (trans_rhs) host <- t(host)
+    value <- tryCatch(backend$spmm_resident(lhs$key, host, trans_lhs = trans_lhs),
+                      error = function(e) NULL)
+    if (!is.null(value)) {
       return(list(value = value, backend = NULL, resident_key = NULL, host_only = TRUE))
     }
+  }
+  NULL
+}
+
+.amatrix_try_resident_matmul <- function(x, y, backend_name) {
+  backend <- .amatrix_get_backend(backend_name)
+  if (inherits(x, "adgCMatrix")) {
+    return(.amatrix_try_resident_spmm(x, y, backend_name, backend, "matmul"))
   }
 
   if (!.amatrix_backend_supports_resident_op(backend, "matmul", x = x, y = y)) {
@@ -724,48 +735,8 @@
 
 .amatrix_try_resident_crossprod <- function(x, y, backend_name) {
   backend <- .amatrix_get_backend(backend_name)
-
-  # Sparse resident path: crossprod(X, Y) = t(X) %*% Y → spmm_resident with trans_lhs=TRUE
   if (inherits(x, "adgCMatrix") && !is.null(y)) {
-    if (!.amatrix_backend_supports_resident_op(backend, "crossprod", x = x, y = y)) {
-      return(NULL)
-    }
-    lhs <- .amatrix_prepare_resident_arg(x, backend_name, promote_amatrix = TRUE)
-    if (is.null(lhs) || !isTRUE(lhs$sparse)) return(NULL)
-
-    if (is.function(backend$spmm_resident_key)) {
-      rhs <- .amatrix_prepare_resident_arg(y, backend_name, promote_amatrix = TRUE)
-      if (!is.null(rhs) && !isTRUE(rhs$sparse)) {
-        defer <- .amatrix_defer_host_active()
-        out_key <- .amatrix_next_resident_key(backend_name)
-        release_output <- TRUE
-        on.exit({
-          if (release_output) {
-            .amatrix_release_resident_key(backend_name, out_key)
-          }
-          .amatrix_cleanup_temp_resident_safe(list(lhs, rhs), backend_name)
-        }, add = TRUE)
-        value <- tryCatch(
-          backend$spmm_resident_key(lhs$key, rhs$key, out_key, trans_lhs = TRUE, defer = defer),
-          error = function(e) NULL
-        )
-        if (!is.null(value)) {
-          release_output <- FALSE
-          return(list(value = value, backend = backend_name, resident_key = out_key))
-        }
-      } else {
-        .amatrix_cleanup_temp_resident(list(lhs, rhs), backend_name)
-      }
-    }
-
-    if (is.function(backend$spmm_resident)) {
-      rhs_mat <- if (is.matrix(y)) y else as.matrix(.amatrix_host_arg(y))
-      if (!is.double(rhs_mat)) storage.mode(rhs_mat) <- "double"
-      value <- backend$spmm_resident(lhs$key, rhs_mat, trans_lhs = TRUE)
-      return(list(value = value, backend = NULL, resident_key = NULL, host_only = TRUE))
-    }
-
-    .amatrix_cleanup_temp_resident(list(lhs), backend_name)
+    return(.amatrix_try_resident_spmm(x, y, backend_name, backend, "crossprod"))
   }
 
   if (!.amatrix_backend_supports_resident_op(backend, "crossprod", x = x, y = y)) {
@@ -807,49 +778,8 @@
 
 .amatrix_try_resident_tcrossprod <- function(x, y, backend_name) {
   backend <- .amatrix_get_backend(backend_name)
-
-  # Sparse resident path: tcrossprod(X, Y) = X %*% t(Y) → spmm_resident with
-  # the dense RHS transposed on the host side.
   if (inherits(x, "adgCMatrix") && !is.null(y)) {
-    if (!.amatrix_backend_supports_resident_op(backend, "tcrossprod", x = x, y = y)) {
-      return(NULL)
-    }
-    lhs <- .amatrix_prepare_resident_arg(x, backend_name, promote_amatrix = TRUE)
-    if (is.null(lhs) || !isTRUE(lhs$sparse)) return(NULL)
-
-    if (is.function(backend$spmm_resident_key)) {
-      rhs_t <- .amatrix_prepare_resident_arg(am_transpose(y), backend_name, promote_amatrix = TRUE)
-      if (!is.null(rhs_t) && !isTRUE(rhs_t$sparse)) {
-        defer <- .amatrix_defer_host_active()
-        out_key <- .amatrix_next_resident_key(backend_name)
-        release_output <- TRUE
-        on.exit({
-          if (release_output) {
-            .amatrix_release_resident_key(backend_name, out_key)
-          }
-          .amatrix_cleanup_temp_resident_safe(list(lhs, rhs_t), backend_name)
-        }, add = TRUE)
-        value <- tryCatch(
-          backend$spmm_resident_key(lhs$key, rhs_t$key, out_key, trans_lhs = FALSE, defer = defer),
-          error = function(e) NULL
-        )
-        if (!is.null(value)) {
-          release_output <- FALSE
-          return(list(value = value, backend = backend_name, resident_key = out_key))
-        }
-      } else {
-        .amatrix_cleanup_temp_resident(list(lhs, rhs_t), backend_name)
-      }
-    }
-
-    if (is.function(backend$spmm_resident)) {
-      rhs_mat <- if (is.matrix(y)) y else as.matrix(.amatrix_host_arg(y))
-      if (!is.double(rhs_mat)) storage.mode(rhs_mat) <- "double"
-      value <- backend$spmm_resident(lhs$key, t(rhs_mat), trans_lhs = FALSE)
-      return(list(value = value, backend = NULL, resident_key = NULL, host_only = TRUE))
-    }
-
-    .amatrix_cleanup_temp_resident(list(lhs), backend_name)
+    return(.amatrix_try_resident_spmm(x, y, backend_name, backend, "tcrossprod"))
   }
 
   if (!.amatrix_backend_supports_resident_op(backend, "tcrossprod", x = x, y = y)) {

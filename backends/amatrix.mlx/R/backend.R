@@ -179,13 +179,14 @@ amatrix_mlx_spmm <- function(x_sp, y, trans_lhs = FALSE) {
         PACKAGE = "amatrix.mlx")
 }
 
-amatrix_mlx_spmm_resident_key <- function(sp_key, y_key, out_key, trans_lhs = FALSE) {
+amatrix_mlx_spmm_resident_key <- function(sp_key, y_key, out_key, trans_lhs = FALSE, defer = FALSE) {
   .Call(
-    "amatrix_mlx_spmm_resident_key_bridge",
+    "amatrix_mlx_spmm_resident_key_opts_bridge",
     as.character(sp_key),
     as.character(y_key),
     as.character(out_key),
     as.logical(trans_lhs),
+    as.logical(defer),
     PACKAGE = "amatrix.mlx"
   )
 }
@@ -1404,7 +1405,7 @@ amatrix_mlx_backend <- function() {
             PACKAGE = "amatrix.mlx")
     },
     spmm_resident_key = function(sp_key, y_key, out_key, trans_lhs = FALSE, defer = FALSE) {
-      amatrix_mlx_spmm_resident_key(sp_key, y_key, out_key, trans_lhs = trans_lhs)
+      amatrix_mlx_spmm_resident_key(sp_key, y_key, out_key, trans_lhs = trans_lhs, defer = defer)
     }
   )
   # Publish the same lower bounds used by supports. A positive match

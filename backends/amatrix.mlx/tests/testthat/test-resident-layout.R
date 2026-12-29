@@ -57,3 +57,18 @@ test_that("large contiguous transfers round-trip all stripes and the final parti
     expect_identical(as.vector(view), as.vector(x))
   }
 })
+
+test_that("both transfer directions preserve every value across stripe cutoffs", {
+  skip_if_not(amatrix_mlx_is_available(), "MLX GPU unavailable")
+  b <- amatrix_mlx_backend()
+  key <- "stripe-cutoffs"
+  on.exit(b$resident_drop(key), add = TRUE)
+  for (n in c(384L, 768L, 1024L, 4096L)) {
+    for (r in n + (-1L:1L)) {
+      x <- matrix(as.double(seq_len(r * 256L)), r)
+      b$resident_store(key, x)
+      expect_identical(b$resident_materialize(key), x)
+      b$resident_drop(key)
+    }
+  }
+})

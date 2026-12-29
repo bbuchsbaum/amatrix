@@ -279,18 +279,18 @@ static void widen_block(void *context, size_t part) {
   for (size_t i = first; i < end; ++i) dst[i] = src[i];
 }
 
-static size_t copy_parts(size_t n) {
-  /* Keep small copies serial. M3 Max transfer timings level off at eight
-   * stripes. Respect the core limit during package checks. */
-  if (n < 786432 || getenv("_R_CHECK_LIMIT_CORES_")) return 1;
-  size_t jobs = n / 196608;
-  return jobs < 8 ? jobs : 8;
+static size_t copy_parts(size_t n, bool widening) {
+  /* Downloads write twice as many bytes and repay dispatch sooner.
+   * Intermediate transfers plateau at six stripes on an M3 Max. */
+  if (n < (widening ? 98304 : 262144) || getenv("_R_CHECK_LIMIT_CORES_")) return 1;
+  if (n < 196608) return 4;
+  return n < 1048576 ? 6 : 8;
 }
 #endif
 
 static void narrow_values(float *restrict out, const double *restrict in, size_t count) {
 #ifdef MLX_PARALLEL_COPY
-  size_t parts = copy_parts(count);
+  size_t parts = copy_parts(count, false);
   if (parts > 1) {
     struct copy_range range = {in, out, count, parts};
     dispatch_apply_f(parts, DISPATCH_APPLY_AUTO, &range, narrow_block);
@@ -302,7 +302,7 @@ static void narrow_values(float *restrict out, const double *restrict in, size_t
 
 static void widen_values(double *restrict out, const float *restrict in, size_t count) {
 #ifdef MLX_PARALLEL_COPY
-  size_t parts = copy_parts(count);
+  size_t parts = copy_parts(count, true);
   if (parts > 1) {
     struct copy_range range = {in, out, count, parts};
     dispatch_apply_f(parts, DISPATCH_APPLY_AUTO, &range, widen_block);
@@ -5045,65 +5045,46 @@ SEXP amatrix_mlx_spmm_resident_bridge(SEXP sp_key_r, SEXP B_r,
   return out_r;
 }
 
-SEXP amatrix_mlx_spmm_resident_key_bridge(SEXP sp_key_r, SEXP y_key_r,
-                                          SEXP out_key_r, SEXP trans_lhs_r) {
+SEXP amatrix_mlx_spmm_resident_key_opts_bridge(SEXP sp_key_r, SEXP y_key_r,
+                                               SEXP out_key_r, SEXP trans_lhs_r, SEXP defer) {
 #ifdef HAVE_MLXC
   amatrix_mlx_require_device();
   const char* sp_key = CHAR(asChar(sp_key_r));
   amatrix_mlx_sparse_entry* entry = amatrix_mlx_sparse_registry_find(sp_key);
-  mlx_array y = mlx_array_new();
-  mlx_array y_work = mlx_array_new();
-  mlx_array out = mlx_array_new();
-  mlx_array zero_scalar = mlx_array_new_float32(0.0f);
   mlx_stream stream;
-  SEXP result = R_NilValue;
-  amatrix_mlx_resident_entry* out_entry = NULL;
   int trans = asLogical(trans_lhs_r);
 
   if (entry == NULL) {
     error("spmm_resident_key: sparse key not found: %s", sp_key);
   }
+  /* Check the borrowed input before the gather and its host fallback.
+   * A transposed resident view can have a different leading stride. */
+  mlx_array y = amatrix_mlx_array_from_resident_key(y_key_r);
+  int rows = trans ? entry->nrow : entry->ncol;
+  if (mlx_array_ndim(y) != 2 || mlx_array_dim(y, 0) != rows)
+    error("spmm_resident_key: dimension mismatch: expected %d rows", rows);
 
   amatrix_mlx_install_error_handler();
   if (!amatrix_mlx_gpu_stream_ok(&stream)) {
     error("spmm_resident_key: MLX GPU stream unavailable");
   }
 
-  y = amatrix_mlx_array_from_resident_key(y_key_r);
-  if (mlx_add(&y_work, y, zero_scalar, stream) != 0) {
+  mlx_array out = mlx_array_new();
+  int err = trans ?
+    amatrix_mlx_spmm_transposed_apply(&out, entry, y, stream) :
+    amatrix_mlx_spmm_kernel_apply(&out, entry, y, stream);
+  if (err == 0 && mlx_synchronize(stream) != 0) {
     mlx_stream_free(stream);
-    amatrix_mlx_free_array_if_needed(zero_scalar);
-    amatrix_mlx_free_array_if_needed(y_work);
-    error("spmm_resident_key: failed to prepare resident dense rhs");
-  }
-  {
-    int err = trans ?
-      amatrix_mlx_spmm_transposed_apply(&out, entry, y_work, stream) :
-      amatrix_mlx_spmm_kernel_apply(&out, entry, y_work, stream);
-    if (err != 0) {
-      amatrix_mlx_free_array_if_needed(out);
-      out = mlx_array_new();
-    } else {
-      if (mlx_synchronize(stream) != 0) {
-        mlx_stream_free(stream);
-        amatrix_mlx_free_array_if_needed(zero_scalar);
-        amatrix_mlx_free_array_if_needed(y_work);
-        amatrix_mlx_free_array_if_needed(out);
-        error("spmm_resident_key: MLX sparse synchronize failed");
-      }
-
-      out_entry = amatrix_mlx_registry_reserve(CHAR(asChar(out_key_r)));
-      out_entry->array = out;
-      result = amatrix_mlx_result_to_r_matrix(out_entry->array);
-      amatrix_mlx_free_array_if_needed(zero_scalar);
-      amatrix_mlx_free_array_if_needed(y_work);
-      mlx_stream_free(stream);
-      return result;
-    }
+    amatrix_mlx_free_array_if_needed(out);
+    error("spmm_resident_key: MLX sparse synchronize failed");
   }
   mlx_stream_free(stream);
-  amatrix_mlx_free_array_if_needed(zero_scalar);
-  amatrix_mlx_free_array_if_needed(y_work);
+  if (err == 0) {
+    amatrix_mlx_resident_entry* result = amatrix_mlx_registry_reserve(CHAR(asChar(out_key_r)));
+    result->array = out;
+    return amatrix_mlx_resident_result(result->array, defer);
+  }
+  amatrix_mlx_free_array_if_needed(out);
 
   {
     SEXP y_host = PROTECT(amatrix_mlx_result_to_r_matrix(y));
@@ -5127,11 +5108,19 @@ SEXP amatrix_mlx_spmm_resident_key_bridge(SEXP sp_key_r, SEXP y_key_r,
       trans
     );
     amatrix_mlx_resident_store_real(out_key_r, host_out);
+    SEXP result = asLogical(defer) == TRUE ? R_NilValue : host_out;
     UNPROTECT(2);
-    return host_out;
+    return result;
   }
 #else
   error("spmm_resident_key requires mlx-c (HAVE_MLXC not defined)");
   return R_NilValue;
 #endif
+}
+
+/* Keep the four-argument bridge available to existing eager clients. */
+SEXP amatrix_mlx_spmm_resident_key_bridge(SEXP sp_key_r, SEXP y_key_r,
+                                         SEXP out_key_r, SEXP trans_lhs_r) {
+  return amatrix_mlx_spmm_resident_key_opts_bridge(sp_key_r, y_key_r, out_key_r,
+                                                    trans_lhs_r, R_NilValue);
 }
