@@ -219,6 +219,24 @@ wire <- serialize(slot_data, NULL, version = 3L)
 stopifnot(length(wire) < 4096L, identical(unserialize(wire), rep(NaN, 257L * 129L)))
 message("Compact deferred storage survived serialization")
 
+local({
+  # Exercise both vector orientations past the reference BLAS threshold
+  # and an uneven split between arithmetic workers on the host OS.
+  set.seed(71194)
+  a <- new("dgeMatrix", Dim = c(39L, 37L), x = rnorm(39L * 37L))
+  u <- rnorm(39L)
+  v <- rnorm(37L)
+  products <- function(x) lapply(list(x %*% v, crossprod(x, u), u %*% x,
+                                      crossprod(u, x), tcrossprod(v, x)), as.matrix)
+  stopifnot(isTRUE(all.equal(products(adgeMatrix(a, mode = "exact")), products(a),
+                             tolerance = 1e-10)))
+  a <- new("dgeMatrix", Dim = c(513L, 513L), x = rnorm(513L * 513L))
+  a@x[c(1L, 131584L, 263169L)] <- c(NA_real_, Inf, NaN)
+  x <- adgeMatrix(a, mode = "exact")
+  stopifnot(identical((x * 3)@x, (a * 3)@x), identical((x + x)@x, (a + a)@x))
+})
+message("Dense vector products and arithmetic matched Matrix")
+
 # Wrapped results have distinct classes. Check validity, values, dimensions,
 # names and error behavior against the same Matrix installation.
 product <- function(f, x, y) {

@@ -798,14 +798,15 @@ static SEXP cpu_product(SEXP state, SEXP x, SEXP y, SEXP op, int planned) {
                     F77_CALL(dsymv)("U", &a.nr, &one, upper, &a.nr, REAL_RO(b.data),
                                     &inc, &zero, out, &inc FCONE);
                 } else {
-                    int handled = 0;
+                    int handled = m >= 32 && k >= 32 && am_reference_blas(state) &&
+                                  am_reference_gemv(a.data, b.data, out, m, k, ta);
 #if defined(__APPLE__) && defined(__aarch64__)
                     /* Smaller products already fit in cache on the host
                      * and don't reliably repay the cost of dispatch. */
-                    handled = !kind && m >= 1792 && m <= 4096 && k >= 1024 && k <= 4096 &&
+                    handled = handled || (!kind && m >= 1792 && m <= 4096 && k >= 1024 && k <= 4096 &&
                               m * k >= 2048 * 2048 &&
                               Rf_asLogical(binding(state, s_accelerate_narrow)) == TRUE &&
-                              am_parallel_gemv(a.data, b.data, out, m, k);
+                              am_parallel_gemv(a.data, b.data, out, m, k));
 #endif
                     if (!handled)
                         F77_CALL(dgemv)(ta ? "T" : "N", &a.nr, &a.nc, &one, REAL_RO(a.data),
@@ -822,7 +823,9 @@ static SEXP cpu_product(SEXP state, SEXP x, SEXP y, SEXP op, int planned) {
                 for (int i = 0; i < m; ++i)
                     for (int j = 0; j < n; ++j)
                         out[j * m + i] = tmp[i * n + j];
-            } else if (!am_blocked_product(state, a.data, b.data, out, m, n, k, ta, tb, 0)) {
+            } else if (!(m == 1 && n >= 32 && k >= 32 && am_reference_blas(state) &&
+                         am_reference_gemv(b.data, a.data, out, n, k, !tb)) &&
+                       !am_blocked_product(state, a.data, b.data, out, m, n, k, ta, tb, 0)) {
                 F77_CALL(dgemm)(ta ? "T" : "N", tb ? "T" : "N", &m, &n, &k,
                                 &one, REAL_RO(a.data), &a.nr, REAL_RO(b.data), &b.nr,
                                 &zero, out, &m FCONE FCONE);
@@ -846,6 +849,43 @@ static int scalar(SEXP x) {
     return (TYPEOF(x) == REALSXP || TYPEOF(x) == INTSXP) &&
         XLENGTH(x) == 1 && !Rf_isObject(x) && Rf_getAttrib(x, R_DimSymbol) == R_NilValue &&
         Rf_getAttrib(x, R_NamesSymbol) == R_NilValue;
+}
+
+static inline void arithmetic(double *restrict out, const double *u, const double *v,
+                              R_xlen_t len, char op, double s, int reverse) {
+    if (v) {
+        switch (op) {
+        case '+': for (R_xlen_t i = 0; i < len; ++i) out[i] = u[i] + v[i]; break;
+        case '-': for (R_xlen_t i = 0; i < len; ++i) out[i] = u[i] - v[i]; break;
+        case '*': for (R_xlen_t i = 0; i < len; ++i) out[i] = u[i] * v[i]; break;
+        case '/': for (R_xlen_t i = 0; i < len; ++i) out[i] = u[i] / v[i]; break;
+        }
+    } else {
+        switch (op) {
+        case '+': for (R_xlen_t i = 0; i < len; ++i) out[i] = u[i] + s; break;
+        case '*': for (R_xlen_t i = 0; i < len; ++i) out[i] = u[i] * s; break;
+        case '-': for (R_xlen_t i = 0; i < len; ++i) out[i] = reverse ? s - u[i] : u[i] - s; break;
+        case '/': for (R_xlen_t i = 0; i < len; ++i) out[i] = reverse ? s / u[i] : u[i] / s; break;
+        }
+    }
+}
+
+struct arith_work {
+    double *out;
+    const double *u, *v;
+    R_xlen_t len;
+    char op;
+    double s;
+    int reverse, workers;
+};
+
+static void arithmetic_range(void *arg, size_t part) {
+    const struct arith_work *w = arg;
+    R_xlen_t size = w->len / w->workers;
+    R_xlen_t start = size * part;
+    R_xlen_t end = part + 1 == (size_t) w->workers ? w->len : start + size;
+    arithmetic(w->out + start, w->u + start, w->v ? w->v + start : NULL,
+               end - start, w->op, w->s, w->reverse);
 }
 
 /* Only operations preserving the output layout. Sparse scaling by zero
@@ -876,20 +916,14 @@ SEXP am_cpu_arith(SEXP state, SEXP x, SEXP y, SEXP op) {
     R_xlen_t len = XLENGTH(a.data);
     SEXP data = PROTECT(a.p == R_NilValue ? am_cpu_alloc(state, len) : Rf_allocVector(REALSXP, len));
     double *restrict out = REAL(data);
-    if (v) {
-        switch (name[0]) {
-        case '+': for (R_xlen_t i = 0; i < len; ++i) out[i] = u[i] + v[i]; break;
-        case '-': for (R_xlen_t i = 0; i < len; ++i) out[i] = u[i] - v[i]; break;
-        case '*': for (R_xlen_t i = 0; i < len; ++i) out[i] = u[i] * v[i]; break;
-        case '/': for (R_xlen_t i = 0; i < len; ++i) out[i] = u[i] / v[i]; break;
-        }
+    /* Materialize ALTREP input and output pointers on the R thread.
+     * The workers only visit disjoint ranges of plain doubles. */
+    int workers = len >= 262144 ? am_cpu_workers(len >= 1048576 ? 4 : 2) : 1;
+    if (workers == 1) {
+        arithmetic(out, u, v, len, name[0], s, reverse);
     } else {
-        switch (name[0]) {
-        case '+': for (R_xlen_t i = 0; i < len; ++i) out[i] = u[i] + s; break;
-        case '*': for (R_xlen_t i = 0; i < len; ++i) out[i] = u[i] * s; break;
-        case '-': for (R_xlen_t i = 0; i < len; ++i) out[i] = reverse ? s - u[i] : u[i] - s; break;
-        case '/': for (R_xlen_t i = 0; i < len; ++i) out[i] = reverse ? s / u[i] : u[i] / s; break;
-        }
+        struct arith_work work = {out, u, v, len, name[0], s, reverse, workers};
+        am_cpu_for(workers, &work, arithmetic_range);
     }
     SEXP ans = am_cpu_wrap(state, obj, data, a.dim, a.names, a.i, a.p);
     UNPROTECT(1);
@@ -987,6 +1021,34 @@ static void omit_missing(double *out, const am_view *a, int cols, int mean, doub
     }
 }
 
+/* Accumulate short row blocks in registers. Each lane follows the
+ * original column order, even on inputs subject to cancellation. */
+static inline void short_rows(double *restrict out, const double *x, int nr, int nc) {
+    int i = 0;
+    for (; i <= nr - 4; i += 4) {
+        double a = 0, b = 0, c = 0, d = 0;
+        for (int j = 0; j < nc; ++j) {
+            const double *p = x + i + j * nr;
+            a += p[0]; b += p[1]; c += p[2]; d += p[3];
+        }
+        out[i] = a; out[i+1] = b; out[i+2] = c; out[i+3] = d;
+    }
+    if (i <= nr - 2) {
+        double a = 0, b = 0;
+        for (int j = 0; j < nc; ++j) {
+            const double *p = x + i + j * nr;
+            a += p[0]; b += p[1];
+        }
+        out[i] = a; out[i+1] = b;
+        i += 2;
+    }
+    if (i < nr) {
+        double a = 0;
+        for (int j = 0; j < nc; ++j) a += x[i + j * nr];
+        out[i] = a;
+    }
+}
+
 /* op = 0 rowSums, 1 colSums, 2 rowMeans, 3 colMeans. Leave empty
  * margins and sparseResult to the installed Matrix methods. */
 static SEXP cpu_reduce(SEXP state, SEXP x, int kind, int remove) {
@@ -994,9 +1056,14 @@ static SEXP cpu_reduce(SEXP state, SEXP x, int kind, int remove) {
     if (kind < 0 || kind > 3 || !view(x, &a) || !a.nr || !a.nc ||
         !builtin_cpu(state, x, (kind & 1) ? s_colSums : s_rowSums, R_NilValue, &a)) return R_NilValue;
     int cols = kind & 1, len = cols ? a.nc : a.nr, count = cols ? a.nr : a.nc;
+    if (a.p == R_NilValue && len == 1 && count == 1 &&
+        VECTOR_ELT(a.names, cols) == R_NilValue) {
+        double value = REAL_RO(a.data)[0];
+        if (isfinite(value)) return Rf_ScalarReal(0.0 + value);
+    }
     SEXP ans = PROTECT(Rf_allocVector(REALSXP, len));
     double *restrict out = REAL(ans);
-    const double *upper = am_gram_upper(a.data, a.nr);
+    const double *upper = ALTREP(a.data) ? am_gram_upper(a.data, a.nr) : NULL;
     const double *data = upper ? upper : REAL_RO(a.data);
     if (upper) {
         /* Every off-diagonal contribution belongs to two sums. Give
@@ -1011,6 +1078,8 @@ static SEXP cpu_reduce(SEXP state, SEXP x, int kind, int remove) {
             out[j] = sum + data[j];
             data += len;
         }
+    } else if (!cols && a.p == R_NilValue && a.nr <= 16 && a.nc <= 16) {
+        short_rows(out, data, a.nr, a.nc);
     } else if (!cols) {
         memset(out, 0, (size_t) len * sizeof(double));
         if (a.p == R_NilValue) {

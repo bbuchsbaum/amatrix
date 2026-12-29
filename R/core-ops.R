@@ -55,7 +55,11 @@ am_tcrossprod <- function(x, y = NULL, ...) {
 # parameters nor evaluation of their promises. Preserve Matrix's extra
 # arguments (notably sparseResult) on the general path.
 .amatrix_rowSums <- function(x, na.rm = FALSE, dims = 1L, ...) {
-  if (nargs() == 1L) return(.Call(am_default_rowSums, x))
+  if (nargs() == 1L) .Call(am_default_rowSums, x) else
+    .amatrix_explicit_rowSums(x, na.rm, dims, ...)
+}
+
+.amatrix_explicit_rowSums <- function(x, na.rm, dims, ...) {
   if (...length()) {
     return(Matrix::rowSums(amatrix_materialize_host(x), na.rm = na.rm, dims = dims, ...))
   }
@@ -67,7 +71,11 @@ am_tcrossprod <- function(x, y = NULL, ...) {
 }
 
 .amatrix_colSums <- function(x, na.rm = FALSE, dims = 1L, ...) {
-  if (nargs() == 1L) return(.Call(am_default_colSums, x))
+  if (nargs() == 1L) .Call(am_default_colSums, x) else
+    .amatrix_explicit_colSums(x, na.rm, dims, ...)
+}
+
+.amatrix_explicit_colSums <- function(x, na.rm, dims, ...) {
   if (...length()) {
     return(Matrix::colSums(amatrix_materialize_host(x), na.rm = na.rm, dims = dims, ...))
   }
@@ -78,7 +86,11 @@ am_tcrossprod <- function(x, y = NULL, ...) {
 }
 
 .amatrix_rowMeans <- function(x, na.rm = FALSE, dims = 1L, ...) {
-  if (nargs() == 1L) return(.Call(am_default_rowMeans, x))
+  if (nargs() == 1L) .Call(am_default_rowMeans, x) else
+    .amatrix_explicit_rowMeans(x, na.rm, dims, ...)
+}
+
+.amatrix_explicit_rowMeans <- function(x, na.rm, dims, ...) {
   if (...length()) {
     return(Matrix::rowMeans(amatrix_materialize_host(x), na.rm = na.rm, dims = dims, ...))
   }
@@ -88,7 +100,11 @@ am_tcrossprod <- function(x, y = NULL, ...) {
 }
 
 .amatrix_colMeans <- function(x, na.rm = FALSE, dims = 1L, ...) {
-  if (nargs() == 1L) return(.Call(am_default_colMeans, x))
+  if (nargs() == 1L) .Call(am_default_colMeans, x) else
+    .amatrix_explicit_colMeans(x, na.rm, dims, ...)
+}
+
+.amatrix_explicit_colMeans <- function(x, na.rm, dims, ...) {
   if (...length()) {
     return(Matrix::colMeans(amatrix_materialize_host(x), na.rm = na.rm, dims = dims, ...))
   }

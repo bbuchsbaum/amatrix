@@ -49,6 +49,7 @@ SEXP am_buffer_acquire(SEXP pool, R_xlen_t n);
 SEXP am_cpu_alloc(SEXP state, R_xlen_t n);
 SEXP am_all_finite(SEXP x);
 int am_reference_blas(SEXP state);
+int am_reference_gemv(SEXP matrix, SEXP vector, double *out, int m, int k, int transpose);
 int am_blocked_product(SEXP state, SEXP x, SEXP y, double *out,
                        int m, int n, int k, int ta, int tb, int gram);
 SEXP am_dense_gram(SEXP state, SEXP data, SEXP dim, SEXP transpose);

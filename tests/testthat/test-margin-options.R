@@ -21,6 +21,21 @@ test_that("explicit removal preserves empty margins, implicit zeros and axis nam
   }
 })
 
+test_that("short dense reductions preserve labels, tail rows and accumulation order", {
+  for (size in c(1:9, 15:17)) {
+    a <- matrix(rep(c(3, 1e20, -1e20, 2, 0), each = size), nrow = size,
+                dimnames = list(as.character(seq_len(size)), letters[1:5]))
+    for (m in list(a, t(a), a[, 1L, drop = FALSE], matrix(-0, 1L, 1L))) {
+      x <- adgeMatrix(m, mode = "exact")
+      h <- amatrix_materialize_host(x)
+      for (f in list(rowSums, colSums, rowMeans, colMeans)) {
+        expect_equal(f(x), f(h), tolerance = 1e-10)
+        expect_identical(names(f(x)), names(f(h)))
+      }
+    }
+  }
+})
+
 test_that("summary option shortcuts keep the live generic's argument rules", {
   x <- adgeMatrix(matrix(c(1, NA_real_, 3, 4), 2L), mode = "exact")
   host <- amatrix_materialize_host(x)
