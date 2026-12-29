@@ -15,6 +15,7 @@ on:
     paths:
       - '.github/workflows/matrix-compatibility.yaml'
       - '.github/workflows/macos-r-packages.sh'
+      - '.github/workflows/matrix-r-version.sh'
       - 'tools/check-matrix-compatibility.R'
       - 'tools/check-matrix-runtime.R'
       - 'tools/benchmark-matrix-core.R'
@@ -76,8 +77,65 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      # Resolve the exact version independently of api.r-hub.io. That
+      # service can fail even when all requested binaries are available.
+      - name: Resolve the R build for Linux and Windows
+        if: runner.os != 'macOS'
+        shell: bash
+        env:
+          REQUESTED_R: ${{ matrix.pair.r }}
+        run: |
+          set -euo pipefail
+          if [[ "$REQUESTED_R" == release ]]; then
+            curl --proto '=https' --proto-redir '=https' -fsSL --retry 4 --retry-all-errors \
+              --connect-timeout 25 https://cran.r-project.org/bin/windows/base/
+          fi | bash .github/workflows/matrix-r-version.sh "$REQUESTED_R" >> "$GITHUB_ENV"
+      - name: Install the selected Ubuntu R build
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          source /etc/os-release
+          deb="https://cdn.posit.co/r/ubuntu-${VERSION_ID/./}/pkgs/r-${EXACT_R}_1_$(dpkg --print-architecture).deb"
+          curl --proto '=https' --proto-redir '=https' -fsSL --retry 4 --retry-all-errors \
+            --connect-timeout 25 "$deb" -o "$RUNNER_TEMP/r.deb"
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends "$RUNNER_TEMP/r.deb" gfortran
+          echo "/opt/R/$EXACT_R/bin" >> "$GITHUB_PATH"
+      - name: Install the signed Windows R build and toolchain
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          function Install-CranPackage($path, $options) {
+            $file = Join-Path $env:RUNNER_TEMP (Split-Path $path -Leaf)
+            curl.exe --proto '=https' --proto-redir '=https' -fsSL --retry 4 --retry-all-errors --connect-timeout 25 "https://cran.r-project.org/bin/windows/$path" -o $file
+            if ($LASTEXITCODE) { throw "Unable to download $path" }
+            if ((Get-AuthenticodeSignature $file).Status -ne 'Valid') { throw "Invalid signature for $path" }
+            $process = Start-Process -FilePath $file -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART $options" -PassThru -Wait
+            if ($process.ExitCode) { throw "Installation failed for $path with code $($process.ExitCode)" }
+          }
+          $r = $env:EXACT_R
+          Install-CranPackage "base/old/$r/R-$r-win.exe" '/DIR=C:\R'
+          $tools = $env:RTOOLS
+          $homeDir = "C:\rtools$tools"
+          if (!(Test-Path "$homeDir\usr\bin\make.exe")) {
+            $build = @{ '43' = '5976-5975'; '44' = '6459-6401'; '45' = '6768-6492' }[$tools]
+            Install-CranPackage "Rtools/rtools$tools/files/rtools$tools-$build.exe" "/DIR=$homeDir"
+          }
+          "RTOOLS${tools}_HOME=$homeDir" >> $env:GITHUB_ENV
+          "$homeDir\usr\bin" >> $env:GITHUB_PATH
+          "$homeDir\x86_64-w64-mingw32.static.posix\bin" >> $env:GITHUB_PATH
+          'C:\R\bin\x64' >> $env:GITHUB_PATH
+      - name: Check the selected R build and create a user library
+        if: runner.os != 'macOS'
+        shell: Rscript {0}
+        run: |
+          stopifnot(as.character(getRversion()) == Sys.getenv("EXACT_R"))
+          lib <- file.path(Sys.getenv("RUNNER_TEMP"), "R-library")
+          stopifnot(dir.create(lib))
+          cat(paste0("R_LIBS_USER=", lib, "\n"), file = Sys.getenv("GITHUB_ENV"), append = TRUE)
       - uses: r-lib/actions/setup-r@v2
-        if: runner.os != 'macOS' || runner.arch != 'ARM64'
+        if: runner.os == 'macOS' && runner.arch != 'ARM64'
         with:
           r-version: ${{ matrix.pair.r }}
       # The R-hub resolver can fail even when CRAN has the requested
