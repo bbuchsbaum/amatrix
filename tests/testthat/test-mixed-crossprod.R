@@ -77,3 +77,55 @@ test_that("worker limits preserve the order of sparse sums including partial pan
     }
   }
 })
+
+test_that("narrow sparse products check offsets and rows before reading or writing", {
+  withr::local_options(list(amatrix.cpu_threads = 4L))
+  m <- 1025L
+  k <- 513L
+  s <- Matrix::sparseMatrix(i = rep(seq_len(m), k), j = rep(seq_len(k), each = m),
+                            x = rep(c(2^53, 1, -(2^53), rep(0, k - 3L)), each = m))
+  a <- adgCMatrix(s, mode = "exact")
+  v <- rep(1, k)
+  y <- adgeMatrix(matrix(1, m, 1L), mode = "exact")
+  expect_identical((a %*% v)@x, (s %*% v)@x)
+  expect_identical(crossprod(a, y)@x, Matrix::crossprod(s, matrix(1, m, 1L))@x)
+  check <- function(bad) {
+    expect_null(.Call(am_cpu_product, .amatrix_state, bad, v, 0L))
+    expect_null(.Call(am_cpu_product, .amatrix_state, bad, y, 1L))
+    expect_null(.Call(am_cpu_product, .amatrix_state, y, bad, 1L))
+  }
+  for (pos in c(1L, 8L, 512L, 513L, m, m * k - 3L, m * k)) {
+    bad <- a
+    bad@i[pos] <- if (pos %% 2L) NA_integer_ else m
+    check(bad)
+  }
+  for (value in c(-1L, NA_integer_, m * k + 1L, 2L)) {
+    bad <- a
+    bad@p[129L] <- value
+    check(bad)
+  }
+})
+
+test_that("narrow tiles preserve each dot product through a partial panel", {
+  set.seed(2944)
+  s <- Matrix::rsparsematrix(385L, 513L, nnz = 67637L)
+  a <- adgCMatrix(s, mode = "exact")
+  for (w in c(2L, 3L, 4L, 7L, 8L, 9L, 12L, 15L, 16L, 17L)) {
+    d <- matrix(rnorm(w * 513L), 513L)
+    g <- matrix(rnorm(w * 385L), 385L)
+    b <- adgeMatrix(d, mode = "exact")
+    bt <- adgeMatrix(t(d), mode = "exact")
+    z <- adgeMatrix(g, mode = "exact")
+    zt <- adgeMatrix(t(g), mode = "exact")
+    ref <- list(s %*% d, t(g) %*% s, crossprod(s, g), crossprod(g, s),
+                tcrossprod(s, t(d)), tcrossprod(t(d), s))
+    run <- function() list(a %*% b, zt %*% a, crossprod(a, z), crossprod(z, a),
+                            tcrossprod(a, bt), tcrossprod(bt, a))
+    serial <- withr::with_options(list(amatrix.cpu_threads = 1L), run())
+    parallel <- withr::with_options(list(amatrix.cpu_threads = 4L), run())
+    for (j in seq_along(ref)) {
+      expect_identical(parallel[[j]]@x, serial[[j]]@x)
+      expect_equal(parallel[[j]]@x, ref[[j]]@x, tolerance = 1e-10)
+    }
+  }
+})

@@ -1,6 +1,19 @@
 #include "cpu_fast.h"
 #include <stdint.h>
 #include <string.h>
+#if defined(__aarch64__) && defined(__ARM_NEON)
+#include <arm_neon.h>
+#elif defined(__SSE2__)
+#include <emmintrin.h>
+#endif
+
+/* Panel widths are compile-time constants at each call site. Keep them
+ * visible to the vectorizer even when several widths share a worker. */
+#if defined(__GNUC__) || defined(__clang__)
+#define AM_FIXED_WIDTH static inline __attribute__((always_inline))
+#else
+#define AM_FIXED_WIDTH static inline
+#endif
 
 /* A CSC slice points into borrowed R arguments or call-local R_alloc
  * workspace. Dense results are allocated once in column-major order. */
@@ -158,15 +171,15 @@ typedef struct {
     csc a;
     const double *b;
     double *out, *scratch;
-    int m, k, n, kind, flip, first, count, workers;
+    int m, k, n, kind, flip, first, count, workers, pitch;
 } product;
 
 /* With a short dense operand, keep each output column in registers for
  * the entire sparse dot product. The caller supplies a constant height. */
-static inline void short_dense(double *restrict out, const double *b, csc a,
-                               int first, int end, int rows) {
+AM_FIXED_WIDTH void short_dense(double *restrict out, const double *b, csc a,
+                                int first, int end, int rows) {
     for (int j = first; j < end; ++j) {
-        double acc[4] = {0};
+        double acc[16] = {0};
         for (int z = a.p[j]; z < a.p[j+1]; ++z) {
             const double *col = b + (R_xlen_t)rows * a.i[z];
             for (int i = 0; i < rows; ++i) acc[i] += col[i] * a.x[z];
@@ -182,9 +195,14 @@ static void dense_by_sparse(void *context, size_t part) {
     const int first = p->first + part * p->count / p->workers;
     const int end = p->first + (part + 1) * p->count / p->workers;
     double *restrict out = p->out + (R_xlen_t)first * m;
-    if (m == 2) { short_dense(out, p->b, p->a, first, end, 2); return; }
-    if (m == 3) { short_dense(out, p->b, p->a, first, end, 3); return; }
-    if (m == 4) { short_dense(out, p->b, p->a, first, end, 4); return; }
+#define SHORT_CASE(h) case h: short_dense(out, p->b, p->a, first, end, h); return
+    switch (m) {
+        SHORT_CASE(2);  SHORT_CASE(3);  SHORT_CASE(4);  SHORT_CASE(5);
+        SHORT_CASE(6);  SHORT_CASE(7);  SHORT_CASE(8);  SHORT_CASE(9);
+        SHORT_CASE(10); SHORT_CASE(11); SHORT_CASE(12); SHORT_CASE(13);
+        SHORT_CASE(14); SHORT_CASE(15); SHORT_CASE(16);
+    }
+#undef SHORT_CASE
     for (int j = first; j < end; ++j) {
         memset(out, 0, (size_t)m * sizeof(double));
         for (int z = p->a.p[j]; z < p->a.p[j+1]; ++z) {
@@ -203,12 +221,44 @@ static inline void store8(const product *p, int i, int j, int width, const doubl
     else for (int c = 0; c < width; ++c) p->out[(R_xlen_t)(j+c) * p->m + i] = row[c];
 }
 
+/* Pack the dense operand of A' B once for a narrow result. Disjoint
+ * ranges of columns of A can then read the same packed rows. For wider
+ * results each worker packs its own panel instead. */
+static inline void pack_rhs(const product *p, double *panel, int first, int width, int pitch) {
+    for (int l = 0; l < p->k; ++l)
+        for (int c = 0; c < pitch; ++c)
+            panel[pitch*l+c] = c < width ? p->b[(R_xlen_t)(first+c)*p->k+l] : 0;
+}
+
+AM_FIXED_WIDTH void dot_panel(const product *p, const double *panel, int j, int width,
+                              int pitch, int first, int end) {
+    csc a = p->a;
+    for (int i = first; i < end; ++i) {
+        double row[8] = {0};
+        for (int z = a.p[i]; z < a.p[i+1]; ++z) {
+            const double *rhs = panel + pitch * a.i[z];
+            const double scale = a.x[z];
+            for (int c = 0; c < pitch; ++c) row[c] += scale * rhs[c];
+        }
+        store8(p, i, j, width, row);
+    }
+}
+
+static void packed_dots(void *context, size_t part) {
+    const product *p = context;
+    const int first = p->first + part * p->count / p->workers;
+    const int end = p->first + (part + 1) * p->count / p->workers;
+    if (p->n == 2) dot_panel(p, p->scratch, 0, 2, 2, first, end);
+    else if (p->n <= 4) dot_panel(p, p->scratch, 0, p->n, 4, first, end);
+    else dot_panel(p, p->scratch, 0, p->n, 8, first, end);
+}
+
 static void sparse_dots(void *context, size_t part) {
     const product *p = context;
     int first = p->first + part * p->count / p->workers;
     int end = p->first + (part + 1) * p->count / p->workers;
     csc a = p->a;
-    const int cols = p->kind ? p->n : 1;
+    const int cols = p->n;
     for (int j = 0; j < cols; ++j) {
         const double *rhs = p->b + (R_xlen_t)j*p->k;
         for (int i = first; i < end; ++i) {
@@ -220,96 +270,152 @@ static void sparse_dots(void *context, size_t part) {
     }
 }
 
-/* A single RHS cannot amortize a separate pass over the indices. Check
- * offsets before each column and indices before each scatter, retaining
- * the original order of additions to rows shared by different columns. */
-static inline int sparse_vector(double *restrict out, csc a, const double *b,
-                                unsigned m, int n, R_xlen_t stride, int check) {
-    memset(out, 0, (size_t) m * sizeof(double));
-    int k = 0, nnz = a.p[n];
-    for (int j = 0; j < n; ++j) {
-        int end = a.p[j+1];
-        if (check && (end < k || end > nnz)) return 0;
-        double scale = b[j*stride];
-        for (; k <= end - 8; k += 8) {
-            /* Validate and scale a contiguous run before touching out.
-             * Keep scatter updates in order, including on repeated rows. */
-            int bad = 0;
-            double values[8];
-            for (int h = 0; h < 8; ++h) {
-                if (check) bad |= (unsigned) a.i[k+h] >= m;
-                values[h] = scale * a.x[k+h];
-            }
-            if (bad) return 0;
-            for (int h = 0; h < 8; ++h) out[a.i[k+h]] += values[h];
-        }
-        for (; k < end; ++k) {
-            if (check && (unsigned) a.i[k] >= m) return 0;
-            out[a.i[k]] += scale * a.x[k];
-        }
+/* One RHS cannot amortize a separate validation pass. Check each run
+ * before gathering or scattering. Unsigned subtraction rejects negative
+ * indices and indices below the worker's first row in the same test. */
+static inline int valid_run(const int *row, unsigned first, unsigned size) {
+#if defined(__aarch64__) && defined(__ARM_NEON)
+    const uint32x4_t base = vdupq_n_u32(first);
+    uint32x4_t a = vsubq_u32(vreinterpretq_u32_s32(vld1q_s32(row)), base);
+    uint32x4_t b = vsubq_u32(vreinterpretq_u32_s32(vld1q_s32(row+4)), base);
+    return vmaxvq_u32(vmaxq_u32(a, b)) < size;
+#elif defined(__SSE2__)
+    const __m128i base = _mm_set1_epi32((int)first);
+    const __m128i limit = _mm_set1_epi32((int)size - 1);
+    __m128i a = _mm_sub_epi32(_mm_loadu_si128((const __m128i *)row), base);
+    __m128i b = _mm_sub_epi32(_mm_loadu_si128((const __m128i *)(row+4)), base);
+    __m128i bad = _mm_or_si128(_mm_cmpgt_epi32(a, limit), _mm_cmpgt_epi32(b, limit));
+    return !_mm_movemask_ps(_mm_castsi128_ps(_mm_or_si128(bad, _mm_or_si128(a,b))));
+#else
+    int bad = 0;
+    for (int i = 0; i < 8; ++i) bad |= (unsigned)row[i] - first >= size;
+    return !bad;
+#endif
+}
+
+static inline int scatter_run(double *restrict out, csc a, double scale, int k, int end,
+                              unsigned first, unsigned size) {
+    for (; k <= end - 8; k += 8) {
+        if (!valid_run(a.i+k, first, size)) return 0;
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 8
+#pragma GCC unroll 8
+#endif
+        for (int h = 0; h < 8; ++h) out[a.i[k+h]] += scale * a.x[k+h];
+    }
+    for (; k < end; ++k) {
+        if ((unsigned)a.i[k] - first >= size) return 0;
+        out[a.i[k]] += scale * a.x[k];
     }
     return 1;
 }
 
-/* With few dense columns, distribute independent columns before packing
- * panels pays off. Transposed results use private scratch while scattering
- * to prevent adjacent output columns from sharing cache lines. */
-static void narrow_columns(void *context, size_t part) {
-    const product *p = context;
-    csc a = p->a;
-    const int m = p->m, n = p->n, k = p->k;
-    const int first = part * n / p->workers;
-    const int end = (part + 1) * n / p->workers;
-    for (int j = first; j < end; ++j) {
-        double *restrict out = p->flip ? p->scratch + part*m : p->out + (R_xlen_t)j*m;
-        const double *b = p->b + (p->kind == 2 ? j : (R_xlen_t)j*k);
-        sparse_vector(out, a, b, m, k, p->kind == 2 ? n : 1, 0);
-        if (p->flip) for (int i = 0; i < m; ++i) p->out[(R_xlen_t)i*n+j] = out[i];
+typedef struct {
+    csc a;
+    const double *b;
+    double *out;
+    int m, n, workers, dot;
+    int ok[4];
+} vector_product;
+
+static inline int lower_row(const int *row, int lo, int hi, int target) {
+    while (lo < hi) {
+        int mid = lo + (hi - lo) / 2;
+        if (row[mid] < target) lo = mid + 1;
+        else hi = mid;
     }
+    return lo;
 }
 
-/* For A' B pack eight columns of B, then gather each sparse column into
- * eight accumulators. For A B and A B' scatter into a panel of the result.
- * Each sparse value and index serves all eight right hand sides. */
+/* Each dot product belongs to one worker. For A b, partition the
+ * sorted rows of each CSC column instead. Every worker visits columns
+ * in order and validates its own range before writing to it. */
+static void vector_slice(void *context, size_t part) {
+    vector_product *v = context;
+    const csc a = v->a;
+    const int length = v->dot ? v->n : v->m;
+    const int first = part * length / v->workers, end = (part+1) * length / v->workers;
+    const int nnz = a.p[v->n];
+    double *restrict out = v->out;
+    if (v->dot) {
+        for (int j = first; j < end; ++j) {
+            int z = a.p[j], last = a.p[j+1];
+            if ((unsigned)z > (unsigned)last || (unsigned)last > (unsigned)nnz) return;
+            double acc = 0;
+            for (; z <= last - 8; z += 8) {
+                if (!valid_run(a.i+z, 0, v->m)) return;
+                for (int h = 0; h < 8; ++h) acc += a.x[z+h] * v->b[a.i[z+h]];
+            }
+            for (; z < last; ++z) {
+                if ((unsigned)a.i[z] >= (unsigned)v->m) return;
+                acc += a.x[z] * v->b[a.i[z]];
+            }
+            out[j] = acc;
+        }
+    } else {
+        memset(out + first, 0, (size_t)(end-first) * sizeof(double));
+        for (int j = 0; j < v->n; ++j) {
+            int lo = a.p[j], hi = a.p[j+1];
+            if ((unsigned)lo > (unsigned)hi || (unsigned)hi > (unsigned)nnz) return;
+            if (first) lo = lower_row(a.i, lo, hi, first);
+            if (end < v->m) hi = lower_row(a.i, a.p[j], hi, end);
+            if (!scatter_run(out, a, v->b[j], lo, hi, first, end-first)) return;
+        }
+    }
+    v->ok[part] = 1;
+}
+
+static int sparse_vector(double *out, const am_view *s, const am_view *d, int dot) {
+    vector_product v = {compressed(s), REAL_RO(d->data), out, s->nr, s->nc, 1, dot, {0}};
+    int nnz = v.a.p[v.n];
+    if (dot && nnz >= 131072 && v.n >= 32) v.workers = am_cpu_workers(4);
+    if (!dot && nnz >= 524288 && nnz / v.n >= 768)
+        v.workers = am_cpu_workers(2);
+    if (v.workers == 1) vector_slice(&v, 0);
+    else am_cpu_for(v.workers, &v, vector_slice);
+    for (int i = 0; i < v.workers; ++i) if (!v.ok[i]) return 0;
+    return 1;
+}
+
+/* Scatter each sparse value to a contiguous row of the working panel.
+ * Use narrow panels so several workers can each keep a small panel
+ * hot. Wide products amortize traversal over eight columns. */
+AM_FIXED_WIDTH void scatter_panel(const product *p, double *restrict panel,
+                                  int j, int width, int pitch) {
+    const csc a = p->a;
+    const int m = p->m, n = p->n, k = p->k;
+    memset(panel, 0, (size_t)m * pitch * sizeof(double));
+    for (int l = 0; l < k; ++l) {
+        if (a.p[l] == a.p[l+1]) continue;
+        double rhs[8] = {0};
+        if (p->kind == 2) memcpy(rhs, p->b + (R_xlen_t)l*n+j, width * sizeof(double));
+        else if (width == pitch)
+            for (int c = 0; c < pitch; ++c) rhs[c] = p->b[(R_xlen_t)(j+c)*k+l];
+        else for (int c = 0; c < width; ++c) rhs[c] = p->b[(R_xlen_t)(j+c)*k+l];
+        for (int z = a.p[l]; z < a.p[l+1]; ++z) {
+            double *row = panel + pitch * a.i[z];
+            const double scale = a.x[z];
+            for (int c = 0; c < pitch; ++c) row[c] += scale * rhs[c];
+        }
+    }
+    for (int i = 0; i < m; ++i) store8(p, i, j, width, panel + pitch*i);
+}
+
 static void sparse_panels(void *context, size_t part) {
     const product *p = context;
     const int m = p->m, k = p->k, n = p->n;
     const int first = p->first + part * p->count / p->workers;
     const int end = p->first + (part + 1) * p->count / p->workers;
-    csc a = p->a;
-    double *restrict panel = p->scratch + part * 8 * (p->kind == 1 ? k : m);
+    const int pitch = p->pitch;
+    double *panel = p->scratch + part * pitch * (p->kind == 1 ? k : m);
     for (int block = first; block < end; ++block) {
-        const int j = 8 * block;
-        const int width = n - j < 8 ? n - j : 8;
+        const int j = pitch * block;
+        const int width = n - j < pitch ? n - j : pitch;
         if (p->kind == 1) {
-            for (int l = 0; l < k; ++l)
-                for (int c = 0; c < 8; ++c)
-                    panel[8*l+c] = c < width ? p->b[(R_xlen_t)(j+c)*k+l] : 0;
-            for (int i = 0; i < m; ++i) {
-                double row[8] = {0};
-                for (int z = a.p[i]; z < a.p[i+1]; ++z) {
-                    const double *rhs = panel + 8 * a.i[z];
-                    const double scale = a.x[z];
-                    for (int c = 0; c < 8; ++c) row[c] += scale * rhs[c];
-                }
-                store8(p, i, j, width, row);
-            }
-        } else {
-            memset(panel, 0, (size_t)m * 8 * sizeof(double));
-            for (int l = 0; l < k; ++l) {
-                if (a.p[l] == a.p[l+1]) continue;
-                double rhs[8] = {0};
-                if (p->kind == 2) memcpy(rhs, p->b + (R_xlen_t)l*n+j, width * sizeof(double));
-                else if (width == 8) for (int c = 0; c < 8; ++c) rhs[c] = p->b[(R_xlen_t)(j+c)*k+l];
-                else for (int c = 0; c < width; ++c) rhs[c] = p->b[(R_xlen_t)(j+c)*k+l];
-                for (int z = a.p[l]; z < a.p[l+1]; ++z) {
-                    double *row = panel + 8 * a.i[z];
-                    const double scale = a.x[z];
-                    for (int c = 0; c < 8; ++c) row[c] += scale * rhs[c];
-                }
-            }
-            for (int i = 0; i < m; ++i) store8(p, i, j, width, panel + 8*i);
-        }
+            pack_rhs(p, panel, j, width, 8);
+            dot_panel(p, panel, j, width, 8, 0, m);
+        } else if (pitch == 2) scatter_panel(p, panel, j, width, 2);
+        else if (pitch == 4) scatter_panel(p, panel, j, width, 4);
+        else scatter_panel(p, panel, j, width, 8);
     }
 }
 
@@ -330,10 +436,17 @@ static void mixed_product(product *p, int dense_left) {
     const csc a = p->a;
     const int nnz = a.p[p->kind == 1 ? m : dense_left ? n : k];
     const double work = (double)nnz * (dense_left ? m : n);
-    if ((p->kind == 1 && n <= 7) || (dense_left && m == 1)) {
-        const int dots = dense_left ? n : m;
-        if (nnz >= 131072 && dots >= 32) p->workers = am_cpu_workers(4);
-        run_blocks(p, dots, 65536, sparse_dots);
+    if (p->kind == 1 && n >= 2 && n <= 8 && k <= 32768 && nnz >= 65536) {
+        int pitch = n == 2 ? 2 : n <= 4 ? 4 : 8;
+        p->scratch = (double *)R_alloc((size_t)k * pitch, sizeof(double));
+        pack_rhs(p, p->scratch, 0, n, pitch);
+        p->workers = am_cpu_workers(4);
+        run_blocks(p, m, 65536, packed_dots);
+        return;
+    }
+    if (p->kind == 1 && n <= 7) {
+        if (nnz >= 131072 && m >= 32) p->workers = am_cpu_workers(4);
+        run_blocks(p, m, 65536, sparse_dots);
         return;
     }
     if (dense_left) {
@@ -341,22 +454,18 @@ static void mixed_product(product *p, int dense_left) {
         run_blocks(p, n, m <= 8 ? 32768 : 1024, dense_by_sparse);
         return;
     }
-    if (p->kind != 1 && n >= 2 && n < 12 && m <= 32768 && nnz >= 65536) {
-        p->workers = am_cpu_workers(n < 6 ? n : 6);
-        if (p->flip) p->scratch = (double *)R_alloc((size_t)m * p->workers, sizeof(double));
-        if (p->workers == 1) narrow_columns(p, 0);
-        else am_cpu_for(p->workers, p, narrow_columns);
-        return;
-    }
-
     int j = 0;
     const int rows = p->kind == 1 ? k : m;
-    if (n >= 4 && rows <= 32768) {
-        const int blocks = n / 8 + (n % 8 != 0);
-        if (work >= 1048576 && blocks > 1)
+    if ((n >= 4 || (p->kind != 1 && n >= 2 && nnz >= 65536)) && rows <= 32768) {
+        int pitch = 8;
+        if (p->kind != 1 && nnz >= 65536)
+            pitch = n == 2 ? 2 : n <= 24 ? 4 : 8;
+        p->pitch = pitch;
+        const int blocks = n / pitch + (n % pitch != 0);
+        if ((work >= 1048576 || pitch < 8) && blocks > 1)
             p->workers = am_cpu_workers(blocks < 6 ? blocks : 6);
         double small[8 * 128];
-        size_t need = (size_t)rows * 8 * p->workers;
+        size_t need = (size_t)rows * pitch * p->workers;
         p->scratch = need <= 8 * 128 ? small : (double *)R_alloc(need, sizeof(double));
         run_blocks(p, blocks, 32, sparse_panels);
         return;
@@ -386,28 +495,26 @@ static void mixed_product(product *p, int dense_left) {
 SEXP am_sparse_product(SEXP state, SEXP x, const am_view *a, const am_view *b,
                        int kind, SEXP dim, SEXP names) {
     int m = INTEGER(dim)[0], n = INTEGER(dim)[1];
-    int vector = (!kind || kind == 2) && b->p == R_NilValue && n == 1;
-    int reversed = kind == 2 && a->p == R_NilValue && m == 1;
+    const int rhs = a->p == R_NilValue;
+    const int vector = rhs ? m == 1 : b->p == R_NilValue && n == 1;
     if (!vector && !am_valid_csc(a)) return R_NilValue;
-    if (!reversed && (a->p != b->p || a->i != b->i || a->nr != b->nr) &&
+    if (!vector && (a->p != b->p || a->i != b->i || a->nr != b->nr) &&
         !am_valid_csc(b)) return R_NilValue;
     if (a->p != R_NilValue && b->p != R_NilValue)
         return csc_product(state, x, a, b, kind, dim, names);
     SEXP data = PROTECT(am_cpu_alloc(state, (R_xlen_t) m * n));
-    if (vector || reversed) {
-        const am_view *s = reversed ? b : a;
-        if (!sparse_vector(REAL(data), compressed(s), REAL_RO(reversed ? a->data : b->data),
-                           s->nr, s->nc, 1, 1)) {
+    if (vector) {
+        const int dot = kind == 1 || (rhs && !kind);
+        if (!sparse_vector(REAL(data), rhs ? b : a, rhs ? a : b, dot)) {
             UNPROTECT(1);
             return R_NilValue;
         }
     } else if (m && n) {
-        int rhs = a->p == R_NilValue;
         int flip = rhs && kind;
         int k = kind == 1 ? a->nr : a->nc;
         product p = {compressed(rhs ? b : a), REAL_RO(rhs ? a->data : b->data),
                      REAL(data), NULL, flip ? n : m, k, flip ? m : n,
-                     kind, flip, 0, 0, 1};
+                     kind, flip, 0, 0, 1, 0};
         if (!k) memset(p.out, 0, (size_t)m * n * sizeof(double));
         else mixed_product(&p, rhs && !kind);
     }
