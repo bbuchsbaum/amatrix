@@ -71,3 +71,20 @@ test_that("CPU workspace respects byte limits, disabled reuse and explicit clear
     expect_equal(stats()$reuses, old)
   })
 })
+
+test_that("arithmetic covers uneven tails across worker thresholds", {
+  withr::local_options(list(amatrix.optional_backends = FALSE, amatrix.cpu_threads = 4L))
+  for (threshold in c(262144L, 393216L)) {
+    for (n in threshold + c(-1L, 0L, 3L)) {
+      a <- rep_len(c(0, -0, -1, 3, 0.5, 11, 8), n)
+      a[(n - 2L):n] <- c(NA_real_, -Inf, 13)
+      b <- rep_len(c(3, -4, 9, 0, 1), n)
+      x <- adgeMatrix(matrix(a, ncol = 1L), mode = "exact")
+      y <- adgeMatrix(matrix(b, ncol = 1L), mode = "exact")
+      expect_identical((x + y)@x, a + b)
+      expect_identical((x - y)@x, a - b)
+      expect_identical((x * 2)@x, a * 2)
+      expect_identical((3 / x)@x, 3 / a)
+    }
+  }
+})

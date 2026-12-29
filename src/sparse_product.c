@@ -15,6 +15,21 @@
 #define AM_FIXED_WIDTH static inline
 #endif
 
+#if defined(__APPLE__) && defined(__aarch64__)
+# define AM_SCATTER_WIDTH 16
+#else
+# define AM_SCATTER_WIDTH 8
+#endif
+
+#if defined(__SSE2__) || AM_SCATTER_WIDTH == 16
+/* Align rows of a packed panel to a cache line. The extra doubles
+ * cover any starting offset in the first line of the allocation. */
+static double *aligned_panel(size_t n, size_t line_bytes) {
+    double *p = (double *) R_alloc(n + line_bytes / sizeof(double) - 1, sizeof(double));
+    return p + (-(uintptr_t)p & (line_bytes - 1)) / sizeof(double);
+}
+#endif
+
 /* A CSC slice points into borrowed R arguments or call-local R_alloc
  * workspace. Dense results are allocated once in column-major order. */
 typedef struct {
@@ -256,7 +271,7 @@ static void dense_by_sparse(void *context, size_t part) {
     }
 }
 
-static inline void store8(const product *p, int i, int j, int width, const double *row) {
+static inline void store_panel_row(const product *p, int i, int j, int width, const double *row) {
     if (p->flip) memcpy(p->out + (R_xlen_t)i * p->n + j, row, width * sizeof(double));
     else if (width == 8)
         for (int c = 0; c < 8; ++c) p->out[(R_xlen_t)(j+c) * p->m + i] = row[c];
@@ -282,7 +297,7 @@ AM_FIXED_WIDTH void dot_panel(const product *p, const double *panel, int j, int 
             const double scale = a.x[z];
             for (int c = 0; c < pitch; ++c) row[c] += scale * rhs[c];
         }
-        store8(p, i, j, width, row);
+        store_panel_row(p, i, j, width, row);
     }
 }
 
@@ -427,7 +442,7 @@ static int sparse_vector(double *out, const am_view *s, const am_view *d, int do
 
 /* Scatter each sparse value to a contiguous row of the working panel.
  * Use narrow panels so several workers can each keep a small panel
- * hot. Wide products amortize traversal over eight columns. */
+ * hot. Wider products can amortize traversal over a full cache line. */
 AM_FIXED_WIDTH void scatter_panel(const product *p, double *restrict panel,
                                   int j, int width, int pitch) {
     const csc a = p->a;
@@ -435,7 +450,7 @@ AM_FIXED_WIDTH void scatter_panel(const product *p, double *restrict panel,
     memset(panel, 0, (size_t)m * pitch * sizeof(double));
     for (int l = 0; l < k; ++l) {
         if (a.p[l] == a.p[l+1]) continue;
-        double rhs[8] = {0};
+        double rhs[AM_SCATTER_WIDTH] = {0};
         if (p->kind == 2) memcpy(rhs, p->b + (R_xlen_t)l*n+j, width * sizeof(double));
         else if (width == pitch)
             for (int c = 0; c < pitch; ++c) rhs[c] = p->b[(R_xlen_t)(j+c)*k+l];
@@ -446,7 +461,7 @@ AM_FIXED_WIDTH void scatter_panel(const product *p, double *restrict panel,
             for (int c = 0; c < pitch; ++c) row[c] += scale * rhs[c];
         }
     }
-    for (int i = 0; i < m; ++i) store8(p, i, j, width, panel + pitch*i);
+    for (int i = 0; i < m; ++i) store_panel_row(p, i, j, width, panel + pitch*i);
 }
 
 static void sparse_panels(void *context, size_t part) {
@@ -464,6 +479,9 @@ static void sparse_panels(void *context, size_t part) {
             dot_panel(p, panel, j, width, 8, 0, m);
         } else if (pitch == 2) scatter_panel(p, panel, j, width, 2);
         else if (pitch == 4) scatter_panel(p, panel, j, width, 4);
+#if AM_SCATTER_WIDTH == 16
+        else if (pitch == 16) scatter_panel(p, panel, j, width, 16);
+#endif
         else scatter_panel(p, panel, j, width, 8);
     }
 }
@@ -501,13 +519,24 @@ static void mixed_product(product *p, int dense_left) {
         int pitch = 8;
         if (p->kind != 1 && nnz >= 65536)
             pitch = n == 2 ? 2 : n <= 24 ? 4 : 8;
+#if AM_SCATTER_WIDTH == 16
+        /* tcrossprod already stores the dense lanes contiguously.
+         * Use a full line when at least eight panels fit across the
+         * result and each worker needs at most 64 KiB of scratch. */
+        if (p->kind == 2 && n >= 128 && m <= 512 && work >= 131072)
+            pitch = 16;
+#endif
         p->pitch = pitch;
         const int blocks = n / pitch + (n % pitch != 0);
         if ((work >= 1048576 || pitch < 8) && blocks > 1)
             p->workers = am_cpu_workers(blocks < 6 ? blocks : 6);
         double small[8 * 128];
         size_t need = (size_t)rows * pitch * p->workers;
-        p->scratch = need <= 8 * 128 ? small : (double *)R_alloc(need, sizeof(double));
+#if AM_SCATTER_WIDTH == 16
+        if (pitch == 16) p->scratch = aligned_panel(need, 128);
+        else
+#endif
+            p->scratch = need <= 8 * 128 ? small : (double *)R_alloc(need, sizeof(double));
         run_blocks(p, blocks, 32, sparse_panels);
         return;
     }
@@ -566,10 +595,7 @@ SEXP am_sparse_product(SEXP state, SEXP x, const am_view *a, const am_view *b,
         else if (packed) {
             int pitch = width == 2 ? 2 : width <= 4 ? 4 : 8;
 #if defined(__SSE2__)
-            /* Keep a full eight-double row on a single 64-byte cache
-             * line. Spare doubles cover any offset within the first line. */
-            p.scratch = (double *)R_alloc((size_t)k * pitch + 7, sizeof(double));
-            p.scratch += (-(uintptr_t)p.scratch & 63u) / sizeof(double);
+            p.scratch = aligned_panel((size_t)k * pitch, 64);
 #else
             p.scratch = (double *)R_alloc((size_t)k * pitch, sizeof(double));
 #endif

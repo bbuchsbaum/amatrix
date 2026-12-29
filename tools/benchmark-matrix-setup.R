@@ -1,9 +1,10 @@
 #!/usr/bin/env Rscript
 # Compare installed versions with R_LIBS pointing at each library in turn.
-# Includes scope entry, construction and cleanup in each timed expression.
+# The default comparison times both scope entry and repeated calls inside a scope.
 # Use --inputs to include large conversions, reductions and a first write.
 # Use --outputs to time conversion to plain Matrix classes.
 # Use --blocks to include scope entry and cleanup for short product loops.
+# Use --prepared to define both functions once, then time the same loops.
 options(amatrix.optional_backends = FALSE)
 suppressPackageStartupMessages(library(amatrix))
 if (!requireNamespace("bench", quietly = TRUE)) stop("Install bench to run this script")
@@ -67,15 +68,22 @@ measure_outputs <- function(i) {
              time_us = 1e6 * as.numeric(timing$median), bytes = as.numeric(timing$mem_alloc))
 }
 
-measure_blocks <- function(i) {
+measure_blocks <- function(i, prepared = FALSE) {
   reference <- function(a, count) {
     for (j in seq_len(count)) result <- a %*% a
     result
   }
-  scoped <- function(a, count) with_amatrix(keep_classes = TRUE, code = {
-    for (j in seq_len(count)) result <- a %*% a
-    result
-  })
+  scoped <- if (prepared) {
+    with_amatrix(keep_classes = TRUE, code = function(a, count) {
+      for (j in seq_len(count)) result <- a %*% a
+      result
+    })
+  } else {
+    function(a, count) with_amatrix(keep_classes = TRUE, code = {
+      for (j in seq_len(count)) result <- a %*% a
+      result
+    })
+  }
   grid <- expand.grid(n = c(1L, 4L, 16L), count = c(1L, 2L, 4L, 8L, 16L, 32L))
   do.call(rbind, lapply(seq_len(nrow(grid)), function(k) {
     n <- grid$n[k]
@@ -95,9 +103,11 @@ measure_blocks <- function(i) {
 
 measure <- measure_setup
 args <- commandArgs(trailingOnly = TRUE)
-if (sum(c("--inputs", "--outputs", "--blocks") %in% args) > 1L)
+if (sum(c("--inputs", "--outputs", "--blocks", "--prepared") %in% args) > 1L)
   stop("Run one comparison at a time")
 if ("--blocks" %in% args) measure <- measure_blocks
+if ("--prepared" %in% args)
+  measure <- function(i) measure_blocks(i, prepared = TRUE)
 if ("--outputs" %in% args) {
   rownames(m) <- letters[1:4]
   m[abs(m) < 0.7] <- 0

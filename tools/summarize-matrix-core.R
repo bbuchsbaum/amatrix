@@ -63,8 +63,11 @@ if (sys.nframe() == 0L) {
                             as.numeric(Sys.getenv("AMATRIX_BENCH_ROUNDS", "6")))
   write.csv(results, row.names = FALSE)
   slow <- results[results$speedup <= 1, ]
-  message(sprintf("%s faster in %d/%d cases. Median %.3fx, minimum %.3fx. %d/%d rounds won.",
-                  results$mode[1], nrow(results) - nrow(slow), nrow(results),
+  label <- switch(results$mode[1], matrix = "keep_classes", `auto-matrix` = "auto, keep_classes",
+                  results$mode[1])
+  message(sprintf(paste("amatrix was faster than Matrix in %d/%d cases (%s).",
+                        "Median %.3fx, minimum %.3fx. %d/%d rounds won."),
+                  nrow(results) - nrow(slow), nrow(results), label,
                   median(results$speedup), min(results$speedup), sum(results$wins), sum(results$rounds)))
   if ("--require-faster" %in% args && nrow(slow))
     stop("Ties or losses in ", paste(paste0(slow$op, "(", slow$n, ")"), collapse = ", "), call. = FALSE)

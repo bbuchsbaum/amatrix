@@ -83,11 +83,12 @@ if (sys.nframe() == 0L) {
   results <- summarize_routes(inputs[-1L], inputs[1L])
   write.csv(results, row.names = FALSE)
   report <- function(g, label) {
-    message(sprintf("%s faster in %d/%d cases. Median %.3fx, minimum %.3fx. %d/%d repetitions won.",
-                    label, sum(g$speedup > 1), nrow(g), median(g$speedup), min(g$speedup),
+    message(sprintf(paste("amatrix was faster than Matrix in %d/%d cases (%s).",
+                          "Median %.3fx, minimum %.3fx. %d/%d repetitions won."),
+                    sum(g$speedup > 1), nrow(g), label, median(g$speedup), min(g$speedup),
                     sum(g$wins), sum(g$repetitions)))
   }
-  report(results, inputs[1L])
+  report(results, if (inputs[1L] == "matrix") "as.matrix" else inputs[1L])
   for (dev in unique(results$device)) report(results[results$device == dev, ], dev)
   slow <- results[results$speedup <= 1, ]
   if ("--require-faster" %in% args && nrow(slow))

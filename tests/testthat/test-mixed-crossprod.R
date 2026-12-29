@@ -158,3 +158,29 @@ test_that("packed cross-products validate both sides of a worker boundary", {
     rejected(bad)
   }
 })
+
+test_that("wide dense lanes preserve both sparse orientations and partial panels", {
+  set.seed(65599)
+  for (m in c(257L, 512L, 513L)) {
+    k <- 131L
+    s <- Matrix::rsparsematrix(m, k, density = 0.12)
+    rownames(s) <- paste0("s", seq_len(m))
+    sw <- adgCMatrix(s, mode = "exact")
+    for (n in c(127L, 128L, 129L, 257L)) {
+      x <- new("dgeMatrix", Dim = c(n, k), x = rnorm(n * k),
+               Dimnames = list(paste0("x", seq_len(n)), NULL))
+      xw <- adgeMatrix(x, mode = "exact")
+      ref <- list(tcrossprod(s, x), tcrossprod(x, s))
+      run <- function() list(tcrossprod(s, xw), tcrossprod(xw, s),
+                             tcrossprod(sw, xw), tcrossprod(xw, sw))
+      serial <- withr::with_options(list(amatrix.cpu_threads = 1L), run())
+      parallel <- withr::with_options(list(amatrix.cpu_threads = 6L), run())
+      for (i in seq_along(serial)) {
+        want <- ref[[if (i %% 2L) 1L else 2L]]
+        expect_identical(serial[[i]]@x, parallel[[i]]@x)
+        expect_identical(parallel[[i]]@Dimnames, want@Dimnames)
+        expect_equal(parallel[[i]]@x, want@x, tolerance = 1e-10)
+      }
+    }
+  }
+})
