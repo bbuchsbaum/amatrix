@@ -28,6 +28,7 @@ SEXP am_adopt_checked(SEXP state, SEXP data, SEXP dim, SEXP names, SEXP factors,
                       SEXP i, SEXP p, SEXP preferred, SEXP policy, SEXP precision, SEXP src_id);
 SEXP am_cpu_product(SEXP state, SEXP x, SEXP y, SEXP op);
 SEXP am_cpu_planned_product(SEXP state, SEXP x, SEXP y, SEXP op);
+SEXP am_lu_apply(SEXP lu, SEXP piv, SEXP dims, SEXP rhs);
 SEXP am_cpu_solve(SEXP state, SEXP x, SEXP y, SEXP planned);
 SEXP am_dense_lu(SEXP state, SEXP symbol, SEXP cache, SEXP a, SEXP b, int n, int p);
 SEXP am_cpu_arith(SEXP state, SEXP x, SEXP y, SEXP op);

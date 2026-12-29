@@ -80,7 +80,16 @@ test_that("rowsum and segment reductions handle names and missing groups", {
 
 test_that("assorted wrappers validate inputs and match base", {
   Q <- matrix(c(2, 1, 1, 3), 2, dimnames = list(NULL, c("p", "q")))
-  expect_identical(names(solve(adgeMatrix(Q), c(1, 2))), names(solve(Q, c(1, 2))))
+  # Matrix 1.5 returns a single column here. Newer releases return
+  # the same named vector as base::solve().
+  x <- adgeMatrix(Q)
+  answer <- solve(x, c(1, 2))
+  reference <- solve(amatrix_materialize_host(x), c(1, 2))
+  expect_identical(dim(answer), dim(reference))
+  expect_identical(dimnames(answer), dimnames(reference))
+  expect_identical(names(answer), names(reference))
+  expect_equal(as.numeric(answer), as.numeric(solve(Q, c(1, 2))))
+  if (is.null(dim(reference))) expect_identical(names(answer), names(solve(Q, c(1, 2))))
 
   set.seed(5)
   X <- Matrix::rsparsematrix(20, 5, 0.5)

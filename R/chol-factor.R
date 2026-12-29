@@ -895,13 +895,8 @@ am_lu_solve <- function(factor, B) {
     # Empty or NA-containing input: let base::solve produce its usual result.
     base::solve(factor@A, B_mat)
   } else {
-    n <- nrow(factor@A)
-    pivots <- lu_fac@x[seq.int(1L, n * n, by = n + 1L)]
-    if (any(pivots == 0)) {
-      stop("lu_solve: matrix is exactly singular (zero pivot in U)", call. = FALSE)
-    }
-    storage.mode(B_mat) <- "double"
-    out <- as.matrix(Matrix::solve(lu_fac, B_mat))
+    if (!is.double(B_mat)) storage.mode(B_mat) <- "double"
+    out <- .Call(am_lu_apply, lu_fac@x, lu_fac@perm, lu_fac@Dim, B_mat)
     dn <- list(colnames(factor@A), colnames(B_mat))
     dimnames(out) <- if (is.null(dn[[1L]]) && is.null(dn[[2L]])) NULL else dn
     out

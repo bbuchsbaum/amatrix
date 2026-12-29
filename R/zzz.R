@@ -236,6 +236,11 @@
     }
     assign(key, table, envir = ns)
   }
+  # Matrix added the qr.X generic after the 1.5 series. Register against
+  # the running method table even if another version built this package.
+  if (".__T__qr.X:base" %in% keys) {
+    methods::setMethod("qr.X", "amQR", .amatrix_qr_X, where = ns)
+  }
   .amatrix_state$matrix_tables <- keys
   invisible(NULL)
 }

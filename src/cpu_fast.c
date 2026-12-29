@@ -918,7 +918,13 @@ SEXP am_cpu_arith(SEXP state, SEXP x, SEXP y, SEXP op) {
     double *restrict out = REAL(data);
     /* Materialize ALTREP input and output pointers on the R thread.
      * The workers only visit disjoint ranges of plain doubles. */
-    int workers = len >= 262144 ? am_cpu_workers(len >= 1048576 ? 4 : 2) : 1;
+    int workers = 1;
+    if (len >= 1048576) workers = am_cpu_workers(4);
+#if defined(__linux__)
+    /* A second worker pays for the smaller range on Linux. On macOS
+     * and Windows the launch cost can exceed a single pass over 2 MiB. */
+    else if (len >= 262144) workers = am_cpu_workers(2);
+#endif
     if (workers == 1) {
         arithmetic(out, u, v, len, name[0], s, reverse);
     } else {

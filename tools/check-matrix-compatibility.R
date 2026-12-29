@@ -211,6 +211,39 @@ local({
 })
 message("Named dense, sparse and base inputs matched Matrix")
 
+local({
+  # Exercise methods on amQR as well as Matrix's plain QR exports.
+  a <- matrix(c(1, 4, 2, 2, 1, 0), 3L, dimnames = list(letters[1:3], LETTERS[1:2]))
+  for (make in list(adgeMatrix, adgCMatrix)) {
+    x <- make(a, mode = "exact")
+    f <- qr(x)
+    ref <- qr(amatrix_materialize_host(x))
+    stopifnot(identical(amatrix_materialize_host(f), ref),
+              identical(with_amatrix(wrap = TRUE, code = qr2rankMatrix(f)), Matrix::qr2rankMatrix(ref)))
+    for (op in list(qr.qy, qr.qty, qr.fitted, qr.resid, qr.coef)) {
+      stopifnot(isTRUE(all.equal(op(f, 1:3), op(ref, 1:3), tolerance = 1e-10)))
+    }
+    stopifnot(isTRUE(all.equal(as.matrix(qr.Q(f, Dvec = 1:2)),
+                               as.matrix(qr.Q(ref, Dvec = 1:2)), tolerance = 1e-10)))
+    if (is.qr(ref) || "qr.X" %in% api) {
+      recon <- if (is.qr(ref)) base::qr.X(ref) else qr.X(ref)
+      stopifnot(isTRUE(all.equal(qr.X(f), recon, tolerance = 1e-10)))
+    }
+    if (is.qr(ref)) {
+      lapack <- qr(x, LAPACK = TRUE)
+      stopifnot(is.qr(lapack), isTRUE(all.equal(base::qr.X(lapack), a, tolerance = 1e-10)))
+    } else {
+      stopifnot(identical(with_amatrix(wrap = TRUE, code = qrR(f)), Matrix::qrR(ref)))
+    }
+  }
+  system <- matrix(c(0, 3, 2, 1), 2L)
+  factor <- am_lu_factor(system)
+  for (b in list(c(1, 2), diag(2))) {
+    stopifnot(isTRUE(all.equal(am_lu_solve(factor, b), base::solve(system, b), tolerance = 1e-10)))
+  }
+})
+message("Wrapped QR consumers and pivoted LU solves matched Matrix")
+
 # The placeholder must stay compact through a version-3 RDS round-trip
 # even on hosts with no device backend installed.
 deferred <- getFromNamespace("new_adgeMatrix_deferred", "amatrix")

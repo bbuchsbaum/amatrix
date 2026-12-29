@@ -2,6 +2,7 @@
 # length-two RHS. Recording backend, strict double, cold then resident.
 # R 4.5.1 aarch64-apple-darwin20, Matrix 1.7-3.
 test_that("key-only resident methods cannot silently drop tol or pivot", {
+  local_fallback_log()
   counter <- new.env(parent = emptyenv())
   b <- make_recording_backend(counter, supported_ops = c("solve", "chol"))
   b$solve_resident <- function(a_key, b_key, out_key) {

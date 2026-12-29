@@ -1,0 +1,1 @@
+{"actor":"bbuchsbaum","entity":"bd-01MAZVZ6PFB4JGVJ95KW98YN0X","kind":"note","note_kind":"note","op":"20261229T031217.959293Z-p50340-c0001-r9afb-hd7ab8b","text":"Base dense reconstruction plus the live Matrix sparse method. A 1.5-0 build on Intel loaded with 1.6-5 passed 47 QR assertions, imports and unload.","ts":"2026-12-29T03:12:17.959293Z","v":1}

@@ -62,7 +62,7 @@ setOldClass(c("amQR", "amDenseQR"))
 
 .amatrix_wrap_qr <- function(qr_obj, x, method = "cpu") {
   stopifnot(is.list(qr_obj))
-  source_dim <- dim(.amatrix_host_arg(x))
+  source_dim <- dim(x)
   qr_factor <- qr_obj[["factor", exact = TRUE]]
   qr_factor_builder <- qr_obj[["factor_builder", exact = TRUE]]
   qr_factor_source <- qr_obj[["factor_source", exact = TRUE]]
@@ -152,28 +152,37 @@ setOldClass(c("amQR", "amDenseQR"))
     stop("unsupported QR payload", call. = FALSE)
   }
 
-  structure(
-    list(
-      qr = wrapped_payload,
-      representation = representation,
-      rank = rank,
-      backend = if (inherits(x, "aMatrix")) x@preferred_backend else "cpu",
-      precision = if (inherits(x, "aMatrix")) x@precision else amatrix_default_precision(),
-      method = method,
-      source_class = class(x)[[1]],
-      source_dim = source_dim,
-      thin = thin,
-      pivoted = pivoted,
-      pivot = pivot,
-      state = state,
-      q_materialized = q_materialized,
-      r_materialized = r_materialized
-    ),
-    class = c("amQR", "amDenseQR")
-  )
+  # LAPACK's base helpers read qr, rank, qraux and pivot by position.
+  # Preserve those fields as a unit and append amatrix metadata.
+  native <- is.qr(wrapped_payload)
+  fields <- if (native) unclass(wrapped_payload) else
+    list(qr = wrapped_payload, rank = rank, pivot = pivot)
+  result <- c(fields, list(
+    representation = representation,
+    backend = if (inherits(x, "aMatrix")) x@preferred_backend else "cpu",
+    precision = if (inherits(x, "aMatrix")) x@precision else amatrix_default_precision(),
+    method = method,
+    source_class = class(x)[[1]],
+    source_dim = source_dim,
+    thin = thin,
+    pivoted = pivoted,
+    state = state,
+    q_materialized = q_materialized,
+    r_materialized = r_materialized
+  ))
+  if (native) attr(result, "useLAPACK") <- attr(wrapped_payload, "useLAPACK", exact = TRUE)
+  if (!native) {
+    dn <- dimnames(x)
+    if (length(names(dn)) || !is.null(dn[[1L]]) || !is.null(dn[[2L]])) {
+      result$source_dimnames <- dn
+    }
+  }
+  class(result) <- c("amQR", "amDenseQR", if (native) "qr")
+  result
 }
 
 .amatrix_unwrap_qr <- function(qr) {
+  if (inherits(qr, "amQR") && is.qr(qr)) return(qr$state$factor)
   if (inherits(qr, "amQR") && !is.null(qr$qr)) {
     return(qr$qr)
   }
@@ -218,8 +227,10 @@ setOldClass(c("amQR", "amDenseQR"))
 
   pivot <- tryCatch(as.integer(qr_obj@q) + 1L, error = function(e) NULL)
   pivoted <- !is.null(pivot) && !identical(pivot, seq_along(pivot))
-  source_dim <- dim(.amatrix_host_arg(x))
-  rank <- as.integer(Matrix::rankMatrix(qr_obj@R)[1L])
+  source_dim <- dim(x)
+  # Work from the diagonal of the existing factor. rankMatrix(R) can
+  # densify a large sparse matrix and compute a second factorization.
+  rank <- if (all(source_dim)) as.integer(Matrix::qr2rankMatrix(qr_obj)) else 0L
 
   structure(
     list(
@@ -342,7 +353,10 @@ setOldClass(c("amQR", "amDenseQR"))
   if (!identical(.amatrix_qr_kind(qr), "explicit_qr")) {
     stop("source reconstruction is only supported for explicit_qr payloads", call. = FALSE)
   }
-  .amatrix_explicit_qr_q(qr) %*% .amatrix_explicit_qr_r(qr)
+  x <- .amatrix_explicit_qr_qy(qr, .amatrix_explicit_qr_r(qr))
+  if (isTRUE(qr$pivoted)) x <- x[, order(qr$pivot), drop = FALSE]
+  dimnames(x) <- qr$source_dimnames
+  x
 }
 
 .amatrix_qr_factor <- function(qr) {
@@ -528,7 +542,7 @@ am_qr_info <- function(qr) {
   out
 }
 
-.amatrix_explicit_qr_q <- function(qr) {
+.amatrix_explicit_qr_q <- function(qr, cache = TRUE) {
   payload <- .amatrix_unwrap_qr(qr)
   q_payload <- payload[["q", exact = TRUE]]
   if (!is.null(q_payload)) {
@@ -547,7 +561,7 @@ am_qr_info <- function(qr) {
     if (is.null(q_mat)) {
       stop("explicit QR resident q could not be materialized", call. = FALSE)
     }
-    if (inherits(qr, "amQR")) {
+    if (cache && inherits(qr, "amQR")) {
       qr$state$q <- q_mat
     }
     return(as.matrix(q_mat))
@@ -570,6 +584,28 @@ am_qr_info <- function(qr) {
   qr.R(payload, complete = complete)
 }
 
+# Thin Q contains enough information to complete an orthogonal basis.
+# Compute reflectors once, only for a request involving the extra columns.
+# A full qy/qty then needs O(m*p) storage, even on a very tall matrix.
+# These reflectors describe Q alone, not the QR factor of the source.
+.amatrix_qr_completion <- function(qr) {
+  if (!is.null(qr$state$completion)) return(qr$state$completion)
+  f <- base::qr(.amatrix_explicit_qr_q(qr, cache = FALSE), tol = 0)
+  # Allow for either sign convention on the backend's thin basis.
+  d <- diag(f$qr)
+  out <- list(factor = f, flip = which(d < 0))
+  qr$state$completion <- out
+  out
+}
+
+.amatrix_qr_complete_apply <- function(qr, y, transpose) {
+  basis <- .amatrix_qr_completion(qr)
+  flip <- basis$flip
+  if (transpose) y <- base::qr.qty(basis$factor, y)
+  if (length(flip)) y[flip, ] <- -y[flip, , drop = FALSE]
+  if (transpose) y else base::qr.qy(basis$factor, y)
+}
+
 .amatrix_qr_q <- function(qr, complete = FALSE) {
   if (identical(.amatrix_qr_kind(qr), "mlx_compact_qr")) {
     q_key <- .amatrix_qr_q_key(qr)
@@ -583,26 +619,43 @@ am_qr_info <- function(qr) {
     return(qr.Q(.amatrix_qr_factor(qr), complete = complete))
   }
   if (identical(.amatrix_qr_kind(qr), "explicit_qr")) {
+    if (complete && qr$thin && qr$source_dim[1L] > qr$source_dim[2L]) {
+      basis <- .amatrix_qr_completion(qr)
+      q <- base::qr.Q(basis$factor, complete = TRUE)
+      if (length(basis$flip)) q[, basis$flip] <- -q[, basis$flip, drop = FALSE]
+      return(q)
+    }
     return(.amatrix_explicit_qr_q(qr))
   }
   .amatrix_base_qr_q(qr, complete = complete)
 }
 
 .amatrix_qr_r <- function(qr, complete = FALSE) {
-  if (identical(.amatrix_qr_kind(qr), "mlx_compact_qr")) {
+  kind <- .amatrix_qr_kind(qr)
+  if (identical(kind, "mlx_compact_qr")) {
     payload <- .amatrix_unwrap_qr(qr)
     if (!is.null(payload[["r", exact = TRUE]])) {
-      return(as.matrix(payload[["r", exact = TRUE]]))
+      r <- as.matrix(payload[["r", exact = TRUE]])
+    } else if (!is.null(payload[["r_key", exact = TRUE]]) && identical(.amatrix_qr_backend_ops(qr), "mlx")) {
+      r <- .amatrix_explicit_qr_native_mlx("amatrix_mlx_resident_materialize", payload[["r_key", exact = TRUE]])
+    } else {
+      return(qr.R(.amatrix_qr_factor(qr), complete = complete))
     }
-    if (!is.null(payload[["r_key", exact = TRUE]]) && identical(.amatrix_qr_backend_ops(qr), "mlx")) {
-      return(.amatrix_explicit_qr_native_mlx("amatrix_mlx_resident_materialize", payload[["r_key", exact = TRUE]]))
-    }
-    return(qr.R(.amatrix_qr_factor(qr), complete = complete))
+  } else if (identical(kind, "explicit_qr")) {
+    r <- .amatrix_explicit_qr_r(qr)
+  } else {
+    return(.amatrix_base_qr_r(qr, complete = complete))
   }
-  if (identical(.amatrix_qr_kind(qr), "explicit_qr")) {
-    return(.amatrix_explicit_qr_r(qr))
+  if (complete && nrow(r) < qr$source_dim[1L]) {
+    r <- rbind(r, matrix(0, qr$source_dim[1L] - nrow(r), ncol(r)))
   }
-  .amatrix_base_qr_r(qr, complete = complete)
+  dn <- qr$source_dimnames
+  if (!is.null(dn)) {
+    if (length(dn[[1L]])) dn[[1L]] <- dn[[1L]][seq_len(nrow(r))]
+    if (qr$pivoted && length(dn[[2L]])) dn[[2L]] <- dn[[2L]][qr$pivot]
+    dimnames(r) <- dn
+  }
+  r
 }
 
 .amatrix_mlx_compact_qr_qty <- function(qr, y) {
@@ -897,9 +950,44 @@ dim.amDenseQR <- function(x) {
   .amatrix_qr_source_dim(x)
 }
 
+# Materialize only for a caller that needs the original factor class.
+# Device QR can store separate Q and R or a tree of compact factors.
+.amatrix_qr_host <- function(qr) {
+  if (identical(qr$representation, "base_qr")) return(.amatrix_unwrap_qr(qr))
+  if (is.qr(qr$state$factor)) return(qr$state$factor)
+  if (identical(qr$representation, "explicit_qr") ||
+      is.function(qr$state$factor_builder)) return(.amatrix_qr_factor(qr))
+  m <- as.matrix(.amatrix_qr_q(qr)) %*% as.matrix(.amatrix_qr_r(qr))
+  if (isTRUE(qr$pivoted)) m <- m[, order(qr$pivot), drop = FALSE]
+  dimnames(m) <- qr$source_dimnames
+  base::qr(m)
+}
+
+.amatrix_qr_X <- function(qr, complete = FALSE, ncol, ...) {
+  if (identical(qr$representation, "explicit_qr") && !complete && missing(ncol) &&
+      qr$source_dim[1L] >= qr$source_dim[2L] && !...length()) {
+    return(.amatrix_qr_reconstruct_source(qr))
+  }
+  # Matrix 1.6 with R 4.3 can force a missing ncol in its default
+  # method. Use base directly for a dense factor, preserving lazy defaults.
+  host <- .amatrix_qr_host(qr)
+  generic <- if (is.qr(host)) base::qr.X else getExportedValue("Matrix", "qr.X")
+  if (missing(ncol)) generic(host, complete = complete, ...)
+  else generic(host, complete = complete, ncol = ncol, ...)
+}
+
 #' @exportMethod qr.Q
-setMethod("qr.Q", signature(qr = "amQR"), function(qr, complete = FALSE) {
-  .amatrix_rewrap_qr_result(qr, .amatrix_qr_q(qr, complete = complete))
+setMethod("qr.Q", signature(qr = "amQR"), function(qr, complete = FALSE, Dvec) {
+  if (missing(Dvec)) {
+    q <- .amatrix_qr_q(qr, complete = complete)
+  } else if (identical(qr$representation, "base_qr")) {
+    q <- qr.Q(.amatrix_qr_factor(qr), complete = complete, Dvec = Dvec)
+  } else {
+    q <- .amatrix_qr_q(qr, complete = complete)
+    weights <- if (complete) rep_len(Dvec, ncol(q)) else Dvec[seq_len(ncol(q))]
+    q <- sweep(q, 2L, weights, "*")
+  }
+  .amatrix_rewrap_qr_result(qr, q)
 })
 
 #' @exportMethod qr.R
@@ -912,56 +1000,69 @@ setMethod("qr.solve", signature(a = "amQR", b = "missing"), function(a, b, tol =
   .amatrix_rewrap_qr_result(a, .amatrix_qr_solve_value(a, tol = tol))
 })
 
+# Native helpers distinguish a vector from a one-column matrix and supply
+# the appropriate names. Device kernels require a two-dimensional block.
+.amatrix_qr_rhs <- function(qr, y, op, ...) {
+  rhs <- .amatrix_host_arg(y)
+  vector <- is.null(dim(rhs))
+  if (vector && identical(qr$representation, "base_qr")) return(op(qr, rhs, ...))
+  rhs <- as.matrix(rhs)
+  value <- op(qr, rhs, ...)
+  if (!identical(qr$representation, "base_qr")) {
+    if (identical(op, .amatrix_qr_coef_value) || identical(op, .amatrix_qr_solve_value)) {
+      rows <- qr$source_dimnames[[2L]]
+      if (!is.null(rows) || !is.null(colnames(rhs))) dimnames(value) <- list(rows, colnames(rhs))
+    } else if (identical(dim(value), dim(rhs))) {
+      dimnames(value) <- dimnames(rhs)
+    }
+  }
+  if (vector) return(drop(as.matrix(value)))
+  .amatrix_rewrap_qr_result(qr, value)
+}
+
 #' @exportMethod qr.solve
 setMethod("qr.solve", signature(a = "amQR", b = "ANY"), function(a, b, tol = 1e-07) {
-  b_mat <- as.matrix(.amatrix_host_arg(b))
-  .amatrix_rewrap_qr_result(a, .amatrix_qr_solve_value(a, b = b_mat, tol = tol))
+  .amatrix_qr_rhs(a, b, .amatrix_qr_solve_value, tol = tol)
 })
 
 #' @exportMethod qr.coef
 setMethod("qr.coef", signature(qr = "amQR", y = "ANY"), function(qr, y) {
-  y_mat <- as.matrix(.amatrix_host_arg(y))
-  .amatrix_rewrap_qr_result(qr, .amatrix_qr_coef_value(qr, y_mat))
+  .amatrix_qr_rhs(qr, y, .amatrix_qr_coef_value)
 })
+
+.amatrix_qr_apply_q <- function(qr, y, transpose) {
+  if (identical(.amatrix_qr_kind(qr), "mlx_compact_qr")) {
+    if (transpose) return(.amatrix_mlx_compact_qr_qty(qr, y))
+    return(.amatrix_mlx_compact_qr_qy(qr, y))
+  }
+  if (identical(.amatrix_qr_kind(qr), "explicit_qr") &&
+      !(identical(.amatrix_qr_helper_path(qr), "compact_factor") && .amatrix_qr_compact_available(qr))) {
+    if (qr$thin && qr$source_dim[1L] > qr$source_dim[2L] && nrow(y) == qr$source_dim[1L]) {
+      return(.amatrix_qr_complete_apply(qr, y, transpose))
+    }
+    if (transpose) return(.amatrix_explicit_qr_qty(qr, y))
+    return(.amatrix_explicit_qr_qy(qr, y))
+  }
+  factor <- .amatrix_qr_factor(qr)
+  if (transpose) qr.qty(factor, y) else qr.qy(factor, y)
+}
 
 #' @exportMethod qr.qty
 setMethod("qr.qty", signature(qr = "amQR", y = "ANY"), function(qr, y) {
-  y_mat <- as.matrix(.amatrix_host_arg(y))
-  if (identical(.amatrix_qr_kind(qr), "mlx_compact_qr")) {
-    return(.amatrix_rewrap_qr_result(qr, .amatrix_mlx_compact_qr_qty(qr, y_mat)))
-  }
-  if (identical(.amatrix_qr_kind(qr), "explicit_qr")) {
-    if (identical(.amatrix_qr_helper_path(qr), "compact_factor") && .amatrix_qr_compact_available(qr)) {
-      return(.amatrix_rewrap_qr_result(qr, qr.qty(.amatrix_qr_factor(qr), y_mat)))
-    }
-    return(.amatrix_rewrap_qr_result(qr, .amatrix_explicit_qr_qty(qr, y_mat)))
-  }
-  .amatrix_rewrap_qr_result(qr, qr.qty(.amatrix_qr_factor(qr), y_mat))
+  .amatrix_qr_rhs(qr, y, .amatrix_qr_apply_q, transpose = TRUE)
 })
 
 #' @exportMethod qr.qy
 setMethod("qr.qy", signature(qr = "amQR", y = "ANY"), function(qr, y) {
-  y_mat <- as.matrix(.amatrix_host_arg(y))
-  if (identical(.amatrix_qr_kind(qr), "mlx_compact_qr")) {
-    return(.amatrix_rewrap_qr_result(qr, .amatrix_mlx_compact_qr_qy(qr, y_mat)))
-  }
-  if (identical(.amatrix_qr_kind(qr), "explicit_qr")) {
-    if (identical(.amatrix_qr_helper_path(qr), "compact_factor") && .amatrix_qr_compact_available(qr)) {
-      return(.amatrix_rewrap_qr_result(qr, qr.qy(.amatrix_qr_factor(qr), y_mat)))
-    }
-    return(.amatrix_rewrap_qr_result(qr, .amatrix_explicit_qr_qy(qr, y_mat)))
-  }
-  .amatrix_rewrap_qr_result(qr, qr.qy(.amatrix_qr_factor(qr), y_mat))
+  .amatrix_qr_rhs(qr, y, .amatrix_qr_apply_q, transpose = FALSE)
 })
 
 #' @exportMethod qr.fitted
 setMethod("qr.fitted", signature(qr = "amQR", y = "ANY"), function(qr, y, k = NULL) {
-  y_mat <- as.matrix(.amatrix_host_arg(y))
-  .amatrix_rewrap_qr_result(qr, .amatrix_qr_fitted_value(qr, y_mat, k = k))
+  .amatrix_qr_rhs(qr, y, .amatrix_qr_fitted_value, k = k)
 })
 
 #' @exportMethod qr.resid
 setMethod("qr.resid", signature(qr = "amQR", y = "ANY"), function(qr, y) {
-  y_mat <- as.matrix(.amatrix_host_arg(y))
-  .amatrix_rewrap_qr_result(qr, .amatrix_qr_resid_value(qr, y_mat))
+  .amatrix_qr_rhs(qr, y, .amatrix_qr_resid_value)
 })

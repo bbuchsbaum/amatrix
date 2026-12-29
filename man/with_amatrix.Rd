@@ -20,7 +20,8 @@ or \code{"arrayfire"}.}
 \code{Matrix()}, \code{sparseMatrix()}, \code{rsparsematrix()}, \code{bandSparse()} and
 \code{bdiag()} automatically wrap general double dense and compressed-column
 results. Local product, margin summary and \code{as.matrix()} functions avoid repeated
-method lookup for these objects. Other storage classes and explicitly qualified calls such as
+method lookup for these objects. Local \code{qrR()} and \code{qr2rankMatrix()}
+also accept wrapped QR factors. Other storage classes and explicitly qualified calls such as
 \code{Matrix::Matrix()} retain their Matrix behavior. Assignments in the
 block stay local. Return the objects you want to keep from the block.
 To use existing inputs, pass a character vector of variable names, for

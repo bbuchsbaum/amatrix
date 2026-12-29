@@ -1463,11 +1463,25 @@ am_chol <- function(x, ...) {
 #' Computes the QR decomposition of a matrix or \code{aMatrix}, routing to
 #' a backend-specific implementation when available.
 #'
+#' A dense CPU factor inherits from \code{qr} and retains the original
+#' field order, including the numeric matrix in \code{qr_obj$qr}. A sparse
+#' factor uses \code{Matrix::qr2rankMatrix} on the computed factor to
+#' estimate rank. This diagonal estimate can differ from an SVD near
+#' rank deficiency.
+#'
+#' Explicit backend factors normally store thin Q. Requesting full
+#' \code{qr.Q}, \code{qr.qy} or \code{qr.qty} on a tall factor can build
+#' and cache host reflectors for the additional directions. The signs and
+#' choice of orthogonal complement can depend on the backend. Dense QR
+#' options such as \code{tol} and \code{LAPACK} use the host routine.
+#' Use \code{\link{amatrix_materialize_host}} for a function that requires
+#' the original \code{qr} or \code{sparseQR} class.
+#'
 #' @param x A matrix or \code{aMatrix} object.
 #' @param ... Additional arguments passed to the underlying QR routine.
 #'
-#' @return An object of class \code{amDenseQR} (or a wrapped sparse QR
-#'   for \code{adgCMatrix} input) containing the factorisation components.
+#' @return An \code{amQR} object containing the factorization components.
+#'   Dense factors also inherit from \code{amDenseQR}.
 #'
 #' @examples
 #' m <- adgeMatrix(matrix(rnorm(12), 4, 3))
@@ -1481,6 +1495,16 @@ am_qr <- function(x, ...) {
   if (inherits(x, "adgCMatrix")) {
     host <- amatrix_materialize_host(x)
     return(.amatrix_wrap_sparse_qr(Matrix::qr(host, ...), x, method = "cpu"))
+  }
+  # Native device QR implements an unpivoted thin decomposition. In
+  # particular it cannot implement LINPACK's tol or LAPACK's pivoting.
+  # Host-only CPU matrices can skip planning after the registry, health
+  # and residency checks made by am_cpu_read.
+  if (inherits(x, "adgeMatrix") &&
+      (...length() || x@preferred_backend == "cpu" || x@policy == "cpu")) {
+    host <- .Call(am_cpu_read, .amatrix_state, x, NULL)
+    if (is.null(host) && ...length()) host <- as.matrix(amatrix_materialize_host(x))
+    if (!is.null(host)) return(.amatrix_wrap_qr(base::qr(host, ...), x))
   }
   qr_value <- amatrix_dispatch_op(
     x = x,

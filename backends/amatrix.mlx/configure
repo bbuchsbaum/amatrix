@@ -6,7 +6,20 @@ src_dir="src"
 makevars="${src_dir}/Makevars"
 prefix=""
 
-if [ -n "${MLX_C_PREFIX:-}" ] && [ -d "${MLX_C_PREFIX}" ]; then
+# An Intel R running under Rosetta can still find the native Homebrew
+# installation. It cannot link or load the Apple Silicon bridge.
+case "${R_PLATFORM:-}" in
+  aarch64-apple-darwin*|arm64-apple-darwin*) native=yes ;;
+  "") case "$(uname -s)-$(uname -m)" in
+        Darwin-arm64|Darwin-aarch64) native=yes ;;
+        *) native=no ;;
+      esac ;;
+  *) native=no ;;
+esac
+
+if [ "$native" = no ]; then
+  echo "configure: MLX needs an Apple Silicon build of R"
+elif [ -n "${MLX_C_PREFIX:-}" ] && [ -d "${MLX_C_PREFIX}" ]; then
   prefix="${MLX_C_PREFIX}"
 elif command -v brew >/dev/null 2>&1; then
   maybe_prefix="$(brew --prefix mlx-c 2>/dev/null || true)"
@@ -49,5 +62,5 @@ else
     -e "s|@MLX_LIBS@||g" \
     -e "s|@METAL_OBJECT@||g" \
     "${src_dir}/Makevars.in" > "${makevars}"
-  echo "configure: mlx-c not found, building mock bridge only"
+  echo "configure: native mlx-c unavailable, building mock bridge only"
 fi

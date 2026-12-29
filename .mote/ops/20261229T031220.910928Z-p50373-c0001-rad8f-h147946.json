@@ -1,0 +1,1 @@
+{"actor":"bbuchsbaum","entity":"bd-01MAZV75WTTPWS2H88972TT42C","kind":"note","note_kind":"note","op":"20261229T031220.910928Z-p50373-c0001-rad8f-h147946","text":"R 4.3.2 Matrix 1.5-0 failed on solve(denseLU, matrix). Direct dgetrs validates dimensions and all pivots. Passed Intel and native focused helpers.","ts":"2026-12-29T03:12:20.910928Z","v":1}

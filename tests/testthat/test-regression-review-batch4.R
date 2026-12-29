@@ -33,10 +33,7 @@ test_that("products with a plain matrix operand match base above the in-place th
 })
 
 test_that("the fallback log is bounded", {
-  state <- amatrix:::.amatrix_state
-  old_log <- state$fallback_log
-  on.exit(state$fallback_log <- old_log, add = TRUE)
-  amatrix_fallback_log_reset()
+  local_fallback_log()
   for (i in seq_len(1100L)) {
     amatrix:::.amatrix_log_fallback(op = "matmul", backend = "fake", reason = as.character(i))
   }
@@ -176,6 +173,7 @@ test_that("an explicit calibration overrides the uncalibrated rule", {
 })
 
 test_that("deferred resident results are treated as success, not failure", {
+  local_fallback_log()
   # A backend whose resident kernels return NULL when defer = TRUE (the result
   # stays on the device). The dense product must use the resident path, give a
   # deferred object, and leave the backend healthy.

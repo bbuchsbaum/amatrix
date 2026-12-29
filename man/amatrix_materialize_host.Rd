@@ -8,10 +8,10 @@ amatrix_materialize_host(x)
 }
 \arguments{
 \item{x}{An \code{aMatrix} object (\code{adgeMatrix},
-\code{adgCMatrix}, or \code{aTransposeView}).}
+\code{adgCMatrix}, or \code{aTransposeView}) or an \code{amQR} factor.}
 }
 \value{
-A \code{dgeMatrix}, \code{dgCMatrix}, or the original object
+A \code{dgeMatrix}, \code{dgCMatrix}, \code{qr}, \code{sparseQR}, or the original object
   if no materialization is needed.
 }
 \description{
@@ -19,8 +19,9 @@ Downloads any GPU-resident data and returns a standard
 \code{Matrix}-package object on the host. For \code{adgeMatrix}
 inputs the result is a \code{dgeMatrix}; for \code{adgCMatrix}
 inputs the result is a \code{dgCMatrix}; for \code{aTransposeView}
-the transposed dense host matrix is returned. Host-only objects are
-returned unchanged.
+the transposed dense host matrix is returned. An \code{amQR} returns
+the CPU factor or reconstructs a host factor from the backend data.
+Other host-only objects are returned unchanged.
 }
 \examples{
 m <- adgeMatrix(matrix(1:6, 2, 3))

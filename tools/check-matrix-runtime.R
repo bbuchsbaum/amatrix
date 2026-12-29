@@ -40,6 +40,20 @@ check_wrappers <- function() {
     stopifnot(methods::validObject(object), methods::is(object, parent),
               setequal(methods::extends(cls), c(cls, "aMatrix", methods::extends(parent))))
   }
+  # Cross the 1.5/1.6 boundary in either direction without reinstalling.
+  for (z in objects[c("dgeMatrix", "dgCMatrix")]) {
+    f <- Matrix::qr(z)
+    h <- Matrix::qr(ext$amatrix_materialize_host(z))
+    stopifnot(identical(ext$amatrix_materialize_host(f), h),
+              identical(Matrix::qr.coef(f, 1:3), Matrix::qr.coef(h, 1:3)))
+    if ("qr.X" %in% getNamespaceExports(matrix_ns)) {
+      reconstruct <- getExportedValue(matrix_ns, "qr.X")
+      ref <- if (is.qr(h)) base::qr.X(h) else reconstruct(h)
+      stopifnot(isTRUE(all.equal(reconstruct(f), ref, tolerance = 1e-10)))
+    } else if (is.qr(h)) {
+      stopifnot(isTRUE(all.equal(base::qr.X(f), base::qr.X(h), tolerance = 1e-10)))
+    }
+  }
   rhs <- c(1, 2)
   for (x in objects[c("dgeMatrix", "dgCMatrix")]) {
     product <- x %*% rhs

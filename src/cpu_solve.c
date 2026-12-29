@@ -77,3 +77,36 @@ SEXP am_dense_lu(SEXP state, SEXP symbol, SEXP cache, SEXP a, SEXP b, int n, int
     UNPROTECT(3);
     return info ? R_NilValue : data;
 }
+
+/* Matrix's denseLU stores DGETRF output and one-based pivot indices.
+ * Older releases have no solve(denseLU, matrix) method. Check every
+ * pivot before passing an externally supplied S4 factor to LAPACK. */
+SEXP am_lu_apply(SEXP lu, SEXP piv, SEXP dims, SEXP rhs) {
+    SEXP shape = Rf_getAttrib(rhs, R_DimSymbol);
+    if (TYPEOF(lu) != REALSXP || TYPEOF(piv) != INTSXP ||
+        TYPEOF(dims) != INTSXP || XLENGTH(dims) != 2 ||
+        TYPEOF(rhs) != REALSXP || TYPEOF(shape) != INTSXP || XLENGTH(shape) != 2)
+        Rf_error("invalid LU factor or right-hand side");
+    int n = INTEGER(dims)[0], p = INTEGER(shape)[1];
+    if (n <= 0 || p < 0 || INTEGER(dims)[1] != n || INTEGER(shape)[0] != n ||
+        XLENGTH(piv) != n || XLENGTH(lu) != (double)n * n || XLENGTH(rhs) != (double)n * p)
+        Rf_error("invalid dimensions for LU solve");
+    const int *ipiv = INTEGER_RO(piv);
+    const double *values = REAL_RO(lu);
+    for (int i = 0; i < n; ++i) {
+        if (ipiv[i] <= i || ipiv[i] > n)
+            Rf_error("invalid LU pivot index");
+        if (values[(R_xlen_t)i * n + i] == 0.0)
+            Rf_error("lu_solve: matrix is exactly singular (zero pivot in U)");
+    }
+    SEXP result = PROTECT(Rf_allocMatrix(REALSXP, n, p));
+    if (p) {
+        int info = 0;
+        double *out = REAL(result);
+        memcpy(out, REAL_RO(rhs), (size_t)n * p * sizeof(double));
+        F77_CALL(dgetrs)("N", &n, &p, values, &n, ipiv, out, &n, &info FCONE);
+        if (info) Rf_error("DGETRS failed with code %d", info);
+    }
+    UNPROTECT(1);
+    return result;
+}

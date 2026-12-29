@@ -285,7 +285,8 @@ amatrix_set_default_precision <- function(precision) {
 #'   \code{Matrix()}, \code{sparseMatrix()}, \code{rsparsematrix()}, \code{bandSparse()} and
 #'   \code{bdiag()} automatically wrap general double dense and compressed-column
 #'   results. Local product, margin summary and \code{as.matrix()} functions avoid repeated
-#'   method lookup for these objects. Other storage classes and explicitly qualified calls such as
+#'   method lookup for these objects. Local \code{qrR()} and \code{qr2rankMatrix()}
+#'   also accept wrapped QR factors. Other storage classes and explicitly qualified calls such as
 #'   \code{Matrix::Matrix()} retain their Matrix behavior. Assignments in the
 #'   block stay local. Return the objects you want to keep from the block.
 #'   To use existing inputs, pass a character vector of variable names, for
@@ -506,9 +507,18 @@ with_amatrix <- function(policy = NULL, precision = NULL, code, wrap = FALSE) {
   })
 }
 
+.amatrix_scoped_qr_helper <- function(generic) {
+  list(generic = generic, run = function(qr, ...) {
+    if (inherits(qr, "amQR")) qr <- .amatrix_qr_host(qr)
+    generic(qr, ...)
+  })
+}
+
 # Resolve the generics at block entry. An S4 method table serialized when
 # amatrix was installed can be different from the one in this R session.
 .amatrix_scoped_ops <- function() list(
+  qrR = .amatrix_scoped_qr_helper(Matrix::qrR),
+  qr2rankMatrix = .amatrix_scoped_qr_helper(Matrix::qr2rankMatrix),
   rowSums = .amatrix_scoped_margin(Matrix::rowSums, 0L),
   colSums = .amatrix_scoped_margin(Matrix::colSums, 1L),
   rowMeans = .amatrix_scoped_margin(Matrix::rowMeans, 2L),
