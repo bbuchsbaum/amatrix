@@ -95,6 +95,25 @@ test_that("device discovery is shared only within each group of new inputs", {
   }, backend = backend, name = "mlx")
 })
 
+test_that("named Matrix inputs keep labels, factor caches and independent identities", {
+  dn <- list(rows = c("a", "b"), columns = c("x", "y", "z"))
+  a <- new("dgeMatrix", x = c(0, 1, 2, 3, 4, 0), Dim = c(2L, 3L), Dimnames = dn)
+  b <- as(a, "CsparseMatrix")
+  other <- a
+  cached <- a
+  cached@factors <- list(qr = base::qr(as.matrix(a)))
+  vals <- with_amatrix(policy = "cpu", wrap = c("a", "b", "other", "cached"),
+                       code = list(a, b, other, cached))
+  for (i in seq_along(vals)) {
+    expect_true(validObject(vals[[i]]))
+    expect_identical(vals[[i]]@Dimnames, dn)
+    expect_identical(vals[[i]]@preferred_backend, "cpu")
+    expect_identical(as.matrix(vals[[i]]), as.matrix(a))
+  }
+  expect_identical(vals[[4L]]@factors, cached@factors)
+  expect_identical(anyDuplicated(vapply(vals, slot, "", name = "object_id")), 0L)
+})
+
 test_that("named scopes resolve just the requested bindings and keep local assignments", {
   reads <- 0L
   makeActiveBinding("chosen", function() {

@@ -25,7 +25,7 @@
     F(product_labels) F(solve_cache) F(unnamed_inverse) F(solve_rhs_names) \
     F(matmul) F(crossprod) F(tcrossprod) F(ewise) F(rowSums) F(colSums) \
     F(margin_fallback) F(empty_mean) F(nan_as_missing) F(resident_entry) F(cold_support) F(auto) \
-    F(sparse_qr)
+    F(sparse_qr) F(package)
 
 #define DECLARE(name) static SEXP s_##name;
 AM_SYMBOLS(DECLARE)
@@ -604,6 +604,42 @@ SEXP am_adopt_checked(SEXP state, SEXP data, SEXP dim, SEXP names, SEXP factors,
         !allowed(precision, binding(state, s_precisions)) ||
         !canonical_storage(data, dim, names, factors, i, p)) return R_NilValue;
     return wrap(state, data, dim, names, i, p, preferred, policy, precision, src_id);
+}
+
+/* A named scope already chose its device for this group of inputs. Read
+ * general Matrix slots together and apply the same validity checks as the
+ * individual constructors. Leave cached factors and unusual slots to R. */
+SEXP am_scope_matrix(SEXP state, SEXP x, SEXP preferred, SEXP policy,
+                     SEXP precision, SEXP min_nnz) {
+    if (!Rf_isS4(x) || !scalar_string(preferred) ||
+        !allowed(policy, binding(state, s_policies)) ||
+        !allowed(precision, binding(state, s_precisions))) return R_NilValue;
+    SEXP cls = Rf_getAttrib(x, R_ClassSymbol);
+    int sparse = string_value(cls) == cls_dgc;
+    if ((!sparse && string_value(cls) != cls_dge) ||
+        !string_is(Rf_getAttrib(cls, s_package), "Matrix")) return R_NilValue;
+    SEXP data = Rf_getAttrib(x, s_x);
+#if R_VERSION >= R_Version(4, 5, 0)
+    if (ANY_ATTRIB(data)) return R_NilValue;
+#else
+    if (ATTRIB(data) != R_NilValue) return R_NilValue;
+#endif
+    SEXP dim = Rf_getAttrib(x, s_Dim), names = Rf_getAttrib(x, s_Dimnames);
+    SEXP i = sparse ? Rf_getAttrib(x, s_i) : R_NilValue;
+    SEXP p = sparse ? Rf_getAttrib(x, s_p) : R_NilValue;
+    if ((sparse && p == R_NilValue) ||
+        !canonical_storage(data, dim, names, Rf_getAttrib(x, s_factors), i, p))
+        return R_NilValue;
+    SEXP ans = PROTECT(wrap(state, data, dim, names, i, p, preferred, policy, precision, R_NilValue));
+    int can_switch = !sparse || (min_nnz != R_NilValue && XLENGTH(data) >= Rf_asReal(min_nnz));
+    if (ans != R_NilValue && can_switch && string_is(preferred, "mlx") &&
+        string_is(policy, "auto") && string_is(precision, "fast")) {
+        SEXP enabled = PROTECT(Rf_ScalarLogical(TRUE));
+        Rf_defineVar(s_auto_spmm, enabled, Rf_getAttrib(ans, s_finalizer_env));
+        UNPROTECT(1);
+    }
+    UNPROTECT(1);
+    return ans;
 }
 
 /* Return an exact Matrix object without a second wrapper or identity.

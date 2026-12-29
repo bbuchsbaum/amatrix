@@ -407,12 +407,14 @@ with_amatrix <- function(policy = NULL, precision = NULL, code, wrap = FALSE) {
     x <- values[[i]]
     if (isS4(x)) {
       storage <- class(x)[[1L]]
-      if (storage == "dgeMatrix") {
-        values[[i]] <- new_adgeMatrix(x, preferred, policy, precision, automatic = TRUE)
-        next
-      }
-      if (storage == "dgCMatrix") {
-        values[[i]] <- new_adgCMatrix(x, preferred, policy, precision, automatic = TRUE)
+      if (storage == "dgeMatrix" || storage == "dgCMatrix") {
+        obj <- .Call(am_scope_matrix, .amatrix_state, x, preferred, policy, precision,
+                     .amatrix_state$auto_spmm[["nnz"]])
+        if (is.null(obj)) {
+          make <- if (storage == "dgeMatrix") new_adgeMatrix else new_adgCMatrix
+          obj <- make(x, preferred, policy, precision, automatic = TRUE)
+        }
+        values[[i]] <- obj
         next
       }
       # A concrete wrapper already has an identity and a dispatch policy.

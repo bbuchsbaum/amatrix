@@ -33,6 +33,7 @@ static const R_CallMethodDef call_methods[] = {
   {"am_sparse_segment_sum_c", (DL_FUNC) &am_sparse_segment_sum_c, 6},
   {"am_object_id", (DL_FUNC) &am_object_id, 1},
   {"am_adopt_checked", (DL_FUNC) &am_adopt_checked, 11},
+  {"am_scope_matrix", (DL_FUNC) &am_scope_matrix, 6},
   {"am_cpu_product", (DL_FUNC) &am_cpu_product, 4},
   {"am_cpu_planned_product", (DL_FUNC) &am_cpu_planned_product, 4},
   {"am_lu_apply", (DL_FUNC) &am_lu_apply, 4},
