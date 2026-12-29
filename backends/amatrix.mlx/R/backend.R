@@ -1299,6 +1299,10 @@ amatrix_mlx_backend <- function() {
     resident_materialize = function(key) {
       amatrix_mlx_resident_materialize(key)
     },
+    reusable_view = function(x) {
+      inherits(x, c("dgeMatrix", "adgeMatrix")) &&
+        .Call("amatrix_mlx_reusable_view_bridge", x@x, x@Dim, PACKAGE = "amatrix.mlx")
+    },
     resident_view = function(key, dim) {
       .Call("amatrix_mlx_resident_view_bridge", as.character(key), as.integer(dim))
     },
@@ -1319,6 +1323,9 @@ amatrix_mlx_backend <- function() {
     },
     ewise_resident = function(lhs_key, rhs, op, out_key, defer = FALSE) {
       amatrix_mlx_ewise_resident(lhs_key, rhs, op, out_key, defer = defer)
+    },
+    ewise_resident_left = function(key, scalar, op, out_key, defer = FALSE) {
+      amatrix_mlx_ewise_resident(key, scalar, paste0("r", op), out_key, defer = defer)
     },
     rowSums_resident = function(x_key, na.rm = FALSE, dims = 1L) {
       amatrix_mlx_rowSums_resident(x_key, na.rm = na.rm, dims = dims)

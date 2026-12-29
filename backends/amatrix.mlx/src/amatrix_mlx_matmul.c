@@ -2115,28 +2115,35 @@ static SEXP amatrix_mlx_sum_axis_real(SEXP x, SEXP axis, bool resident) {
 
 static R_altrep_class_t mlx_result_class;
 
+/* Test ownership and shape without requesting a pointer to R data. The
+ * only valid view here is this driver's still-unread, immutable array. */
+static mlx_array *amatrix_mlx_reusable_view(SEXP data, SEXP dim) {
+  if (!ALTREP(data) || !R_altrep_inherits(data, mlx_result_class) ||
+      R_altrep_data2(data) != R_NilValue || TYPEOF(dim) != INTSXP || XLENGTH(dim) != 2)
+    return NULL;
+  int nr = INTEGER(dim)[0], nc = INTEGER(dim)[1];
+  mlx_array *held = R_ExternalPtrAddr(R_altrep_data1(data));
+  return held && mlx_array_ndim(*held) == 2 && mlx_array_dim(*held, 0) == nr &&
+         mlx_array_dim(*held, 1) == nc ? held : NULL;
+}
+
 static SEXP amatrix_mlx_resident_store_real(SEXP key, SEXP x) {
   /* A plain Matrix returned by a previous product can still own its
    * immutable MLX array. A read, edit or reshape invalidates this path. */
   if (Rf_isS4(x) && inherits(x, "dgeMatrix")) {
     SEXP data = getAttrib(x, install("x"));
     SEXP dim = getAttrib(x, install("Dim"));
-    if (ALTREP(data) && R_altrep_inherits(data, mlx_result_class) &&
-        R_altrep_data2(data) == R_NilValue && TYPEOF(dim) == INTSXP && XLENGTH(dim) == 2) {
-      int nr = INTEGER(dim)[0], nc = INTEGER(dim)[1];
-      mlx_array* held = R_ExternalPtrAddr(R_altrep_data1(data));
-      if (held && mlx_array_ndim(*held) == 2 && mlx_array_dim(*held, 0) == nr &&
-          mlx_array_dim(*held, 1) == nc) {
-        amatrix_mlx_require_device();
-        mlx_array copy = mlx_array_new();
-        if (mlx_array_set(&copy, *held) != 0) {
-          amatrix_mlx_free_array_if_needed(copy);
-          error("resident_store: failed to retain MLX array");
-        }
-        amatrix_mlx_resident_entry* entry = amatrix_mlx_registry_reserve(CHAR(asChar(key)));
-        entry->array = copy;
-        return ScalarLogical(1);
+    mlx_array *held = amatrix_mlx_reusable_view(data, dim);
+    if (held) {
+      amatrix_mlx_require_device();
+      mlx_array copy = mlx_array_new();
+      if (mlx_array_set(&copy, *held) != 0) {
+        amatrix_mlx_free_array_if_needed(copy);
+        error("resident_store: failed to retain MLX array");
       }
+      amatrix_mlx_resident_entry* entry = amatrix_mlx_registry_reserve(CHAR(asChar(key)));
+      entry->array = copy;
+      return ScalarLogical(1);
     }
   }
   /* R already stores rows of the transpose contiguously. Cast the linear
@@ -2435,6 +2442,10 @@ static SEXP amatrix_mlx_ewise_resident_real(SEXP lhs_key, SEXP rhs, SEXP op, SEX
       owns_rhs = true;
     }
 
+    /* The registry key is always first in this interface. Keep its
+     * ownership separate from the order of the mathematical operands. */
+    bool reverse = strcmp(op_name, "r-") == 0 || strcmp(op_name, "r/") == 0;
+    if (reverse) ++op_name;
     if (strcmp(op_name, "+") == 0) {
       if (mlx_add(&out, a, b, stream) != 0) {
         mlx_stream_free(stream);
@@ -2443,7 +2454,7 @@ static SEXP amatrix_mlx_ewise_resident_real(SEXP lhs_key, SEXP rhs, SEXP op, SEX
         error("mlx resident add failed");
       }
     } else if (strcmp(op_name, "-") == 0) {
-      if (mlx_subtract(&out, a, b, stream) != 0) {
+      if (mlx_subtract(&out, reverse ? b : a, reverse ? a : b, stream) != 0) {
         mlx_stream_free(stream);
         if (owns_rhs) amatrix_mlx_free_array_if_needed(b);
         amatrix_mlx_free_array_if_needed(out);
@@ -2457,7 +2468,7 @@ static SEXP amatrix_mlx_ewise_resident_real(SEXP lhs_key, SEXP rhs, SEXP op, SEX
         error("mlx resident multiply failed");
       }
     } else if (strcmp(op_name, "/") == 0) {
-      if (mlx_divide(&out, a, b, stream) != 0) {
+      if (mlx_divide(&out, reverse ? b : a, reverse ? a : b, stream) != 0) {
         mlx_stream_free(stream);
         if (owns_rhs) amatrix_mlx_free_array_if_needed(b);
         amatrix_mlx_free_array_if_needed(out);
@@ -2470,13 +2481,8 @@ static SEXP amatrix_mlx_ewise_resident_real(SEXP lhs_key, SEXP rhs, SEXP op, SEX
     }
   }
 
-  if (mlx_synchronize(stream) != 0) {
-    mlx_stream_free(stream);
-    if (owns_rhs) amatrix_mlx_free_array_if_needed(b);
-    amatrix_mlx_free_array_if_needed(out);
-    error("mlx resident synchronize failed");
-  }
-
+  /* The output is evaluated synchronously by amatrix_mlx_resident_result.
+   * A stream barrier here would run before scheduling that expression. */
   entry = amatrix_mlx_registry_reserve(CHAR(asChar(out_key)));
   entry->array = out;
   result = amatrix_mlx_resident_result(entry->array, defer);
@@ -2608,6 +2614,14 @@ void amatrix_mlx_init_views(DllInfo* dll) {
   R_set_altvec_Dataptr_method(mlx_result_class, mlx_view_pointer);
   R_set_altvec_Dataptr_or_null_method(mlx_result_class, mlx_view_pointer_or_null);
   /* Default serialization writes an ordinary, self-contained double vector. */
+#endif
+}
+
+SEXP amatrix_mlx_reusable_view_bridge(SEXP data, SEXP dim) {
+#ifdef HAVE_MLXC
+  return ScalarLogical(amatrix_mlx_reusable_view(data, dim) != NULL);
+#else
+  return ScalarLogical(0);
 #endif
 }
 

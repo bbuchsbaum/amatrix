@@ -339,6 +339,31 @@ test_that("automatic hybrid solve accounts for a cold right-hand side", {
   }, backend = b, name = "mlx")
 })
 
+test_that("only reusable MLX inputs bypass cold arithmetic and margin thresholds", {
+  state <- local_cold_routing()
+  b <- amatrix_test_backend(precision_modes = "fast")
+  x <- adgeMatrix(matrix(1, 1024L, 2048L), mode = "fast", backend = "mlx")
+  y <- adgeMatrix(matrix(2, 1024L, 2048L), mode = "fast", backend = "mlx")
+  z <- adgeMatrix(matrix(1, 1024L, 1024L), mode = "fast", backend = "mlx")
+  b$reusable_view <- function(obj) identical(obj, x) || identical(obj, z)
+  choose <- function(a, op, v = NULL) amatrix_backend_plan(a, op, v)$chosen
+  amatrix_with_test_backend({
+    expect_identical(choose(y, "ewise", 3), "cpu")
+    expect_identical(choose(z, "ewise", 3), "cpu")
+    expect_identical(choose(x, "ewise", 3), "mlx")
+    expect_identical(choose(x, "ewise", x), "mlx")
+    expect_identical(choose(x, "ewise", y), "cpu")
+    expect_identical(choose(x, "rowSums"), "mlx")
+    expect_identical(choose(y, "colSums"), "cpu")
+    withr::with_options(list(amatrix.uncalibrated_min_elements = Inf), {
+      expect_identical(choose(x, "ewise", 3), "cpu")
+    })
+    key <- .amatrix_dispatch_signature(x, "ewise", y = 3)
+    state$calibration <- list(thresholds = list(mlx = setNames(list(Inf), key)))
+    expect_identical(choose(x, "ewise", 3), "cpu")
+  }, backend = b, name = "mlx")
+})
+
 test_that("per-operation device floors apply only to unsupported cold shapes", {
   local_cold_routing()
   withr::local_options(list(amatrix.test.force = NULL, amatrix.uncalibrated_min_elements = 0))

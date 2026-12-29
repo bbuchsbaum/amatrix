@@ -520,6 +520,11 @@ amatrix_benchmark_report <- function(baseline_path = file.path("tools", "baselin
   if (optimized) "optimized" else "reference"
 }
 
+.amatrix_reusable_view <- function(backend, x) {
+  check <- backend[["reusable_view"]]
+  is.function(check) && isTRUE(check(x))
+}
+
 .amatrix_uncalibrated_ok <- function(x, op, backend_name, y = NULL) {
   if (!(backend_name %in% .amatrix_accelerator_backend_names)) {
     return(TRUE)
@@ -536,6 +541,16 @@ amatrix_benchmark_report <- function(baseline_path = file.path("tools", "baselin
   managed <- FALSE
   parallel_upload <- FALSE
   if (op %in% .amatrix_transfer_bound_ops) {
+    # A plain Matrix result can still own its native MLX storage. Keep
+    # larger continuations there only when *all* matrix operands are
+    # reusable. An extra host upload was slower even at 3072 square.
+    if (backend_name == "mlx" && op %in% c("ewise", "rowSums", "colSums") &&
+        length(x@x) >= max(min_elements, 2^21)) {
+      backend <- .amatrix_state$backends$mlx
+      if (.amatrix_reusable_view(backend, x) &&
+          (is.null(y) || (is.numeric(y) && !is.object(y) && is.null(dim(y)) && length(y) == 1L) ||
+           .amatrix_reusable_view(backend, y))) return(TRUE)
+    }
     min_elements <- Inf
   } else if (identical(.amatrix_host_blas_class(), "optimized")) {
     # Cold factorizations did not beat an optimized BLAS. Matrix products

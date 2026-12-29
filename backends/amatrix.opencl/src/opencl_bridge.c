@@ -1533,11 +1533,11 @@ static int amatrix_opencl_ensure_custom_kernels(void) {
     "}\n"
     "__kernel void ewise_sub(__global const float* a, __global const float* b, const float scalar, const int use_scalar, __global float* out, const int n) {\n"
     "  const int i = (int)get_global_id(0);\n"
-    "  if (i < n) { const float rhs = use_scalar ? scalar : b[i]; out[i] = a[i] - rhs; }\n"
+    "  if (i < n) { const float rhs = use_scalar ? scalar : b[i]; out[i] = use_scalar < 0 ? rhs - a[i] : a[i] - rhs; }\n"
     "}\n"
     "__kernel void ewise_div(__global const float* a, __global const float* b, const float scalar, const int use_scalar, __global float* out, const int n) {\n"
     "  const int i = (int)get_global_id(0);\n"
-    "  if (i < n) { const float rhs = use_scalar ? scalar : b[i]; out[i] = a[i] / rhs; }\n"
+    "  if (i < n) { const float rhs = use_scalar ? scalar : b[i]; out[i] = use_scalar < 0 ? rhs / a[i] : a[i] / rhs; }\n"
     "}\n"
     "__kernel void scalar_mul(__global const float* a, const float scalar, __global float* out, const int n) {\n"
     "  const int i = (int)get_global_id(0);\n"
@@ -1926,6 +1926,12 @@ static int amatrix_opencl_run_ewise(cl_mem lhs, cl_mem rhs, float scalar, int us
     return 0;
   }
 
+  /* A negative scalar flag puts the scalar on the left. Zero continues
+   * to designate a second buffer, positive means a scalar on the right. */
+  if (use_scalar && (strcmp(op, "r-") == 0 || strcmp(op, "r/") == 0)) {
+    use_scalar = -1;
+    ++op;
+  }
   if (strcmp(op, "*") == 0) {
     if (use_scalar) {
       kernel = g_scalar_mul_kernel;
@@ -2686,6 +2692,8 @@ static double amatrix_opencl_apply_binary(double lhs, double rhs, const char *op
   if (strcmp(op, "-") == 0) return lhs - rhs;
   if (strcmp(op, "*") == 0) return lhs * rhs;
   if (strcmp(op, "/") == 0) return lhs / rhs;
+  if (strcmp(op, "r-") == 0) return rhs - lhs;
+  if (strcmp(op, "r/") == 0) return rhs / lhs;
   Rf_error("unsupported ewise op '%s'", op);
   return 0.0;
 }

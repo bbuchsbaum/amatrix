@@ -1506,6 +1506,9 @@ amatrix_opencl_backend <- function() {
     ewise_resident = function(lhs_key, rhs, op, out_key, defer = FALSE) {
       amatrix_opencl_ewise_resident(lhs_key, rhs, op, out_key, defer = defer)
     },
+    ewise_resident_left = function(key, scalar, op, out_key, defer = FALSE) {
+      amatrix_opencl_ewise_resident(key, scalar, paste0("r", op), out_key, defer = defer)
+    },
     broadcast_ewise_resident = function(lhs_key, v, margin, op, out_key, defer = FALSE) {
       amatrix_opencl_broadcast_ewise_resident(lhs_key, v, margin, op, out_key, defer = defer)
     },

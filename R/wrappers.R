@@ -833,11 +833,21 @@
     return(NULL)
   }
 
-  lhs <- if (inherits(e1, "adgeMatrix")) {
-    .amatrix_prepare_resident_arg(e1, backend_name, promote_amatrix = TRUE)
+  # A matrix key goes first in the resident interface. Keep two matrices
+  # in expression order. A scalar on the left needs explicit support for
+  # noncommutative operators, including subtraction and division.
+  method <- backend$ewise_resident
+  left <- e1
+  if (.amatrix_is_dense_matrix_like(e1)) {
+    rhs_arg <- e2
   } else {
-    .amatrix_prepare_resident_arg(e2, backend_name, promote_amatrix = TRUE)
+    left <- e2
+    if (!op %in% c("+", "*")) {
+      method <- backend[["ewise_resident_left"]]
+      if (!op %in% c("-", "/") || !is.function(method)) return(NULL)
+    }
   }
+  lhs <- .amatrix_prepare_resident_arg(left, backend_name, promote_amatrix = TRUE)
   if (is.null(lhs)) {
     return(NULL)
   }
@@ -870,7 +880,7 @@
   }, add = TRUE)
   failed <- FALSE
   value <- tryCatch(
-    backend$ewise_resident(lhs$key, rhs_payload, op, out_key, defer = defer),
+    method(lhs$key, rhs_payload, op, out_key, defer = defer),
     error = function(e) {
       failed <<- TRUE
       NULL
@@ -890,21 +900,21 @@
 .amatrix_try_resident_rowSums <- function(x, na.rm, dims, backend_name) {
   backend <- .amatrix_get_backend(backend_name)
   if (!.amatrix_backend_supports_resident_op(backend, "rowSums", x = x)) return(NULL)
-  lhs <- .amatrix_prepare_resident_arg(x, backend_name, promote_amatrix = FALSE)
+  lhs <- .amatrix_prepare_resident_arg(x, backend_name,
+                                      promote_amatrix = .amatrix_reusable_view(backend, x))
   if (is.null(lhs)) return(NULL)
-  result <- backend$rowSums_resident(lhs$key, na.rm, dims)
-  .amatrix_cleanup_temp_resident(list(lhs), backend_name)
-  result
+  on.exit(.amatrix_cleanup_temp_resident_safe(list(lhs), backend_name))
+  backend$rowSums_resident(lhs$key, na.rm, dims)
 }
 
 .amatrix_try_resident_colSums <- function(x, na.rm, dims, backend_name) {
   backend <- .amatrix_get_backend(backend_name)
   if (!.amatrix_backend_supports_resident_op(backend, "colSums", x = x)) return(NULL)
-  lhs <- .amatrix_prepare_resident_arg(x, backend_name, promote_amatrix = FALSE)
+  lhs <- .amatrix_prepare_resident_arg(x, backend_name,
+                                      promote_amatrix = .amatrix_reusable_view(backend, x))
   if (is.null(lhs)) return(NULL)
-  result <- backend$colSums_resident(lhs$key, na.rm, dims)
-  .amatrix_cleanup_temp_resident(list(lhs), backend_name)
-  result
+  on.exit(.amatrix_cleanup_temp_resident_safe(list(lhs), backend_name))
+  backend$colSums_resident(lhs$key, na.rm, dims)
 }
 
 # am_solve: output is a matrix; store at out_key and bind resident.
@@ -1225,14 +1235,15 @@ am_rowsums <- function(x, na.rm = FALSE, dims = 1L) {
     return(Matrix::rowSums(amatrix_materialize_host(x), na.rm = na.rm, dims = dims))
   }
   resident <- .amatrix_try_resident_rowSums(x, na.rm, dims, choice$name)
-  if (!is.null(resident)) return(resident)
-  amatrix_dispatch_op(
+  if (is.null(resident)) resident <- amatrix_dispatch_op(
     x = x,
     op = "rowSums",
     method = "rowSums",
     args = list(na.rm = na.rm, dims = dims),
     fallback = function() Matrix::rowSums(amatrix_materialize_host(x), na.rm = na.rm, dims = dims)
   )
+  if (inherits(x, "aMatrix") && length(resident) == nrow(x)) names(resident) <- x@Dimnames[[1L]]
+  resident
 }
 
 #' @rdname am_rowsums
@@ -1251,14 +1262,15 @@ am_colsums <- function(x, na.rm = FALSE, dims = 1L) {
     return(Matrix::colSums(amatrix_materialize_host(x), na.rm = na.rm, dims = dims))
   }
   resident <- .amatrix_try_resident_colSums(x, na.rm, dims, choice$name)
-  if (!is.null(resident)) return(resident)
-  amatrix_dispatch_op(
+  if (is.null(resident)) resident <- amatrix_dispatch_op(
     x = x,
     op = "colSums",
     method = "colSums",
     args = list(na.rm = na.rm, dims = dims),
     fallback = function() Matrix::colSums(amatrix_materialize_host(x), na.rm = na.rm, dims = dims)
   )
+  if (inherits(x, "aMatrix") && length(resident) == ncol(x)) names(resident) <- x@Dimnames[[2L]]
+  resident
 }
 
 am_transpose <- function(x) {
@@ -2929,9 +2941,18 @@ am_ewise <- function(op, e1, e2 = NULL) {
   }
   template <- .amatrix_template(e1, e2)
 
-  # Try GPU resident path FIRST — no host materialization needed
+  # Try the resident path before requesting a host pointer. Different
+  # shapes or labels need Matrix's conformance and dimname rules. Some
+  # drivers would otherwise broadcast or read past the shorter operand.
   if (!is.null(template)) {
-    choice <- .amatrix_backend_for(template, "ewise", y = e2)
+    other <- if (inherits(e1, "aMatrix")) e2 else e1
+    if (inherits(template, "adgeMatrix") && .amatrix_is_dense_matrix_like(other) &&
+        (!identical(dim(other), template@Dim) ||
+         !identical(dimnames(other) %||% list(NULL, NULL), template@Dimnames))) {
+      return(.amatrix_rewrap_value(template, do.call(op, list(.amatrix_host_arg(e1),
+                                                              .amatrix_host_arg(e2)))))
+    }
+    choice <- .amatrix_backend_for(template, "ewise", y = other)
     if (identical(choice$backend, .amatrix_state$builtin_cpu)) {
       value <- choice$backend$ewise(template, .amatrix_host_arg(e1), .amatrix_host_arg(e2), op)
       if (inherits(value, c("dgeMatrix", "dgCMatrix"))) {
@@ -2941,7 +2962,14 @@ am_ewise <- function(op, e1, e2 = NULL) {
     }
     resident <- .amatrix_try_resident_ewise(op, e1, e2, choice$name)
     if (!is.null(resident)) {
-      return(.amatrix_resident_wrap(template, resident, out_dim = dim(template)))
+      result <- .amatrix_resident_wrap(template, resident, out_dim = dim(template))
+      return(.amatrix_ewise_names(result, template))
+    }
+    # A legacy driver may support only matrix-first operations. Its
+    # scalar-left call must not be retried as matrix minus/divided by scalar.
+    if (inherits(e2, "adgeMatrix") && is.numeric(e1) && is.null(dim(e1)) &&
+        !op %in% c("+", "*")) {
+      return(.amatrix_rewrap_value(template, do.call(op, list(e1, .amatrix_host_arg(e2)))))
     }
   }
 
@@ -2967,7 +2995,16 @@ am_ewise <- function(op, e1, e2 = NULL) {
     return(value)
   }
 
-  .amatrix_rewrap_value(template, value)
+  .amatrix_ewise_names(.amatrix_rewrap_value(template, value), template)
+}
+
+.amatrix_ewise_names <- function(result, template) {
+  # Native eager results can omit both axes. Set only the label slot so
+  # the resident binding and any unread device view remain intact.
+  if (inherits(result, "adgeMatrix") && inherits(template, "adgeMatrix") &&
+      identical(result@Dim, template@Dim) && !identical(result@Dimnames, template@Dimnames))
+    result@Dimnames <- template@Dimnames
+  result
 }
 
 am_set_dimnames <- function(x, value) {

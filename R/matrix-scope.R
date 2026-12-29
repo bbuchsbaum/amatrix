@@ -29,7 +29,8 @@
     `%*%` = base::`%*%`, crossprod = Matrix::crossprod, tcrossprod = Matrix::tcrossprod,
     rowSums = Matrix::rowSums, colSums = Matrix::colSums,
     rowMeans = Matrix::rowMeans, colMeans = Matrix::colMeans,
-    `+` = base::`+`, `-` = base::`-`, `*` = base::`*`, `[` = base::`[`, as.matrix = Matrix::as.matrix
+    `+` = base::`+`, `-` = base::`-`, `*` = base::`*`, `/` = base::`/`,
+    `[` = base::`[`, as.matrix = Matrix::as.matrix
   )
   local <- list(
     t = function(x) {
@@ -119,6 +120,12 @@
       if (is.list(value)) value <- .amatrix_matrix_compute(route, e1, e2, "*")
       if (!is.null(value)) return(value)
       e1 * e2
+    },
+    `/` = function(e1, e2) {
+      value <- .Call(am_matrix_arith, .amatrix_state, e1, e2, "/", route)
+      if (is.list(value)) value <- .amatrix_matrix_compute(route, e1, e2, "/")
+      if (!is.null(value)) return(value)
+      e1 / e2
     },
     `[` = .amatrix_matrix_bracket,
     as.matrix = function(x, ...) {

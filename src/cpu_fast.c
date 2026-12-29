@@ -223,6 +223,11 @@ static int below_limit(SEXP state, SEXP obj, SEXP op, SEXP y, SEXP preferred, SE
     /* Transfer-bound operations have no BLAS- or shape-dependent threshold. */
     if (op == s_rowSums || op == s_colSums || op == s_ewise) {
         if (REAL(threshold)[0] != R_PosInf) return 0;
+        /* A cold decision cannot rule out reuse of a later unread MLX
+         * result. The driver must confirm its own view type and shape. */
+        SEXP data = Rf_getAttrib(obj, s_x);
+        if (ALTREP(data) && XLENGTH(data) >= 2097152 &&
+            string_is(preferred, "mlx") && DATAPTR_OR_NULL(data) == NULL) return 0;
     } else {
         SEXP data = Rf_getAttrib(obj, s_x);
         if (TYPEOF(data) != REALSXP ||
@@ -1256,7 +1261,7 @@ static SEXP cpu_arith(SEXP state, SEXP x, SEXP y, SEXP op, SEXP route) {
         if (!matrix_view(obj, &a)) return R_NilValue;
     } else if (!view(obj, &a) || !builtin_cpu(state, obj, s_ewise, rhs, &a)) return R_NilValue;
     if (!am_valid_csc(&a)) return R_NilValue;
-    const double *u = REAL_RO(a.data), *v = NULL;
+    SEXP second = R_NilValue;
     double s = 0;
     if (scalar(rhs)) {
         s = Rf_asReal(rhs);
@@ -1267,9 +1272,12 @@ static SEXP cpu_arith(SEXP state, SEXP x, SEXP y, SEXP op, SEXP route) {
         if (a.p != R_NilValue || !Rf_isS4(rhs) || !(plain ? matrix_view(rhs, &b) : view(rhs, &b)) ||
             b.p != R_NilValue || a.nr != b.nr || a.nc != b.nc ||
             !R_compute_identical(a.names, b.names, 0)) return R_NilValue;
-        v = REAL_RO(b.data);
+        second = b.data;
     }
     if (plain && !matrix_cpu(state, route, obj, rhs, s_ewise, &a)) return route;
+    /* Request pointers only after choosing the host. Both operands may
+     * be unread results that the device can consume without a transfer. */
+    const double *u = REAL_RO(a.data), *v = second == R_NilValue ? NULL : REAL_RO(second);
     R_xlen_t len = XLENGTH(a.data);
     SEXP data = PROTECT(a.p == R_NilValue ? am_cpu_alloc(state, len) : Rf_allocVector(REALSXP, len));
     double *restrict out = REAL(data);

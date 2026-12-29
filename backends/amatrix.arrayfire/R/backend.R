@@ -1192,6 +1192,9 @@ amatrix_arrayfire_backend <- function() {
     ewise_resident = function(lhs_key, rhs, op, out_key, defer = FALSE) {
       amatrix_arrayfire_ewise_resident(lhs_key, rhs, op, out_key, defer = defer)
     },
+    ewise_resident_left = function(key, scalar, op, out_key, defer = FALSE) {
+      amatrix_arrayfire_ewise_resident(key, scalar, paste0("r", op), out_key, defer = defer)
+    },
     rowSums_resident = function(x_key, na.rm = FALSE, dims = 1L) {
       amatrix_arrayfire_rowSums_resident(x_key, na.rm = na.rm, dims = dims)
     },

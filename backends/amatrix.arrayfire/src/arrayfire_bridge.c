@@ -790,6 +790,8 @@ SEXP amatrix_arrayfire_ewise_resident_bridge(SEXP lhs_key, SEXP rhs, SEXP op, SE
   else if (strcmp(op_name, "-") == 0) err = af_sub(&eout->array, elhs->array, arhs, false);
   else if (strcmp(op_name, "*") == 0) err = af_mul(&eout->array, elhs->array, arhs, false);
   else if (strcmp(op_name, "/") == 0) err = af_div(&eout->array, elhs->array, arhs, false);
+  else if (strcmp(op_name, "r-") == 0) err = af_sub(&eout->array, arhs, elhs->array, false);
+  else if (strcmp(op_name, "r/") == 0) err = af_div(&eout->array, arhs, elhs->array, false);
   else { if (own_arhs) af_release_array(arhs); error("unsupported ewise op: %s", op_name); }
 
   if (own_arhs) af_release_array(arhs);
