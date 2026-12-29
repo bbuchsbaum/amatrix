@@ -425,6 +425,12 @@ backend_package_capabilities <- function(spec) {
   get(spec$capabilities_fun, envir = ns, inherits = FALSE)()
 }
 
+backend_probe_opted_out <- function(spec) {
+  flag <- switch(spec$backend, mlx = "AMATRIX_MLX_PROBE_GPU",
+                 opencl = "AMATRIX_OPENCL_PROBE_GPU", NULL)
+  !is.null(flag) && identical(Sys.getenv(flag), "0")
+}
+
 backend_package_available <- function(spec) {
   ns <- optional_backend_namespace(spec$package)
   if (is.null(ns)) {
