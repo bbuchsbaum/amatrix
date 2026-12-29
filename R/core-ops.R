@@ -19,8 +19,10 @@
 #'
 #' @export
 am_matmul <- function(x, y) {
-  value <- .Call(am_cpu_product, .amatrix_state, x, y, 0L)
-  if (!is.null(value)) return(value)
+  .Call(am_default_matmul, x, y)
+}
+
+.amatrix_fallback_matmul <- function(x, y) {
   .amatrix_with_product_dimnames(
     .am_matmul_impl(x, y),
     x, 1L, y, 2L

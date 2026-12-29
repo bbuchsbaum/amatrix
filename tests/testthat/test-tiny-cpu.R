@@ -339,3 +339,28 @@ test_that("sparse vector products check every offset and row before use", {
   expect_equal(as.matrix(s %*% replace(v, 3, NA_real_)),
                as.matrix(a %*% replace(v, 3, NA_real_)))
 })
+
+test_that("default multiplication passes evaluated operands once to the live planner", {
+  h <- matrix(c(1, 2, 3, -4, 5, 6), 2L, dimnames = list(c("p", "q"), NULL))
+  b <- matrix(c(1, 3, 7, 0, 0, 1), 3L, dimnames = list(NULL, c("u", "v")))
+  x <- adgeMatrix(h, mode = "exact")
+  y <- adgeMatrix(b, mode = "exact")
+  expect_identical(as.matrix(x %*% y), h %*% b)
+
+  state <- .amatrix_state
+  fallback <- state$matmul_fallback
+  on.exit(state$matmul_fallback <- fallback, add = TRUE)
+  state$matmul_fallback <- function(x, y) list(x, y)
+  reads <- integer(2L)
+  # Language objects are data here. Evaluating one of them during
+  # fallback would look it up in an unrelated environment.
+  lhs <- quote(stop("evaluated left operand"))
+  rhs <- quote(unknown_variable)
+  out <- am_matmul({ reads[1L] <- reads[1L] + 1L; lhs },
+                   { reads[2L] <- reads[2L] + 1L; rhs })
+  expect_identical(out, list(lhs, rhs))
+  expect_identical(reads, c(1L, 1L))
+  state$matmul_fallback <- fallback
+  expect_error(x %*% x)
+  expect_identical(as.matrix(am_matmul(unserialize(serialize(x, NULL)), y)), h %*% b)
+})

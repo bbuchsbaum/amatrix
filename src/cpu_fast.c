@@ -29,7 +29,7 @@
     F(calibration) F(calibration_absent_key) F(host_blas_class) F(accelerate_narrow) \
     F(product_labels) F(solve_cache) F(unnamed_inverse) F(solve_rhs_names) \
     F(matmul) F(crossprod) F(tcrossprod) F(ewise) F(rowSums) F(colSums) \
-    F(margin_fallback) F(empty_mean) F(nan_as_missing) F(resident_entry) F(cold_support) F(auto) \
+    F(matmul_fallback) F(margin_fallback) F(empty_mean) F(nan_as_missing) F(resident_entry) F(cold_support) F(auto) \
     F(sparse_qr) F(package) F(dpo_prototype) F(dsc_prototype) F(uplo) F(perm)
 
 #define DECLARE(name) static SEXP s_##name;
@@ -1034,11 +1034,9 @@ int am_reference_blas(SEXP state) {
 /* op = 0 (A B), 1 (A' B), 2 (A B'), 3 (v' A). For the last case return
  * A' v as a single row with A's column names. No intermediate matrix or
  * transpose is needed. R handles ambiguous vector promotions. */
-static SEXP cpu_product(SEXP state, SEXP x, SEXP y, SEXP op, int planned, SEXP route) {
+static SEXP cpu_product(SEXP state, SEXP x, SEXP y, int kind, int planned, SEXP route) {
     am_view a, b;
     int plain = route != R_NilValue;
-    if (TYPEOF(op) != INTSXP || XLENGTH(op) != 1) return R_NilValue;
-    int kind = INTEGER(op)[0];
     SEXP ops[] = {s_matmul, s_crossprod, s_tcrossprod, s_crossprod};
     /* After a CPU decision skip only accelerator selection. The registry,
      * health, residency and all input validation still apply. */
@@ -1173,16 +1171,20 @@ static SEXP cpu_product(SEXP state, SEXP x, SEXP y, SEXP op, int planned, SEXP r
     return ans;
 }
 
+static int product_kind(SEXP op) {
+    return TYPEOF(op) == INTSXP && XLENGTH(op) == 1 ? INTEGER(op)[0] : -1;
+}
+
 SEXP am_cpu_product(SEXP state, SEXP x, SEXP y, SEXP op) {
-    return cpu_product(state, x, y, op, 0, R_NilValue);
+    return cpu_product(state, x, y, product_kind(op), 0, R_NilValue);
 }
 
 SEXP am_cpu_planned_product(SEXP state, SEXP x, SEXP y, SEXP op) {
-    return cpu_product(state, x, y, op, 1, R_NilValue);
+    return cpu_product(state, x, y, product_kind(op), 1, R_NilValue);
 }
 
 SEXP am_matrix_product(SEXP state, SEXP x, SEXP y, SEXP op, SEXP route) {
-    return cpu_product(state, x, y, op, 0, route);
+    return cpu_product(state, x, y, product_kind(op), 0, route);
 }
 
 static int scalar(SEXP x) {
@@ -1596,9 +1598,28 @@ SEXP am_margin_options(SEXP state, SEXP x, SEXP op, SEXP remove, SEXP dims) {
     return cpu_reduce(state, x, INTEGER(op)[0], LOGICAL(remove)[0], R_NilValue);
 }
 
-/* The one-argument methods avoid passing state and a selector through R
- * on every call. Keep the namespace state weakly and recheck live routing. */
-static SEXP margin_ref = NULL;
+/* Default S4 calls need only the operands. Keep the namespace state
+ * weakly and recheck live routing for both products and reductions. */
+static SEXP context_ref = NULL;
+
+SEXP am_default_matmul(SEXP x, SEXP y) {
+    SEXP state = PROTECT(context_ref ? R_WeakRefKey(context_ref) : R_NilValue);
+    if (state == R_NilValue) Rf_error("amatrix is no longer loaded");
+    SEXP ans = cpu_product(state, x, y, 0, 0, R_NilValue);
+    if (ans == R_NilValue) {
+        /* Device and general dispatch still belong to the R planner.
+         * Quote both evaluated arguments, even if one is a language object. */
+        SEXP fn = PROTECT(binding(state, s_matmul_fallback));
+        if (TYPEOF(fn) != CLOSXP) Rf_error("invalid amatrix product handler");
+        SEXP a = PROTECT(Rf_lang2(R_QuoteSymbol, x));
+        SEXP b = PROTECT(Rf_lang2(R_QuoteSymbol, y));
+        SEXP call = PROTECT(Rf_lang3(fn, a, b));
+        ans = Rf_eval(call, R_BaseEnv);
+        UNPROTECT(4);
+    }
+    UNPROTECT(1);
+    return ans;
+}
 
 /* At most one recent result per margin. A weak key prevents a cached
  * wrapper (or any of its factors) keeping a dead input alive. The address
@@ -1711,29 +1732,29 @@ static void margin_save(SEXP state, SEXP x, int kind, SEXP result, margin_slot *
     UNPROTECT(4);
 }
 
-SEXP am_margin_context(SEXP state, SEXP active) {
+SEXP am_cpu_context(SEXP state, SEXP active) {
     if (TYPEOF(state) != ENVSXP || TYPEOF(active) != LGLSXP || XLENGTH(active) != 1 ||
         LOGICAL(active)[0] == NA_LOGICAL)
-        Rf_error("invalid amatrix margin context");
-    int current = margin_ref && R_WeakRefKey(margin_ref) == state;
+        Rf_error("invalid amatrix CPU context");
+    int current = context_ref && R_WeakRefKey(context_ref) == state;
     if (LOGICAL(active)[0] == TRUE) {
         if (current) return R_NilValue;
         clear_margins();
         SEXP ref = PROTECT(R_MakeWeakRef(state, R_NilValue, R_NilValue, FALSE));
         R_PreserveObject(ref);
-        if (margin_ref) R_ReleaseObject(margin_ref);
-        margin_ref = ref;
+        if (context_ref) R_ReleaseObject(context_ref);
+        context_ref = ref;
         UNPROTECT(1);
     } else if (current) {
         clear_margins();
-        R_ReleaseObject(margin_ref);
-        margin_ref = NULL;
+        R_ReleaseObject(context_ref);
+        context_ref = NULL;
     }
     return R_NilValue;
 }
 
 static SEXP default_reduce(SEXP x, int kind) {
-    SEXP state = PROTECT(margin_ref ? R_WeakRefKey(margin_ref) : R_NilValue);
+    SEXP state = PROTECT(context_ref ? R_WeakRefKey(context_ref) : R_NilValue);
     if (state == R_NilValue) Rf_error("amatrix is no longer loaded");
     margin_slot *slot = margin_slots + kind;
     int repeat = slot->recent == (uintptr_t)x;

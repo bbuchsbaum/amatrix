@@ -41,6 +41,7 @@ SEXP am_scope_matrix(SEXP state, SEXP x, SEXP preferred, SEXP policy,
                      SEXP precision, SEXP min_nnz);
 SEXP am_adopt_checked(SEXP state, SEXP data, SEXP dim, SEXP names, SEXP factors,
                       SEXP i, SEXP p, SEXP preferred, SEXP policy, SEXP precision, SEXP src_id);
+SEXP am_default_matmul(SEXP x, SEXP y);
 SEXP am_cpu_product(SEXP state, SEXP x, SEXP y, SEXP op);
 SEXP am_cpu_planned_product(SEXP state, SEXP x, SEXP y, SEXP op);
 SEXP am_lu_apply(SEXP lu, SEXP piv, SEXP dims, SEXP rhs);
@@ -56,7 +57,7 @@ SEXP am_dense_lu(SEXP state, SEXP symbol, SEXP cache, SEXP a, SEXP b, int n, int
 SEXP am_cpu_arith(SEXP state, SEXP x, SEXP y, SEXP op);
 SEXP am_cpu_reduce(SEXP state, SEXP x, SEXP op);
 SEXP am_margin_options(SEXP state, SEXP x, SEXP op, SEXP remove, SEXP dims);
-SEXP am_margin_context(SEXP state, SEXP active);
+SEXP am_cpu_context(SEXP state, SEXP active);
 SEXP am_default_rowSums(SEXP x);
 SEXP am_default_colSums(SEXP x);
 SEXP am_default_rowMeans(SEXP x);

@@ -105,10 +105,11 @@
   .amatrix_state$dsc_prototype <- new("dsCMatrix", uplo = "U")
   .amatrix_cache_init()
   .amatrix_register_cpu_backend_on_load()
+  .amatrix_state$matmul_fallback <- .amatrix_fallback_matmul
   .amatrix_state$margin_fallback <- list(
     .am_rowsums_impl, .am_colsums_impl, .am_rowmeans_impl, .am_colmeans_impl
   )
-  .Call(am_margin_context, .amatrix_state, TRUE)
+  .Call(am_cpu_context, .amatrix_state, TRUE)
   # Resolve the installed Matrix generics once, after method registration.
   # No preferred device is discovered for a strict block.
   .amatrix_state$matrix_scopes$auto <- .amatrix_make_matrix_bindings(
@@ -263,7 +264,7 @@
 # introduced by amatrix belong to this unload. This also applies to inherited
 # methods merged by R into a table where we add a new signature.
 .onUnload <- function(libpath) {
-  .Call(am_margin_context, .amatrix_state, FALSE)
+  .Call(am_cpu_context, .amatrix_state, FALSE)
   ns <- environment(.onUnload)
   for (key in .amatrix_state$matrix_tables) {
     local <- ns[[key]]
