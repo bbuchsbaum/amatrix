@@ -1431,9 +1431,12 @@ am_chol <- function(x, ...) {
   resident <- if (!...length()) .amatrix_try_resident_chol(x, choice$name)
   if (!is.null(resident)) {
     value <- .amatrix_rewrap_value(x, resident$value)
+    # Device buffers carry no axis names. A non-pivoted Cholesky factor
+    # retains both source axes, including the names of the axes themselves.
+    if (inherits(value, "adgeMatrix")) value@Dimnames <- x@Dimnames
     return(.amatrix_bind_resident(value, resident$backend, resident$resident_key))
   }
-  .amatrix_rewrap_value(
+  value <- .amatrix_rewrap_value(
     x,
     amatrix_dispatch_op(
       x = x,
@@ -1443,6 +1446,8 @@ am_chol <- function(x, ...) {
       fallback = function() base::chol(as.matrix(amatrix_materialize_host(x)), ...)
     )
   )
+  if (!...length() && inherits(value, "adgeMatrix")) value@Dimnames <- x@Dimnames
+  value
 }
 
 .amatrix_qr_arg <- function(x) {

@@ -27,7 +27,10 @@
   original <- list(
     t = Matrix::t, diag = Matrix::diag,
     solve = Matrix::solve,
+    chol = Matrix::chol, Cholesky = Matrix::Cholesky, chol2inv = Matrix::chol2inv,
+    lu = Matrix::lu, BunchKaufman = Matrix::BunchKaufman, Schur = Matrix::Schur,
     qr = Matrix::qr, qr.Q = Matrix::qr.Q, qr.R = Matrix::qr.R, qr.solve = qr.solve,
+    qrR = Matrix::qrR, qr2rankMatrix = Matrix::qr2rankMatrix,
     qr.qy = Matrix::qr.qy, qr.qty = Matrix::qr.qty, qr.coef = Matrix::qr.coef,
     qr.fitted = Matrix::qr.fitted, qr.resid = Matrix::qr.resid,
     `%*%` = base::`%*%`, crossprod = Matrix::crossprod, tcrossprod = Matrix::tcrossprod,
@@ -51,61 +54,83 @@
     t = function(x) {
       value <- .Call(am_matrix_transpose, .amatrix_state, x, FALSE)
       if (!is.null(value)) return(value)
-      Matrix::t(x)
+      Matrix::t(.amatrix_plain_input(x))
     },
+    # A pre-existing wrapper may carry a deferred host slot. Dispatch on
+    # the current host value so Matrix chooses triangular storage, pivots,
+    # factor classes and version-specific defaults itself.
+    chol = function(x, ...) {
+      if (!...length() && identical(route$precision, "fast") &&
+          (identical(class(x), .amatrix_dge_class) || inherits(x, "adgeMatrix")))
+        return(.amatrix_matrix_compute(route, x, NULL, "chol"))
+      Matrix::chol(.amatrix_plain_input(x), ...)
+    },
+    Cholesky = function(A, ...) Matrix::Cholesky(.amatrix_plain_input(A), ...),
+    chol2inv = function(x, ...) Matrix::chol2inv(.amatrix_plain_input(x), ...),
+    lu = function(x, ...) Matrix::lu(.amatrix_plain_input(x), ...),
+    BunchKaufman = function(x, ...) Matrix::BunchKaufman(.amatrix_plain_input(x), ...),
+    Schur = function(x, ...) Matrix::Schur(.amatrix_plain_input(x), ...),
     qr = function(x, ...) {
       if (!...length()) {
         value <- .Call(am_matrix_qr, .amatrix_state, x)
         if (is.function(value)) return(value(x))
         if (!is.null(value)) return(value)
       }
-      Matrix::qr(x, ...)
+      Matrix::qr(.amatrix_plain_input(x), ...)
     },
+    qrR = .amatrix_scoped_qr_helper(Matrix::qrR)$run,
+    qr2rankMatrix = .amatrix_scoped_qr_helper(Matrix::qr2rankMatrix)$run,
     qr.R = function(qr, complete = FALSE, ...) {
       if (!...length()) {
         value <- .Call(am_qr_apply, NULL, qr, NULL, 0L, complete)
         if (!is.null(value)) return(value)
       }
-      Matrix::qr.R(qr, complete, ...)
+      Matrix::qr.R(.amatrix_plain_input(qr), complete, ...)
     },
     qr.Q = function(qr, complete = FALSE, Dvec) {
-      if (!missing(Dvec)) return(Matrix::qr.Q(qr, complete, Dvec))
+      if (!missing(Dvec)) return(Matrix::qr.Q(.amatrix_plain_input(qr), complete, Dvec))
       value <- .Call(am_qr_apply, NULL, qr, NULL, 1L, complete)
       if (!is.null(value)) return(value)
-      Matrix::qr.Q(qr, complete)
+      Matrix::qr.Q(.amatrix_plain_input(qr), complete)
     },
     qr.qy = .amatrix_matrix_qr_rhs(Matrix::qr.qy, 2L),
     qr.qty = .amatrix_matrix_qr_rhs(Matrix::qr.qty, 3L),
     qr.coef = .amatrix_matrix_qr_rhs(Matrix::qr.coef, 4L),
     qr.fitted = function(qr, y, k) {
-      if (!missing(k)) return(Matrix::qr.fitted(qr, y, k))
+      if (!missing(k))
+        return(Matrix::qr.fitted(.amatrix_plain_input(qr), .amatrix_plain_input(y), k))
       value <- .Call(am_qr_apply, NULL, qr, y, 5L, FALSE)
       if (!is.null(value)) return(value)
-      Matrix::qr.fitted(qr, y)
+      Matrix::qr.fitted(.amatrix_plain_input(qr), .amatrix_plain_input(y))
     },
     qr.resid = .amatrix_matrix_qr_rhs(Matrix::qr.resid, 6L),
     qr.solve = function(a, b, tol = 1e-7) {
-      if (missing(b)) return(qr.solve(a, tol = tol))
+      if (missing(b)) return(qr.solve(.amatrix_plain_input(a), tol = tol))
       if (missing(tol)) {
         value <- .Call(am_qr_apply, NULL, a, b, 7L, FALSE)
         if (!is.null(value)) return(value)
       }
-      qr.solve(a, b, tol)
+      qr.solve(.amatrix_plain_input(a), .amatrix_plain_input(b), tol)
     },
     solve = function(a, b, ...) {
       if (!...length() && (missing(b) || !is.null(b))) {
         rhs <- if (!missing(b)) b
         value <- .Call(am_matrix_solve, .amatrix_state, a, rhs, route)
+        if (is.null(value) && inherits(a, "adgeMatrix") &&
+            (is.null(rhs) || inherits(rhs, c("adgeMatrix", "dgeMatrix"))))
+          value <- route
         if (is.list(value)) value <- .amatrix_matrix_compute(route, a, rhs, "solve")
         if (!is.null(value)) return(value)
       }
-      if (missing(b)) Matrix::solve(a, ...) else Matrix::solve(a, b, ...)
+      if (missing(b)) Matrix::solve(.amatrix_plain_input(a), ...)
+      else Matrix::solve(.amatrix_plain_input(a), .amatrix_plain_input(b), ...)
     },
     `%*%` = function(x, y) {
       value <- .Call(am_matrix_product, .amatrix_state, x, y, 0L, route)
+      if (is.null(value) && .amatrix_wrapped_product(x, y)) value <- route
       if (is.list(value)) value <- .amatrix_matrix_compute(route, x, y, "%*%")
       if (!is.null(value)) return(value)
-      base::`%*%`(x, y)
+      base::`%*%`(.amatrix_plain_input(x), .amatrix_plain_input(y))
     },
     crossprod = .amatrix_matrix_cross(Matrix::crossprod, 1L, route),
     tcrossprod = .amatrix_matrix_cross(Matrix::tcrossprod, 2L, route),
@@ -152,8 +177,27 @@
       Matrix::as.matrix(x, ...)
     }
   )
-  list(original = original[names(local)], local = local, preferred = route$preferred,
-       symbols = lapply(names(local), as.name))
+  # Newer Matrix releases split expand into separate single- and
+  # multi-component helpers. Consult the version loaded in this session.
+  for (name in intersect(c("expand", "expand1", "expand2"), getNamespaceExports("Matrix"))) {
+    original[[name]] <- getExportedValue("Matrix", name)
+    local[[name]] <- .amatrix_expand_helper(original[[name]])
+  }
+  list(original = original[names(local)], local = local,
+       symbols = lapply(names(local), as.name), preferred = route$preferred)
+}
+
+.amatrix_expand_helper <- function(generic) {
+  force(generic)
+  function(x, ...) generic(.amatrix_plain_input(x), ...)
+}
+
+# Only the class-preserving scope requests ordinary results for a wrapper.
+# Preserve subclasses and the generic's own argument matching for other inputs.
+.amatrix_plain_input <- function(x) {
+  if (inherits(x, c("adgeMatrix", "adgCMatrix", "aTransposeView", "amQR", "amChol", "amLU")))
+    amatrix_materialize_host(x)
+  else x
 }
 
 .amatrix_inherited_operator <- function(name, fn) {
@@ -172,7 +216,7 @@
   function(qr, y) {
     value <- .Call(am_qr_apply, NULL, qr, y, kind, FALSE)
     if (!is.null(value)) return(value)
-    generic(qr, y)
+    generic(.amatrix_plain_input(qr), .amatrix_plain_input(y))
   }
 }
 
@@ -201,12 +245,23 @@
   function(x, y = NULL, ...) {
     if (!...length()) {
       value <- .Call(am_matrix_product, .amatrix_state, x, y, kind, route)
+      if (is.null(value) && .amatrix_wrapped_product(x, y)) value <- route
       if (is.list(value))
         value <- .amatrix_matrix_compute(route, x, y, if (kind == 1L) "crossprod" else "tcrossprod")
       if (!is.null(value)) return(value)
     }
-    if (missing(y)) generic(x, ...) else generic(x, y, ...)
+    if (missing(y)) generic(.amatrix_plain_input(x), ...)
+    else generic(.amatrix_plain_input(x), .amatrix_plain_input(y), ...)
   }
+}
+
+# Keep the planner and existing device keys for dense results. In particular
+# a single sparse operand needs Matrix's own symmetric sparse storage.
+.amatrix_wrapped_product <- function(x, y) {
+  if (is.null(y)) return(inherits(x, "adgeMatrix"))
+  (inherits(x, c("adgeMatrix", "adgCMatrix")) &&
+     inherits(y, c("adgeMatrix", "dgeMatrix"))) ||
+    (inherits(y, "adgeMatrix") && inherits(x, c("dgeMatrix", "dgCMatrix")))
 }
 
 .amatrix_matrix_bracket <- function(x, ..., drop = TRUE) {
@@ -304,9 +359,16 @@
   keep_view <- FALSE
   on.exit({
     .amatrix_release_resident(result, keep_view = keep_view)
-    amatrix_release_resident(b)
-    amatrix_release_resident(a)
+    if (!inherits(y, c("adgeMatrix", "adgCMatrix"))) amatrix_release_resident(b)
+    if (!inherits(x, c("adgeMatrix", "adgCMatrix"))) amatrix_release_resident(a)
   })
+  if (op == "chol") {
+    if (identical(.amatrix_backend_for(a, "chol")$name, "cpu"))
+      return(Matrix::chol(.amatrix_plain_input(x)))
+    result <- am_chol(a)
+    host <- amatrix_materialize_host(result)
+    return(.amatrix_chol_triangle(host@x, host@Dim, x@Dimnames))
+  }
   result <- switch(op,
     solve = am_solve(a, b),
     `%*%` = am_matmul(a, b),

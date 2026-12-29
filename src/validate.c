@@ -2,6 +2,7 @@
 #include <Rinternals.h>
 #include <Rversion.h>
 #include <math.h>
+#include <stdint.h>
 #include <string.h>
 
 #if R_VERSION < R_Version(4, 5, 0)
@@ -13,14 +14,14 @@
  * binding, a mask, or a classed environment needs the full lookup. */
 static int package_bindings(SEXP env, SEXP symbols, SEXP original) {
     R_xlen_t n = XLENGTH(symbols);
-    if (TYPEOF(original) != VECSXP || XLENGTH(original) != n || n > 32) return 0;
-    unsigned int found = 0;
+    if (TYPEOF(original) != VECSXP || XLENGTH(original) != n || n > 64) return 0;
+    uint64_t found = 0;
     R_xlen_t left = n;
     for (; env != R_EmptyEnv; env = R_ParentEnv(env)) {
         /* The standard Autoloads frame may also appear before base. */
         if (Rf_isObject(env)) return 0;
         for (R_xlen_t i = 0; i < n; ++i) {
-            unsigned int bit = 1u << i;
+            uint64_t bit = UINT64_C(1) << i;
             if (found & bit) continue;
             SEXP key = VECTOR_ELT(symbols, i);
             if (TYPEOF(key) != SYMSXP) Rf_error("invalid scope name");

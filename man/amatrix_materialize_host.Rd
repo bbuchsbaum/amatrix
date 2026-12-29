@@ -8,10 +8,11 @@ amatrix_materialize_host(x)
 }
 \arguments{
 \item{x}{An \code{aMatrix} object (\code{adgeMatrix},
-\code{adgCMatrix}, or \code{aTransposeView}) or an \code{amQR} factor.}
+\code{adgCMatrix}, or \code{aTransposeView}) or a factor
+(\code{amQR}, \code{amChol}, or \code{amLU}).}
 }
 \value{
-A \code{dgeMatrix}, \code{dgCMatrix}, \code{qr}, \code{sparseQR}, or the original object
+A host matrix, a host factorization, or the original object
   if no materialization is needed.
 }
 \description{
@@ -21,6 +22,10 @@ inputs the result is a \code{dgeMatrix}; for \code{adgCMatrix}
 inputs the result is a \code{dgCMatrix}; for \code{aTransposeView}
 the transposed dense host matrix is returned. An \code{amQR} returns
 the CPU factor or reconstructs a host factor from the backend data.
+An \code{amChol} returns the upper-triangular class used by the
+installed version of \code{Matrix::chol}. An \code{amLU} returns its
+\code{denseLU} factor. For empty or missing-value LU inputs without
+a cached factor, \code{Matrix::lu} determines the result or error.
 Other host-only objects are returned unchanged.
 }
 \examples{

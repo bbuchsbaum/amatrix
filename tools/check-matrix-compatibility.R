@@ -290,6 +290,46 @@ local({
 })
 message("Wrapped QR consumers and pivoted LU solves matched Matrix")
 
+# The triangular class, permutations and warnings depend on the installed
+# Matrix version. Do not coerce the reference or compare only its @x slot.
+local({
+  a <- new("dgeMatrix", Dim = c(3L, 3L), x = c(8, 2, 1, 2, 6, 3, 1, 3, 7),
+           Dimnames = list(rows = letters[1:3], cols = LETTERS[1:3]))
+  observe <- function(expr) {
+    warnings <- character()
+    value <- tryCatch(withCallingHandlers(expr, warning = function(w) {
+      warnings <<- c(warnings, conditionMessage(w))
+      invokeRestart("muffleWarning")
+    }), error = function(e) list(error = conditionMessage(e)))
+    list(class = class(value), value = value, warnings = warnings)
+  }
+  run <- with_amatrix(keep_classes = TRUE, code = {
+    function(x) list(observe(qr(x)), observe(qr(x, LAPACK = TRUE)),
+                     observe(chol(x)), observe(chol2inv(chol(x))),
+                     observe(lu(x)), observe(expand(lu(x))),
+                     observe(Cholesky(x)), observe(BunchKaufman(x)),
+                     observe(Schur(x, vectors = FALSE)), observe(qr.R(qr(x))))
+  })
+  reference <- run
+  environment(reference) <- environment()
+  for (m in list(a, as(a, "CsparseMatrix"))) {
+    x <- if (is(m, "dgCMatrix")) adgCMatrix(m, mode = "exact") else adgeMatrix(m, mode = "exact")
+    expected <- reference(m)
+    got <- run(x)
+    for (i in seq_along(expected)) {
+      stopifnot(identical(got[[i]]$class, expected[[i]]$class),
+                identical(got[[i]]$warnings, expected[[i]]$warnings),
+                isTRUE(all.equal(got[[i]]$value, expected[[i]]$value, tolerance = 1e-10)))
+    }
+  }
+  x <- adgeMatrix(a, mode = "exact")
+  ch <- amatrix_materialize_host(am_chol_factor(x))
+  stopifnot(identical(class(ch), class(Matrix::chol(a))),
+            isTRUE(all.equal(ch, Matrix::chol(a), tolerance = 1e-10)),
+            identical(amatrix_materialize_host(am_lu_factor(x)), Matrix::lu(a)))
+})
+message("Specialized factor classes, options and diagnostics matched Matrix")
+
 # The placeholder must stay compact through a version-3 RDS round-trip
 # even on hosts with no device backend installed.
 deferred <- getFromNamespace("new_adgeMatrix_deferred", "amatrix")

@@ -52,6 +52,25 @@
   mat
 }
 
+# Matrix versions disagree on the class of chol(dgeMatrix). Ask the
+# installed version once, without factoring the caller's matrix again.
+.amatrix_chol_host <- function(factor) {
+  mat <- .amatrix_amchol_factor_matrix(factor)
+  .amatrix_chol_triangle(as.double(mat), dim(mat), dimnames(mat) %||% list(NULL, NULL))
+}
+
+.amatrix_chol_triangle <- function(values, dims, labels) {
+  obj <- .amatrix_state$chol_prototype
+  if (is.null(obj)) {
+    obj <- Matrix::chol(.amatrix_plain_dge(1, c(1L, 1L), list(NULL, NULL)))
+    .amatrix_state$chol_prototype <- obj
+  }
+  obj@Dim <- dims
+  obj@Dimnames <- labels
+  obj@x <- values
+  obj
+}
+
 #' Cholesky factorization result
 #'
 #' Stores the upper-triangular Cholesky factor \code{R} of a
@@ -849,11 +868,25 @@ am_lu_factor <- function(A) {
   prec <- if (inherits(A, "adgeMatrix")) A@precision  else NA_character_
   be   <- if (inherits(A, "adgeMatrix")) A@preferred_backend else NA_character_
   lu_fac <- if (nrow(A_mat) > 0L && !anyNA(A_mat)) {
-    Matrix::lu(.amatrix_plain_dge(as.double(A_mat), dim(A_mat), list(NULL, NULL)), warnSing = FALSE)
+    .amatrix_dense_lu(A_mat)
   } else {
     NULL
   }
   new("amLU", A = A_mat, lu = lu_fac, source_id = src, precision = prec, backend = be)
+}
+
+.amatrix_dense_lu <- function(a) {
+  m <- .amatrix_plain_dge(as.double(a), dim(a), dimnames(a) %||% list(NULL, NULL))
+  Matrix::lu(m, warnSing = FALSE)
+}
+
+.amatrix_lu_host <- function(factor) {
+  lu <- factor@lu
+  if (is.null(lu)) return(.amatrix_dense_lu(factor@A))
+  # Older serialized factors stored the names only on A.
+  dn <- dimnames(factor@A)
+  if (!is.null(dn) && !identical(dn, lu@Dimnames)) lu@Dimnames <- dn
+  lu
 }
 
 #' Solve a linear system using an LU factor
