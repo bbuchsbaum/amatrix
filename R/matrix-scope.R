@@ -21,7 +21,7 @@
   # block, never a driver, device handle or native address.
   force(route)
   original <- list(
-    t = Matrix::t,
+    t = Matrix::t, diag = Matrix::diag,
     solve = Matrix::solve,
     qr = Matrix::qr, qr.Q = Matrix::qr.Q, qr.R = Matrix::qr.R, qr.solve = qr.solve,
     qr.qy = Matrix::qr.qy, qr.qty = Matrix::qr.qty, qr.coef = Matrix::qr.coef,
@@ -33,6 +33,17 @@
     `[` = base::`[`, as.matrix = Matrix::as.matrix
   )
   local <- list(
+    diag = function(x = 1, ..., names = TRUE) {
+      if (missing(x)) {
+        if (missing(names)) return(Matrix::diag(...))
+        return(Matrix::diag(..., names = names))
+      }
+      if (!...length() && isS4(x)) {
+        value <- .Call(am_matrix_diagonal, x, names)
+        if (!is.null(value)) return(value)
+      }
+      if (missing(names)) Matrix::diag(x, ...) else Matrix::diag(x, ..., names = names)
+    },
     t = function(x) {
       value <- .Call(am_matrix_transpose, .amatrix_state, x, FALSE)
       if (!is.null(value)) return(value)

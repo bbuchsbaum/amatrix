@@ -67,6 +67,8 @@ expressions <- quote({
     dense_t_right = D %*% t(D), dense_t_gram = crossprod(t(D)),
     dense_divide = D / 3, scalar_divide = 7 / D, dense_ratio = D / D,
     sparse_divide = S / 2, sparse_reciprocal = 2 / S,
+    dense_diag = diag(D, names = FALSE), sparse_diag = diag(S),
+    dense_t_diag = diag(t(D), names = FALSE), create_diag = diag(x = 3),
     dense_inverse = solve(H), dense_rhs = solve(H, Y), vector_rhs = solve(H, Y[, 1L]),
     dense_qr = Q, dense_Q = qr.Q(Q), dense_R = qr.R(Q), dense_coef = qr.coef(Q, Y),
     dense_qy = qr.qy(Q, Y), dense_qty = qr.qty(Q, Y), dense_qr_solve = qr.solve(Q, Y),

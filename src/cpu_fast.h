@@ -26,12 +26,13 @@ SEXP am_matrix_result(SEXP state, SEXP data, SEXP dim, SEXP names, SEXP i, SEXP 
 SEXP am_matrix_product(SEXP state, SEXP x, SEXP y, SEXP op, SEXP route);
 SEXP am_matrix_transpose(SEXP state, SEXP x, SEXP inverse_only);
 SEXP am_transpose_view(SEXP state, SEXP x);
-SEXP am_transpose_data(SEXP data, SEXP dim);
+SEXP am_transpose_data(SEXP data, SEXP dim, SEXP pool);
 int am_untranspose(am_view *v);
 SEXP am_matrix_arith(SEXP state, SEXP x, SEXP y, SEXP op, SEXP route);
 SEXP am_matrix_reduce(SEXP state, SEXP x, SEXP op, SEXP remove, SEXP route);
 SEXP am_matrix_upper(SEXP state, SEXP x);
 SEXP am_matrix_read(SEXP x);
+SEXP am_matrix_diagonal(SEXP x, SEXP names);
 SEXP am_matrix_columns(SEXP state, SEXP x, SEXP j, SEXP drop);
 SEXP am_sparse_product(SEXP state, SEXP x, const am_view *a, const am_view *b,
                        int kind, int self, SEXP dim, SEXP names);

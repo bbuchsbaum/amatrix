@@ -4,8 +4,9 @@
 #include <string.h>
 
 /* An ordinary dgeMatrix stores the transpose in a numeric slot. While it
- * is unread, data1 is the source vector and data2 is its original shape.
- * A pointer request installs an independent copy and clears the shape.
+ * is unread, data1 is the source vector and data2 holds its shape and
+ * the shared workspace pool. A pointer request installs an independent
+ * copy and drops the original data and shape.
  * No device key or reference to the enclosing matrix is required. */
 static R_altrep_class_t transpose_slot;
 
@@ -22,17 +23,37 @@ static void copy_columns(void *arg, size_t part) {
     const double *in = w->in;
     double *restrict out = w->out;
     /* Keep a strip of input rows in cache while writing output columns. */
-    for (R_xlen_t jb = 0; jb < nc; jb += 32) {
-        R_xlen_t end = jb + 32 < nc ? jb + 32 : nc;
-        for (R_xlen_t i = first; i < last; ++i)
+    R_xlen_t width = nr < 256 ? 128 : 32;
+    for (R_xlen_t jb = 0; jb < nc; jb += width) {
+        R_xlen_t end = jb + width < nc ? jb + width : nc;
+        R_xlen_t i = first;
+        for (; i + 1 < last; i += 2) {
+            double *a = out + i * nc, *b = a + nc;
+            R_xlen_t j = jb;
+            /* Each input load supplies both output rows. Four adjacent
+             * writes let the compiler combine stores on either ISA. */
+            for (; j + 3 < end; j += 4) {
+                const double *p = in + j * nr + i;
+                a[j] = p[0];            b[j] = p[1];
+                a[j+1] = p[nr];         b[j+1] = p[nr+1];
+                a[j+2] = p[2*nr];       b[j+2] = p[2*nr+1];
+                a[j+3] = p[3*nr];       b[j+3] = p[3*nr+1];
+            }
+            for (; j < end; ++j) {
+                a[j] = in[j * nr + i];
+                b[j] = in[j * nr + i + 1];
+            }
+        }
+        if (i < last)
             for (R_xlen_t j = jb; j < end; ++j)
                 out[i * nc + j] = in[j * nr + i];
     }
 }
 
-static SEXP transpose_copy(SEXP data, SEXP dim) {
+static SEXP transpose_copy(SEXP data, SEXP dim, SEXP pool) {
     R_xlen_t n = XLENGTH(data);
-    SEXP copy = PROTECT(Rf_allocVector(REALSXP, n));
+    SEXP copy = PROTECT(pool == R_NilValue ? Rf_allocVector(REALSXP, n) :
+                        am_buffer_acquire(pool, n));
     if (n) {
         int nr = INTEGER(dim)[0], nc = INTEGER(dim)[1];
         if (nr < 1 || nc < 1 || (double) nr * nc != n)
@@ -57,8 +78,9 @@ static R_xlen_t transpose_length(SEXP x) {
 }
 
 static double transpose_element(SEXP x, R_xlen_t i) {
-    SEXP dim = R_altrep_data2(x);
-    if (dim != R_NilValue) {
+    SEXP info = R_altrep_data2(x);
+    if (info != R_NilValue) {
+        SEXP dim = VECTOR_ELT(info, 0);
         R_xlen_t nr = INTEGER(dim)[0], nc = INTEGER(dim)[1];
         i = (i % nc) * nr + i / nc;
     }
@@ -66,9 +88,10 @@ static double transpose_element(SEXP x, R_xlen_t i) {
 }
 
 static void *transpose_pointer(SEXP x, Rboolean writable) {
-    SEXP dim = R_altrep_data2(x);
-    if (dim != R_NilValue) {
-        SEXP data = PROTECT(transpose_copy(R_altrep_data1(x), dim));
+    SEXP info = R_altrep_data2(x);
+    if (info != R_NilValue) {
+        SEXP data = PROTECT(transpose_copy(R_altrep_data1(x), VECTOR_ELT(info, 0),
+                                           VECTOR_ELT(info, 1)));
         R_set_altrep_data1(x, data);
         R_set_altrep_data2(x, R_NilValue);
         UNPROTECT(1);
@@ -107,8 +130,10 @@ void am_transpose_init(DllInfo *dll) {
 int am_untranspose(am_view *v) {
     SEXP x = v->data;
     if (v->p != R_NilValue || !ALTREP(x) || !R_altrep_inherits(x, transpose_slot)) return 0;
-    SEXP dim = R_altrep_data2(x);
-    if (dim == R_NilValue || INTEGER(dim)[0] != v->nc || INTEGER(dim)[1] != v->nr) return 0;
+    SEXP info = R_altrep_data2(x);
+    if (info == R_NilValue) return 0;
+    SEXP dim = VECTOR_ELT(info, 0);
+    if (INTEGER(dim)[0] != v->nc || INTEGER(dim)[1] != v->nr) return 0;
     v->data = R_altrep_data1(x);
     v->dim = dim;
     v->nr = INTEGER(dim)[0];
@@ -116,10 +141,13 @@ int am_untranspose(am_view *v) {
     return 1;
 }
 
-SEXP am_transpose_data(SEXP data, SEXP dim) {
-    if (XLENGTH(data) < 256) return transpose_copy(data, dim);
-    SEXP size = PROTECT(Rf_duplicate(dim));
-    SEXP out = R_new_altrep(transpose_slot, data, size);
+SEXP am_transpose_data(SEXP data, SEXP dim, SEXP pool) {
+    R_xlen_t n = XLENGTH(data);
+    if (n < 256) return transpose_copy(data, dim, R_NilValue);
+    SEXP info = PROTECT(Rf_allocVector(VECSXP, 2));
+    SET_VECTOR_ELT(info, 0, Rf_duplicate(dim));
+    if (n >= 8192 && n <= 1048576) SET_VECTOR_ELT(info, 1, pool);
+    SEXP out = R_new_altrep(transpose_slot, data, info);
     UNPROTECT(1);
     return out;
 }

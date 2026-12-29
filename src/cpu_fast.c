@@ -825,7 +825,8 @@ SEXP am_matrix_transpose(SEXP state, SEXP x, SEXP inverse_only) {
         return R_NilValue;
     }
     SEXP dim = PROTECT(reversed ? a.dim : shape(a.nc, a.nr));
-    SEXP data = PROTECT(reversed ? a.data : am_transpose_data(a.data, a.dim));
+    SEXP data = PROTECT(reversed ? a.data :
+                        am_transpose_data(a.data, a.dim, binding(state, s_cpu_buffers)));
     SEXP out = am_matrix_result(state, data, dim, dn, R_NilValue, R_NilValue, 0, R_NilValue);
     UNPROTECT(3);
     return out;
@@ -1637,28 +1638,61 @@ SEXP am_default_colSums(SEXP x)  { return default_reduce(x, 1); }
 SEXP am_default_rowMeans(SEXP x) { return default_reduce(x, 2); }
 SEXP am_default_colMeans(SEXP x) { return default_reduce(x, 3); }
 
-/* A NULL request asks for a base matrix. A logical asks for its diagonal
- * with or without names. Leave ambiguous partial labels to Matrix. */
-SEXP am_cpu_read(SEXP state, SEXP x, SEXP diagonal) {
-    am_view a;
-    if (!builtin_cpu(state, x, R_NilValue, R_NilValue, NULL) ||
-        !view(x, &a) || a.p != R_NilValue) return R_NilValue;
-    if (diagonal == R_NilValue) return am_host_matrix(a.data, a.dim, a.names);
+/* Leave partial labels and unusual names arguments to the installed
+ * Matrix method. The diagonal is invariant under transposition. */
+static SEXP read_diagonal(am_view a, SEXP diagonal) {
     SEXP rows = VECTOR_ELT(a.names, 0), cols = VECTOR_ELT(a.names, 1);
-    if (TYPEOF(diagonal) != LGLSXP || XLENGTH(diagonal) != 1 ||
+    if (TYPEOF(diagonal) != LGLSXP || XLENGTH(diagonal) != 1 || Rf_isObject(diagonal) ||
         LOGICAL(diagonal)[0] == NA_LOGICAL) return R_NilValue;
     int named = LOGICAL(diagonal)[0] && (rows != R_NilValue || cols != R_NilValue);
     if (named && (a.nr != a.nc || !R_compute_identical(rows, cols, 0))) return R_NilValue;
     int len = a.nr < a.nc ? a.nr : a.nc;
     SEXP ans = PROTECT(Rf_allocVector(REALSXP, len));
     double *out = REAL(ans);
-    const double *data = am_gram_upper(a.data, a.nr);
-    if (!data) data = REAL_RO(a.data);
-    R_xlen_t step = (R_xlen_t) a.nr + 1;
-    for (int i = 0; i < len; ++i) out[i] = data[i * step];
+    if (a.p == R_NilValue) {
+        if (ALTREP(a.data)) am_untranspose(&a);
+        const double *data = am_gram_upper(a.data, a.nr);
+        if (!data) data = REAL_RO(a.data);
+        R_xlen_t step = (R_xlen_t) a.nr + 1;
+        for (int i = 0; i < len; ++i) out[i] = data[i * step];
+    } else {
+        /* CSC row indices are sorted within each column. Check both
+         * bounds before searching, including for empty columns. */
+        const int *p = INTEGER(a.p), *i = INTEGER(a.i);
+        int nnz = (int) XLENGTH(a.i);
+        const double *data = REAL_RO(a.data);
+        for (int j = 0; j < len; ++j) {
+            int lo = p[j], end = p[j + 1], hi = end;
+            if (lo < 0 || hi < lo || hi > nnz) {
+                UNPROTECT(1);
+                return R_NilValue;
+            }
+            while (lo < hi) {
+                int mid = lo + (hi - lo) / 2;
+                if (i[mid] < j) lo = mid + 1;
+                else hi = mid;
+            }
+            out[j] = lo < end && i[lo] == j ? data[lo] : 0.0;
+        }
+    }
     if (named) Rf_setAttrib(ans, R_NamesSymbol, rows);
     UNPROTECT(1);
     return ans;
+}
+
+SEXP am_cpu_read(SEXP state, SEXP x, SEXP diagonal) {
+    am_view a;
+    if (!builtin_cpu(state, x, R_NilValue, R_NilValue, NULL) ||
+        !view(x, &a)) return R_NilValue;
+    if (diagonal != R_NilValue) return read_diagonal(a, diagonal);
+    if (a.p != R_NilValue) return R_NilValue;
+    return am_host_matrix(a.data, a.dim, a.names);
+}
+
+SEXP am_matrix_diagonal(SEXP x, SEXP names) {
+    am_view a;
+    if (!matrix_view(x, &a)) return R_NilValue;
+    return read_diagonal(a, names);
 }
 
 /* Common dense column extraction. Index conversion, named axes, dropping

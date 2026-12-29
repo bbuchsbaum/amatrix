@@ -78,6 +78,36 @@ test_that("transpose storage survives copies, writes, serialization and shape ch
   expect_equal(with_amatrix(keep_classes = TRUE, code = crossprod(z)), crossprod(ref))
 })
 
+test_that("a full transpose read keeps its storage until the last alias is gone", {
+  withr::local_options(list(amatrix.cpu_workspace_mb = 4))
+  gc()
+  amatrix_gc()
+  on.exit(amatrix_gc(), add = TRUE)
+  read <- with_amatrix(keep_classes = TRUE, code = function(x) t(x))
+  x <- new("dgeMatrix", Dim = c(128L, 127L), x = as.double(seq_len(128L * 127L)))
+  y <- read(x)
+  expected <- Matrix::t(x)
+  expect_true(.Call(am_force_host, y@x))
+  data <- y@x
+  rm(y)
+  gc()
+  expect_identical(amatrix_memory_stats()$cpu_workspace$buffers, 0L)
+  x@x[1L] <- -12
+  z <- read(x)
+  expect_true(.Call(am_force_host, z@x))
+  expect_identical(data, expected@x)
+  expect_identical(unserialize(serialize(z, NULL)), Matrix::t(x))
+  rm(data)
+  gc()
+  before <- amatrix_memory_stats()$cpu_workspace$reuses
+  x@x[1L] <- -17
+  a <- read(x)
+  expect_true(.Call(am_force_host, a@x))
+  expect_gt(amatrix_memory_stats()$cpu_workspace$reuses, before)
+  expect_identical(z@x[1L], -12)
+  expect_identical(a, Matrix::t(x))
+})
+
 test_that("reductions on an unread transpose keep the logical labels", {
   x <- new("dgeMatrix", Dim = c(16L, 29L), x = as.double(seq_len(16L * 29L)),
            Dimnames = list(letters[1:16], paste0("c", seq_len(29L))))

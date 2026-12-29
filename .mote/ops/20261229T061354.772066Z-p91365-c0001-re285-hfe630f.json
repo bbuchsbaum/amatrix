@@ -1,0 +1,1 @@
+{"actor":"bbuchsbaum","entity":"bd-01MB06MPNDB5BP5G7J076ZM97K","kind":"note","note_kind":"note","op":"20261229T061354.772066Z-p91365-c0001-re285-hfe630f","text":"Repro filled all 64 slots with 256-square then failed to reuse a 257-square. Rotating idle buffer replacements respect bytes and aliases. Local native and Intel pass.","ts":"2026-12-29T06:13:54.772066Z","v":1}

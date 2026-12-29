@@ -43,6 +43,7 @@ static const R_CallMethodDef call_methods[] = {
   {"am_matrix_reduce", (DL_FUNC) &am_matrix_reduce, 5},
   {"am_matrix_upper", (DL_FUNC) &am_matrix_upper, 2},
   {"am_matrix_read", (DL_FUNC) &am_matrix_read, 1},
+  {"am_matrix_diagonal", (DL_FUNC) &am_matrix_diagonal, 2},
   {"am_matrix_columns", (DL_FUNC) &am_matrix_columns, 4},
   {"am_cpu_product", (DL_FUNC) &am_cpu_product, 4},
   {"am_cpu_planned_product", (DL_FUNC) &am_cpu_planned_product, 4},

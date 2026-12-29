@@ -9,7 +9,7 @@
  * before returning a vector. No operands or computed values are looked up. */
 #define SLOTS 64
 #define MIB 1048576
-enum { COUNT, BYTES, LIMIT, REUSES, FIELDS };
+enum { COUNT, BYTES, LIMIT, REUSES, NEXT, FIELDS };
 static R_altrep_class_t reusable;
 static SEXP opt_capacity;
 
@@ -50,24 +50,34 @@ static int valid_pool(SEXP pool) {
            XLENGTH(R_ExternalPtrProtected(pool)) == SLOTS;
 }
 
-static void recycle(SEXP token) {
-    SEXP pool = R_ExternalPtrTag(token), data = R_ExternalPtrProtected(token);
-    if (TYPEOF(data) != REALSXP || !valid_pool(pool)) return;
-    double *stats = REAL(R_ExternalPtrTag(pool));
-    double bytes = (double) XLENGTH(data) * sizeof(double);
-    if (stats[COUNT] < SLOTS && stats[BYTES] + bytes <= stats[LIMIT]) {
-        SET_VECTOR_ELT(R_ExternalPtrProtected(pool), (int) stats[COUNT], data);
-        stats[COUNT]++;
-        stats[BYTES] += bytes;
-    }
-    R_SetExternalPtrProtected(token, R_NilValue);
-}
-
 static void remove_slot(SEXP slots, double *stats, int i) {
     stats[BYTES] -= (double) XLENGTH(VECTOR_ELT(slots, i)) * sizeof(double);
     int last = (int) --stats[COUNT];
     if (i != last) SET_VECTOR_ELT(slots, i, VECTOR_ELT(slots, last));
     SET_VECTOR_ELT(slots, last, R_NilValue);
+}
+
+static void recycle(SEXP token) {
+    SEXP pool = R_ExternalPtrTag(token), data = R_ExternalPtrProtected(token);
+    if (TYPEOF(data) != REALSXP || !valid_pool(pool)) return;
+    double *stats = REAL(R_ExternalPtrTag(pool));
+    double bytes = (double) XLENGTH(data) * sizeof(double);
+    if (bytes <= stats[LIMIT]) {
+        SEXP slots = R_ExternalPtrProtected(pool);
+        /* The old workload can occupy every slot without filling the
+         * byte budget. Rotate replacements so a new shape can take over.
+         * Use only idle storage and allocate nothing in the finalizer. */
+        while (stats[COUNT] && (stats[COUNT] >= SLOTS || stats[BYTES] + bytes > stats[LIMIT])) {
+            int pos = (int) stats[NEXT];
+            if (pos >= (int) stats[COUNT]) pos = 0;
+            remove_slot(slots, stats, pos);
+            stats[NEXT] = pos + 1;
+        }
+        SET_VECTOR_ELT(slots, (int) stats[COUNT], data);
+        stats[COUNT]++;
+        stats[BYTES] += bytes;
+    }
+    R_SetExternalPtrProtected(token, R_NilValue);
 }
 
 static void trim(SEXP slots, double *stats, double bytes) {
