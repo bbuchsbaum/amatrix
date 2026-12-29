@@ -277,7 +277,7 @@ amatrix_set_default_precision <- function(precision) {
 #'
 #' @param policy Optional temporary policy. Must be one of
 #'   \code{"auto"}, \code{"cpu"}, \code{"mlx"}, \code{"metal"},
-#'   or \code{"arrayfire"}.
+#'   \code{"arrayfire"} or \code{"opencl"}.
 #' @param precision Optional temporary precision. Must be either
 #'   \code{"strict"} or \code{"fast"}.
 #' @param code Expression to evaluate under the temporary defaults.
@@ -294,6 +294,16 @@ amatrix_set_default_precision <- function(precision) {
 #'   The block wraps each named numeric base matrix, \code{dgeMatrix} or
 #'   \code{dgCMatrix} once. Already wrapped objects keep their policy and
 #'   precision. Other Matrix classes keep their original storage and methods.
+#' @param keep_classes Use local operators on ordinary \code{dgeMatrix} and
+#'   \code{dgCMatrix} inputs, preserving Matrix classes at intermediate steps.
+#'   General products, cross-products, sums and means, arithmetic, column
+#'   extraction and \code{as.matrix()} can use accelerated kernels. The
+#'   block captures the current device preference and precision. Large
+#'   eligible operations can use a GPU with \code{precision = "fast"}.
+#'   Constructors, specialized matrices and explicitly qualified functions
+#'   retain their usual behavior. Use \code{wrap = FALSE} (the default).
+#'   Assignments are local to the block. Functions defined elsewhere
+#'   keep their own lexical scope.
 #'
 #' @return The result of evaluating \code{code}.
 #'
@@ -308,12 +318,17 @@ amatrix_set_default_precision <- function(precision) {
 #' X <- matrix(1:6, 3)
 #' Y <- matrix(1:4, 2)
 #' with_amatrix(wrap = c("X", "Y"), code = as.matrix(X %*% Y))
+#' with_amatrix(keep_classes = TRUE, code = {
+#'   x <- Matrix(X, sparse = FALSE)
+#'   class(crossprod(x))
+#' })
 #'
 #' @seealso \code{\link{adgeMatrix}},
 #'   \code{\link{amatrix_set_default_policy}},
 #'   \code{\link{amatrix_set_default_precision}}
 #' @export
-with_amatrix <- function(policy = NULL, precision = NULL, code, wrap = FALSE) {
+with_amatrix <- function(policy = NULL, precision = NULL, code, wrap = FALSE,
+                         keep_classes = FALSE) {
   inputs <- NULL
   if (is.character(wrap)) {
     inputs <- if (is.null(attributes(wrap))) wrap else as.vector(wrap, mode = "character")
@@ -321,6 +336,10 @@ with_amatrix <- function(policy = NULL, precision = NULL, code, wrap = FALSE) {
   } else if (!is.logical(wrap) || length(wrap) != 1L || is.na(wrap)) {
     stop("wrap must be TRUE, FALSE or a character vector of input names", call. = FALSE)
   }
+  if (!is.logical(keep_classes) || length(keep_classes) != 1L || is.na(keep_classes))
+    stop("keep_classes must be TRUE or FALSE", call. = FALSE)
+  if (keep_classes && wrap)
+    stop("keep_classes requires wrap = FALSE", call. = FALSE)
   old_policy <- .amatrix_state$default_policy
   old_precision <- .amatrix_state$default_precision
 
@@ -337,11 +356,11 @@ with_amatrix <- function(policy = NULL, precision = NULL, code, wrap = FALSE) {
     amatrix_set_default_precision(precision)
   }
 
-  if (!wrap) return(force(code))
+  if (!wrap && !keep_classes) return(force(code))
 
   # Cache only the package functions. Look up the caller's functions every
   # time, including in nested blocks and after another package is attached.
-  bindings <- .amatrix_state$scope_bindings
+  bindings <- if (keep_classes) .amatrix_matrix_bindings() else .amatrix_state$scope_bindings
   if (is.null(bindings)) {
     bindings <- .amatrix_scope_bindings()
     .amatrix_state$scope_bindings <- bindings

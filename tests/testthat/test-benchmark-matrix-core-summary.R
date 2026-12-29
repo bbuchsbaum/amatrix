@@ -32,6 +32,13 @@ test_that("paired Matrix reports require a complete, consistent timing grid", {
   expect_error(report(save(transform(d, speedup = 7))), "speedup")
   expect_error(report(save(transform(d, Matrix_us = Inf))), "timing")
   expect_error(report(run, save(transform(d, scope = "with_amatrix(wrap = TRUE)"))), "dispatch modes")
+  exact <- transform(d, scope = "with_amatrix(keep_classes = TRUE)")
+  expect_identical(unique(report(save(exact))$mode), "matrix")
+  expect_identical(unique(report(save(transform(exact, precision = "fast", size_fallbacks = 0)))$mode),
+                   "auto-matrix")
+  expect_error(report(run, save(exact)), "dispatch modes")
+  exact$scope[1L] <- "with_amatrix(wrap = TRUE)"
+  expect_error(report(save(exact)), "Invalid scope")
 
   withr::local_envvar(AMATRIX_BENCH_ROUNDS = "3")
   gate <- function(path) {

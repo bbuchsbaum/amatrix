@@ -29,12 +29,15 @@ summarize_core <- function(files, tiny, rounds) {
     d$speedup <- ratio
     scoped <- "scope" %in% names(d)
     auto <- "precision" %in% names(d)
-    if (scoped && !identical(unique(d$scope), "with_amatrix(wrap = TRUE)"))
+    keep <- scoped && identical(unique(d$scope), "with_amatrix(keep_classes = TRUE)")
+    if (scoped && !keep && !identical(unique(d$scope), "with_amatrix(wrap = TRUE)"))
       stop("Invalid scope in ", path)
     if (auto && !identical(unique(d$precision), "fast"))
       stop("Invalid precision in ", path)
     if (auto && any(d$size_fallbacks > 0)) warning("Backend fallbacks in ", path)
-    d$mode <- if (scoped) {
+    d$mode <- if (keep) {
+      if (auto) "auto-matrix" else "matrix"
+    } else if (scoped) {
       if (auto) "auto" else "scoped"
     } else if (auto) "auto-s4" else "s4"
     d[c("mode", keys, measures)]

@@ -17,6 +17,17 @@
   as.matrix(x)
 }
 
+# Some early releases (reproduced on Matrix 1.5-0) crash converting the
+# empty triplet inside .Arith.Csparse. Both conformable inputs necessarily
+# have no entries. Use the same first nonempty dimnames as the old method.
+.amatrix_empty_csc_sum <- function(lhs, rhs) {
+  if (!.amatrix_state$legacy_empty_csc ||
+      !.amatrix_plain_csc(lhs) || !.amatrix_plain_csc(rhs) ||
+      !any(lhs@Dim == 0L) || !identical(lhs@Dim, rhs@Dim)) return(NULL)
+  dn <- if (identical(lhs@Dimnames, list(NULL, NULL))) rhs@Dimnames else lhs@Dimnames
+  new("dgCMatrix", Dim = lhs@Dim, Dimnames = dn, p = lhs@p)
+}
+
 # Arithmetic on plain dgeMatrix operands, computed directly on the data slots.
 # Matrix's own Arith methods build and validate a new S4 object on every call
 # (~0.35 ms), which dominates small elementwise operations. Returns NULL for
@@ -107,6 +118,10 @@
     crossprod = function(x, y = NULL, ...) .amatrix_cpu_product("crossprod", x, y, ...),
     tcrossprod = function(x, y = NULL, ...) .amatrix_cpu_product("tcrossprod", x, y, ...),
     ewise = function(x, lhs, rhs = NULL, op, ...) {
+      if (.amatrix_state$legacy_empty_csc && op %in% c("+", "-")) {
+        empty <- .amatrix_empty_csc_sum(lhs, rhs)
+        if (!is.null(empty)) return(empty)
+      }
       fast <- .amatrix_cpu_dense_arith(lhs, rhs, op, ...)
       if (!is.null(fast)) {
         return(fast)

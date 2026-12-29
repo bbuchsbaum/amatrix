@@ -84,6 +84,7 @@
   matrix_version <- package_version(getNamespaceVersion("Matrix"))
   .amatrix_state$unnamed_inverse <- matrix_version < "1.5-3"
   .amatrix_state$solve_rhs_names <- matrix_version < "1.6-0"
+  .amatrix_state$legacy_empty_csc <- matrix_version < "1.6-0"
   # Cache the linked library independently of the planner override. Never
   # replace a recognized optimized BLAS with the reference-BLAS kernel.
   .amatrix_state$host_blas_class <- .amatrix_detect_host_blas()
@@ -98,6 +99,8 @@
   .amatrix_state$dense_prototype <- new("adgeMatrix")
   .amatrix_state$sparse_prototype <- new("adgCMatrix")
   .amatrix_state$dgc_prototype <- new("dgCMatrix")
+  .amatrix_state$dpo_prototype <- new("dpoMatrix", uplo = "U")
+  .amatrix_state$dsc_prototype <- new("dsCMatrix", uplo = "U")
   .amatrix_cache_init()
   .amatrix_register_cpu_backend_on_load()
   .amatrix_state$margin_fallback <- list(

@@ -47,67 +47,78 @@ stopifnot(("package:Matrix" %in% search()) == ("Matrix" %in% packages),
           ("package:amatrix" %in% search()) == ("amatrix" %in% packages))
 
 # Deliberately unqualified. Matrix alone supplies the independent reference.
-set.seed(99)
-M <- Matrix(matrix(rnorm(30), 10, 3), sparse = FALSE)
-S <- sparseMatrix(i = c(1, 2, 2, 3), j = c(1, 1, 2, 3), x = c(2, 4, 1, 3))
-A <- crossprod(S) + Diagonal(3)
-b <- matrix(1:6, 3, 2)
-Z <- sparse.model.matrix(~ 0 + f, data.frame(f = factor(rep(letters[1:3], 2))))
-v <- sparseVector(i = c(1L, 3L), x = c(1, 2), length = 6L)
-results <- list(
-  dense = crossprod(M), sparse = A, solve = solve(A, b),
-  factor_solve = solve(Cholesky(A), b), det = det(A), norm = norm(A, "F"),
-  scaled = 2 * S, product = M %*% S, inner = t(M) %*% M,
-  design = Z, bind = cbind(Z, Z), subset = Z[, 1:2],
-  bool = S %&% S, nnz = nnzero(A), row = rowSums(Z), mean = colMeans(M),
-  triangle = triu(A), sparse_summary = summary(S), rank = rankMatrix(M),
-  difference = diff(S), inverse = chol2inv(chol(A)), drop = drop(S[, 1, drop = FALSE]),
-  diagonal = isDiagonal(Diagonal(3)), combined = bdiag(S, S), determinant = determinant(A),
-  triplets = mat2triplet(S),
-  perm = invPerm(c(3L, 1L, 2L)), sparse_format = formatSparseM(S),
-  sequence = abIseq1(2L, 5L),
-  head = head(S, 2L), tail = tail(S), format = format(S),
-  prints = capture.output(print(S)), unname = unname(M), zap = zapsmall(M),
-  compare = all.equal(S, S + 1e-14), toeplitz = toeplitz(v),
-  factor_update = update(Cholesky(A), A, mult = 1),
-  combined_vector = c.sparseVector(v, v), null_names = is.null.DN(S@Dimnames),
-  replace_diagonal = { tmp <- S; diag(tmp) <- 5; tmp },
-  symmetric_part = symmpart(S), skew_part = skewpart(S),
-  force_symmetric = forceSymmetric(S, uplo = "L"),
-  condition = rcond(crossprod(M)), sparse_lu = expand(lu(S)),
-  kronecker = kronecker(S, Diagonal(2)), khatri_rao = KhatriRao(S, S),
-  sparse_factor = fac2sparse(factor(c("a", "b", "b", "c"))),
-  sparse_block = .bdiag(list(S, S)), sparse_diagonal = .sparseDiagonal(3L, x = c(1, 2, 3)),
-  sparse_margin = rowSums(S, sparseResult = TRUE), drop_zeros = drop0(S - S),
-  nearest = nearPD(as.matrix(A))$mat, packed = unpack(pack(forceSymmetric(as.matrix(A)))),
-  pattern = which(S != 0, arr.ind = TRUE),
-  logical_matrix = Matrix(as.matrix(S) > 0),
-  matrix_market = {
-    file <- tempfile(fileext = ".mtx")
-    writeMM(S, file)
-    tmp <- readMM(file)
-    unlink(file)
-    tmp
-  }
-)
-api <- getNamespaceExports("Matrix")
-if ("rowScale" %in% api) results$row_scale <- rowScale(S, c(1, 2, 3))
-if ("colScale" %in% api) results$col_scale <- colScale(M, c(1, 2, 3))
-if ("dimScale" %in% api) results$both_scale <- dimScale(S, c(1, 2, 3), c(3, 2, 1))
-if ("invertPerm" %in% api) results$permutation <- invertPerm(c(3L, 1L, 2L))
-if ("Matrix.Version" %in% api) results$version <- Matrix.Version()
-if ("aggregateT" %in% api) results$aggregated <- aggregateT(as(S, "TsparseMatrix"))
-if ("signPerm" %in% api) results$sign <- signPerm(c(3L, 1L, 2L))
-if ("qr.X" %in% api) results$qr_reconstruct <- qr.X(qr(as(M, "CsparseMatrix")))
+expressions <- quote({
+  set.seed(99)
+  M <- Matrix(matrix(rnorm(30), 10, 3), sparse = FALSE)
+  S <- sparseMatrix(i = c(1, 2, 2, 3), j = c(1, 1, 2, 3), x = c(2, 4, 1, 3))
+  A <- crossprod(S) + Diagonal(3)
+  b <- matrix(1:6, 3, 2)
+  Z <- sparse.model.matrix(~ 0 + f, data.frame(f = factor(rep(letters[1:3], 2))))
+  v <- sparseVector(i = c(1L, 3L), x = c(1, 2), length = 6L)
+  results <- list(
+    dense = crossprod(M), sparse = A, solve = solve(A, b),
+    factor_solve = solve(Cholesky(A), b), det = det(A), norm = norm(A, "F"),
+    scaled = 2 * S, product = M %*% S, inner = t(M) %*% M,
+    design = Z, bind = cbind(Z, Z), subset = Z[, 1:2],
+    bool = S %&% S, nnz = nnzero(A), row = rowSums(Z), mean = colMeans(M),
+    triangle = triu(A), sparse_summary = summary(S), rank = rankMatrix(M),
+    difference = diff(S), inverse = chol2inv(chol(A)), drop = drop(S[, 1, drop = FALSE]),
+    diagonal = isDiagonal(Diagonal(3)), combined = bdiag(S, S), determinant = determinant(A),
+    triplets = mat2triplet(S),
+    perm = invPerm(c(3L, 1L, 2L)), sparse_format = formatSparseM(S),
+    sequence = abIseq1(2L, 5L),
+    head = head(S, 2L), tail = tail(S), format = format(S),
+    prints = capture.output(print(S)), unname = unname(M), zap = zapsmall(M),
+    compare = all.equal(S, S + 1e-14), toeplitz = toeplitz(v),
+    factor_update = update(Cholesky(A), A, mult = 1),
+    combined_vector = c.sparseVector(v, v), null_names = is.null.DN(S@Dimnames),
+    replace_diagonal = { tmp <- S; diag(tmp) <- 5; tmp },
+    symmetric_part = symmpart(S), skew_part = skewpart(S),
+    force_symmetric = forceSymmetric(S, uplo = "L"),
+    condition = rcond(crossprod(M)), sparse_lu = expand(lu(S)),
+    kronecker = kronecker(S, Diagonal(2)), khatri_rao = KhatriRao(S, S),
+    sparse_factor = fac2sparse(factor(c("a", "b", "b", "c"))),
+    sparse_block = .bdiag(list(S, S)), sparse_diagonal = .sparseDiagonal(3L, x = c(1, 2, 3)),
+    sparse_margin = rowSums(S, sparseResult = TRUE), drop_zeros = drop0(S - S),
+    nearest = nearPD(as.matrix(A))$mat, packed = unpack(pack(forceSymmetric(as.matrix(A)))),
+    pattern = which(S != 0, arr.ind = TRUE),
+    logical_matrix = Matrix(as.matrix(S) > 0),
+    matrix_market = {
+      file <- tempfile(fileext = ".mtx")
+      writeMM(S, file)
+      tmp <- readMM(file)
+      unlink(file)
+      tmp
+    }
+  )
+  api <- getNamespaceExports("Matrix")
+  if ("rowScale" %in% api) results$row_scale <- rowScale(S, c(1, 2, 3))
+  if ("colScale" %in% api) results$col_scale <- colScale(M, c(1, 2, 3))
+  if ("dimScale" %in% api) results$both_scale <- dimScale(S, c(1, 2, 3), c(3, 2, 1))
+  if ("invertPerm" %in% api) results$permutation <- invertPerm(c(3L, 1L, 2L))
+  if ("Matrix.Version" %in% api) results$version <- Matrix.Version()
+  if ("aggregateT" %in% api) results$aggregated <- aggregateT(as(S, "TsparseMatrix"))
+  if ("signPerm" %in% api) results$sign <- signPerm(c(3L, 1L, 2L))
+  if ("qr.X" %in% api) results$qr_reconstruct <- qr.X(qr(as(M, "CsparseMatrix")))
+  results
+})
+results <- eval(expressions)
 if (identical(packages, "Matrix")) {
   saveRDS(results, reference)
 } else {
   expected <- readRDS(reference)
-  for (name in names(expected)) {
-    stopifnot(identical(class(results[[name]]), class(expected[[name]])))
-    check <- all.equal(results[[name]], expected[[name]], tolerance = 1e-10)
-    if (!isTRUE(check)) stop(name, " differs from Matrix alone: ", paste(check, collapse = ", "))
+  compare_workflows <- function(observed) {
+    stopifnot(identical(names(observed), names(expected)))
+    for (name in names(expected)) {
+      stopifnot(identical(class(observed[[name]]), class(expected[[name]])))
+      check <- all.equal(observed[[name]], expected[[name]], tolerance = 1e-10)
+      if (!isTRUE(check)) stop(name, " differs from Matrix alone: ", paste(check, collapse = ", "))
+    }
   }
+  compare_workflows(results)
+  compare_workflows(with_amatrix(policy = "cpu", precision = "strict", keep_classes = TRUE,
+                                 code = eval(expressions)))
+  message("Class-preserving scope matched ", length(expected), " Matrix workflows")
 }
 message(paste(packages, collapse = " then "), " passed ", length(results), " workflows")
 if (identical(packages, c("Matrix", "amatrix"))) {

@@ -129,9 +129,10 @@ jobs:
           Rscript -e 'if (!requireNamespace("bench", quietly = TRUE)) install.packages("bench", repos = "https://cloud.r-project.org", Ncpus = 2L)
             stopifnot(requireNamespace("bench", quietly = TRUE))'
           mkdir paired
-          for mode in s4 scoped; do
+          for mode in s4 scoped matrix; do
             args=(--paired --tiny)
             if [ "$mode" = scoped ]; then args+=(--scoped); fi
+            if [ "$mode" = matrix ]; then args+=(--keep-classes); fi
             Rscript --vanilla tools/benchmark-matrix-core.R "${args[@]}" > "paired/$mode-raw.csv"
             Rscript --vanilla tools/summarize-matrix-core.R --tiny "paired/$mode-raw.csv" > "paired/$mode.csv"
             cat "paired/$mode.csv"

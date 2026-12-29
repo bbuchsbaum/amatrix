@@ -21,6 +21,14 @@ int am_parallel_gemv(SEXP data, SEXP rhs, double *out, size_t m, size_t k);
 #endif
 int am_valid_csc(const am_view *v);
 SEXP am_cpu_wrap(SEXP state, SEXP from, SEXP data, SEXP dim, SEXP names, SEXP i, SEXP p);
+SEXP am_matrix_result(SEXP state, SEXP data, SEXP dim, SEXP names, SEXP i, SEXP p,
+                      int symmetric, SEXP factors);
+SEXP am_matrix_product(SEXP state, SEXP x, SEXP y, SEXP op, SEXP route);
+SEXP am_matrix_arith(SEXP state, SEXP x, SEXP y, SEXP op, SEXP route);
+SEXP am_matrix_reduce(SEXP state, SEXP x, SEXP op, SEXP remove, SEXP route);
+SEXP am_matrix_upper(SEXP state, SEXP x);
+SEXP am_matrix_read(SEXP x);
+SEXP am_matrix_columns(SEXP state, SEXP x, SEXP j, SEXP drop);
 SEXP am_sparse_product(SEXP state, SEXP x, const am_view *a, const am_view *b,
                        int kind, int self, SEXP dim, SEXP names);
 SEXP am_object_id(SEXP state);
@@ -60,6 +68,7 @@ int am_reference_gemv(SEXP matrix, SEXP vector, double *out, int m, int k, int t
 int am_blocked_product(SEXP state, SEXP x, SEXP y, double *out,
                        int m, int n, int k, int ta, int tb, int gram);
 SEXP am_dense_gram(SEXP state, SEXP data, SEXP dim, SEXP transpose);
+SEXP am_gram_data(SEXP state, SEXP data, SEXP dim, int trans, int triangle);
 const double *am_gram_upper(SEXP x, int n);
 
 #endif

@@ -60,13 +60,14 @@ static int low_bit(uint64_t bits) {
 /* When the output does not fit in the fixed workspace, count its
  * structural nonzeros first. The numeric pass can then write directly
  * into the two final R vectors, without a flops-sized staging array. */
-static int count_rows(csc a, csc b, int n, uint64_t *bits, int words) {
+static int count_rows(csc a, csc b, int n, uint64_t *bits, int words, int upper) {
     int nnz = 0;
     for (int j = 0; j < n; ++j) {
         for (int l = b.p[j]; l < b.p[j+1]; ++l) {
             int col = b.i[l];
             for (int z = a.p[col]; z < a.p[col+1]; ++z) {
                 int row = a.i[z];
+                if (upper && row > j) break;
                 bits[row >> 6] |= UINT64_C(1) << (row & 63);
             }
         }
@@ -115,8 +116,11 @@ static SEXP csc_product(SEXP state, SEXP x, const am_view *left, const am_view *
     /* Match .amatrix_cpu_product: only binary cross-products above
      * half structural fill become dense. Count stored zeros as entries.
      * When dense, accumulate directly in the one final allocation. */
-    int can_fill = kind && !self && 2 * capacity > (size_t)size;
-    int nnz = (can_fill || capacity > 256) ? count_rows(a, b, n, bits, words) : 0;
+    /* An ordinary Matrix product keeps compressed storage, including
+     * explicit zeros. Self-products store only the upper triangle. */
+    int upper = x == R_NilValue && self;
+    int can_fill = x != R_NilValue && kind && !self && 2 * capacity > (size_t)size;
+    int nnz = (can_fill || capacity > 256) ? count_rows(a, b, n, bits, words, upper) : 0;
     int dense = can_fill && 2 * nnz > size;
     double *acc = m <= 256 || dense ? small_acc : (double *) R_alloc(m, sizeof(double));
     int *rows = small_i;
@@ -142,6 +146,7 @@ static SEXP csc_product(SEXP state, SEXP x, const am_view *left, const am_view *
             double scale = b.x[l];
             for (int z = a.p[col]; z < a.p[col+1]; ++z) {
                 int row = a.i[z];
+                if (upper && row > j) break;
                 uint64_t mask = UINT64_C(1) << (row & 63);
                 uint64_t old = bits[row >> 6];
                 double product = a.x[z] * scale;
@@ -174,7 +179,8 @@ static SEXP csc_product(SEXP state, SEXP x, const am_view *left, const am_view *
             memcpy(REAL(xs), values, (size_t) used * sizeof(double));
         }
     }
-    SEXP ans = am_cpu_wrap(state, x, xs, dim, names, is, ps);
+    SEXP ans = upper ? am_matrix_result(state, xs, dim, names, is, ps, 1, R_NilValue)
+                     : am_cpu_wrap(state, x, xs, dim, names, is, ps);
     UNPROTECT(dense ? 2 : 3);
     return ans;
 }

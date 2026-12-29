@@ -25,7 +25,7 @@
     F(product_labels) F(solve_cache) F(unnamed_inverse) F(solve_rhs_names) \
     F(matmul) F(crossprod) F(tcrossprod) F(ewise) F(rowSums) F(colSums) \
     F(margin_fallback) F(empty_mean) F(nan_as_missing) F(resident_entry) F(cold_support) F(auto) \
-    F(sparse_qr) F(package)
+    F(sparse_qr) F(package) F(dpo_prototype) F(dsc_prototype)
 
 #define DECLARE(name) static SEXP s_##name;
 AM_SYMBOLS(DECLARE)
@@ -208,13 +208,12 @@ static int same_cold_shape(SEXP shape, SEXP x, SEXP y) {
 /* Reuse a threshold computed by the planner only while all of its
  * dependencies are unchanged. A possible GPU win always goes through the
  * planner, including its availability, health and precision checks. */
-static int below_limit(SEXP state, SEXP obj, SEXP op, SEXP y) {
+static int below_limit(SEXP state, SEXP obj, SEXP op, SEXP y, SEXP preferred, SEXP policy) {
     if (binding(state, s_calibration) != R_NilValue) return 0;
     SEXP rule = binding(binding(state, s_cold_limits), op);
     if (TYPEOF(rule) != VECSXP || XLENGTH(rule) != 6) return 0;
-    SEXP preferred = Rf_getAttrib(obj, s_preferred_backend);
     if (!R_compute_identical(preferred, VECTOR_ELT(rule, 0), 0) ||
-        !single_preference(state, Rf_getAttrib(obj, s_policy), preferred)) return 0;
+        !single_preference(state, policy, preferred)) return 0;
     SEXP threshold = VECTOR_ELT(rule, 4);
     if (TYPEOF(threshold) != REALSXP || XLENGTH(threshold) != 1) return 0;
     /* Transfer-bound operations have no BLAS- or shape-dependent threshold. */
@@ -279,15 +278,20 @@ static int host_only(SEXP state, SEXP x, SEXP generation) {
 
 /* The two CPU references are identical pointers only until the registry is
  * changed. Even a copied list is conservatively sent to the R planner. */
-static int builtin_cpu(SEXP state, SEXP obj, SEXP op, SEXP y, const am_view *a) {
-    if (a == NULL && !Rf_isS4(obj)) return 0;
+static inline int original_cpu(SEXP state, SEXP registry) {
     SEXP cpu = binding(state, s_builtin_cpu);
-    SEXP registry = binding(state, s_backends);
     if (cpu == R_NilValue || cpu != binding(registry, s_cpu)) return 0;
     SEXP health = binding(binding(state, s_backend_health), s_cpu);
     if (health != R_NilValue &&
         (TYPEOF(health) != VECSXP || !XLENGTH(health) ||
          !string_is(VECTOR_ELT(health, 0), "healthy"))) return 0;
+    return 1;
+}
+
+static int builtin_cpu(SEXP state, SEXP obj, SEXP op, SEXP y, const am_view *a) {
+    if (a == NULL && !Rf_isS4(obj)) return 0;
+    SEXP registry = binding(state, s_backends);
+    if (!original_cpu(state, registry)) return 0;
     /* Even a copy of an object can have a live binding under its id. */
     SEXP generation = binding(state, s_residency_generation);
     if (generation != R_NilValue) {
@@ -319,7 +323,7 @@ static int builtin_cpu(SEXP state, SEXP obj, SEXP op, SEXP y, const am_view *a) 
         if (wide_sparse_product(state, obj, y, op, 0)) return 0;
         return sparse_cpu(rule, obj, op, y);
     }
-    return dense_cpu(rule, op, a) || below_limit(state, obj, op, y);
+    return dense_cpu(rule, op, a) || below_limit(state, obj, op, y, preferred, policy);
 }
 
 /* Do not trust slot lengths, even on S4 objects. All compressed indices
@@ -362,6 +366,41 @@ static int view(SEXP obj, am_view *v) {
         if (cache != R_NilValue && Rf_asLogical(binding(cache, s_modified)) == TRUE) return 0;
     }
     return matrix_slots(obj, v, sparse);
+}
+
+/* Only the opt-in, class-preserving scope can accelerate two unwrapped
+ * operands. Never borrow a subclass, a device binding or a structure
+ * whose triangular/diagonal interpretation differs from general storage. */
+static int matrix_view(SEXP obj, am_view *v) {
+    if (!Rf_isS4(obj)) return 0;
+    SEXP cls = Rf_getAttrib(obj, R_ClassSymbol);
+    int sparse = string_value(cls) == cls_dgc;
+    return (sparse || string_value(cls) == cls_dge) &&
+           string_is(Rf_getAttrib(cls, s_package), "Matrix") && matrix_slots(obj, v, sparse);
+}
+
+/* A scope has one preference, just like the inputs in a wrapped block.
+ * Return to R for the full planner if an accelerator can participate.
+ * In particular a wide sparse product may select a second driver. */
+static int matrix_cpu(SEXP state, SEXP route, SEXP x, SEXP y, SEXP op, const am_view *a) {
+    SEXP registry = binding(state, s_backends);
+    if (!original_cpu(state, registry)) return 0;
+    if (TYPEOF(route) != VECSXP || XLENGTH(route) != 3) return 0;
+    SEXP preferred = VECTOR_ELT(route, 0), policy = VECTOR_ELT(route, 1);
+    if (string_value(preferred) == name_cpu) return 1;
+    SEXP rule = cold_support(state, registry, preferred, policy);
+    int right = Rf_isS4(y) && string_value(Rf_getAttrib(y, R_ClassSymbol)) == cls_dgc;
+    if (a->p != R_NilValue || right) {
+        SEXP sparse = right ? y : x;
+        if (string_value(policy) == name_auto && string_is(preferred, "mlx") &&
+            (op == s_matmul || op == s_crossprod || op == s_tcrossprod)) {
+            SEXP limits = binding(state, s_auto_spmm);
+            if (TYPEOF(limits) == INTSXP && XLENGTH(limits) &&
+                XLENGTH(Rf_getAttrib(sparse, s_x)) >= INTEGER(limits)[0]) return 0;
+        }
+        return sparse_cpu(rule, sparse, op, right ? x : y);
+    }
+    return dense_cpu(rule, op, a) || below_limit(state, x, op, y, preferred, policy);
 }
 
 /* Only exact double general-storage classes may bypass coercion. Shape
@@ -484,6 +523,8 @@ static SEXP wrap(SEXP state, SEXP data, SEXP dim, SEXP names, SEXP i, SEXP p,
 }
 
 SEXP am_cpu_wrap(SEXP state, SEXP from, SEXP data, SEXP dim, SEXP names, SEXP i, SEXP p) {
+    if (from == R_NilValue)
+        return am_matrix_result(state, data, dim, names, i, p, 0, R_NilValue);
     SEXP preferred = Rf_getAttrib(from, s_preferred_backend);
     SEXP ans = PROTECT(wrap(state, data, dim, names, i, p, preferred,
                             Rf_getAttrib(from, s_policy), Rf_getAttrib(from, s_precision), R_NilValue));
@@ -657,16 +698,23 @@ SEXP am_cpu_materialize(SEXP state, SEXP x, SEXP checked) {
     if (TYPEOF(factors) != VECSXP ||
         (Rf_asLogical(checked) != FALSE &&
          !canonical_storage(a.data, a.dim, a.names, factors, a.i, a.p))) return R_NilValue;
-    SEXP proto = binding(state, dense ? s_dge_prototype : s_dgc_prototype);
+    return am_matrix_result(state, a.data, a.dim, a.names, a.i, a.p, 0, factors);
+}
+
+SEXP am_matrix_result(SEXP state, SEXP data, SEXP dim, SEXP names, SEXP i, SEXP p,
+                      int symmetric, SEXP factors) {
+    SEXP key = p == R_NilValue ? (symmetric ? s_dpo_prototype : s_dge_prototype)
+                               : (symmetric ? s_dsc_prototype : s_dgc_prototype);
+    SEXP proto = binding(state, key);
     if (!Rf_isS4(proto)) return R_NilValue;
     SEXP out = PROTECT(Rf_shallow_duplicate(proto));
-    Rf_setAttrib(out, s_Dim, a.dim);
-    Rf_setAttrib(out, s_Dimnames, a.names);
-    Rf_setAttrib(out, s_x, a.data);
-    Rf_setAttrib(out, s_factors, factors);
-    if (!dense) {
-        Rf_setAttrib(out, s_i, a.i);
-        Rf_setAttrib(out, s_p, a.p);
+    Rf_setAttrib(out, s_Dim, dim);
+    Rf_setAttrib(out, s_Dimnames, names);
+    Rf_setAttrib(out, s_x, data);
+    if (factors != R_NilValue) Rf_setAttrib(out, s_factors, factors);
+    if (p != R_NilValue) {
+        Rf_setAttrib(out, s_i, i);
+        Rf_setAttrib(out, s_p, p);
     }
     UNPROTECT(1);
     return out;
@@ -806,17 +854,20 @@ int am_reference_blas(SEXP state) {
 /* op = 0 (A B), 1 (A' B), 2 (A B'), 3 (v' A). For the last case return
  * A' v as a single row with A's column names. No intermediate matrix or
  * transpose is needed. R handles ambiguous vector promotions. */
-static SEXP cpu_product(SEXP state, SEXP x, SEXP y, SEXP op, int planned) {
+static SEXP cpu_product(SEXP state, SEXP x, SEXP y, SEXP op, int planned, SEXP route) {
     am_view a, b;
+    int plain = route != R_NilValue;
     if (TYPEOF(op) != INTSXP || XLENGTH(op) != 1) return R_NilValue;
     int kind = INTEGER(op)[0];
     SEXP ops[] = {s_matmul, s_crossprod, s_tcrossprod, s_crossprod};
     /* After a CPU decision skip only accelerator selection. The registry,
      * health, residency and all input validation still apply. */
     if (kind < 0 || kind > 3) return R_NilValue;
-    SEXP from = x;
-    int ordinary_left = !view(x, &a);
-    if (ordinary_left) {
+    SEXP from = plain ? R_NilValue : x;
+    int ordinary_left = !plain && !view(x, &a);
+    if (plain) {
+        if (kind == 3 || !matrix_view(x, &a)) return R_NilValue;
+    } else if (ordinary_left) {
         /* Only the wrapped argument has a registry entry or policy.
          * Never take over a call on two ordinary Matrix objects. */
         if (kind == 3 || !view(y, &b) || !plain_operand(x, &a, kind != 1, 1) ||
@@ -839,7 +890,10 @@ static SEXP cpu_product(SEXP state, SEXP x, SEXP y, SEXP op, int planned) {
     } else {
         if (left) return R_NilValue;
         if (x == y) b = a;
-        else if (!view(y, &b)) {
+        else if (plain) {
+            if (Rf_isS4(y) ? !matrix_view(y, &b) :
+                !plain_operand(y, &b, 0, kind != 2)) return R_NilValue;
+        } else if (!view(y, &b)) {
             if (!plain_operand(y, &b, 0, kind != 2)) return R_NilValue;
         } else if (a.p == R_NilValue && b.p != R_NilValue && !(cpu_first(x) && cpu_first(y)) &&
             (!R_compute_identical(Rf_getAttrib(x, s_preferred_backend), Rf_getAttrib(y, s_preferred_backend), 0) ||
@@ -851,9 +905,13 @@ static SEXP cpu_product(SEXP state, SEXP x, SEXP y, SEXP op, int planned) {
         if (k != (tb ? b.nc : b.nr)) return R_NilValue;
     }
     int n = self ? m : (tb ? b.nr : b.nc);
+    if (plain && (!m || !n || !k)) return R_NilValue;
     int sparse = a.p != R_NilValue || b.p != R_NilValue;
     if (sparse && left) return R_NilValue;
     if ((double) m * n > R_XLEN_T_MAX) return R_NilValue;
+    /* NULL requests Matrix's own generic. A returned route requests
+     * backend planning for a supported, conformable ordinary product. */
+    if (plain && !matrix_cpu(state, route, x, y, ops[kind], &a)) return route;
     /* At most one input is ordinary. Convert its integer or logical
      * values only after shape checks and a confirmed CPU decision. */
     int converted = 0;
@@ -872,7 +930,7 @@ static SEXP cpu_product(SEXP state, SEXP x, SEXP y, SEXP op, int planned) {
     }
     SEXP data;
     if (self) {
-        data = PROTECT(am_dense_gram(state, a.data, a.dim, Rf_ScalarLogical(tb)));
+        data = PROTECT(am_gram_data(state, a.data, a.dim, tb, plain));
     } else {
         data = PROTECT(am_cpu_alloc(state, (R_xlen_t) m * n));
         double *out = REAL(data);
@@ -919,17 +977,23 @@ static SEXP cpu_product(SEXP state, SEXP x, SEXP y, SEXP op, int planned) {
             }
         } else if (m && n) memset(out, 0, (size_t) XLENGTH(data) * sizeof(double));
     }
-    SEXP ans = am_cpu_wrap(state, from, data, dims, dn, R_NilValue, R_NilValue);
+    SEXP ans = plain && self
+        ? am_matrix_result(state, data, dims, dn, R_NilValue, R_NilValue, 1, R_NilValue)
+        : am_cpu_wrap(state, from, data, dims, dn, R_NilValue, R_NilValue);
     UNPROTECT(3 + converted);
     return ans;
 }
 
 SEXP am_cpu_product(SEXP state, SEXP x, SEXP y, SEXP op) {
-    return cpu_product(state, x, y, op, 0);
+    return cpu_product(state, x, y, op, 0, R_NilValue);
 }
 
 SEXP am_cpu_planned_product(SEXP state, SEXP x, SEXP y, SEXP op) {
-    return cpu_product(state, x, y, op, 1);
+    return cpu_product(state, x, y, op, 1, R_NilValue);
+}
+
+SEXP am_matrix_product(SEXP state, SEXP x, SEXP y, SEXP op, SEXP route) {
+    return cpu_product(state, x, y, op, 0, route);
 }
 
 static int scalar(SEXP x) {
@@ -977,7 +1041,8 @@ static void arithmetic_range(void *arg, size_t part) {
 
 /* Only operations preserving the output layout. Sparse scaling by zero
  * keeps explicit zeros, while non-finite multipliers must go to Matrix. */
-SEXP am_cpu_arith(SEXP state, SEXP x, SEXP y, SEXP op) {
+static SEXP cpu_arith(SEXP state, SEXP x, SEXP y, SEXP op, SEXP route) {
+    int plain = route != R_NilValue;
     if (TYPEOF(op) != STRSXP || XLENGTH(op) != 1) return R_NilValue;
     const char *name = CHAR(STRING_ELT(op, 0));
     if (!name[0] || name[1] || !strchr("+-*/", name[0])) return R_NilValue;
@@ -985,8 +1050,10 @@ SEXP am_cpu_arith(SEXP state, SEXP x, SEXP y, SEXP op) {
     SEXP obj = reverse ? y : x;
     SEXP rhs = reverse ? x : y;
     am_view a, b;
-    if (!view(obj, &a) || !builtin_cpu(state, obj, s_ewise, rhs, &a) ||
-        !am_valid_csc(&a)) return R_NilValue;
+    if (plain) {
+        if (!matrix_view(obj, &a)) return R_NilValue;
+    } else if (!view(obj, &a) || !builtin_cpu(state, obj, s_ewise, rhs, &a)) return R_NilValue;
+    if (!am_valid_csc(&a)) return R_NilValue;
     const double *u = REAL_RO(a.data), *v = NULL;
     double s = 0;
     if (scalar(rhs)) {
@@ -995,11 +1062,12 @@ SEXP am_cpu_arith(SEXP state, SEXP x, SEXP y, SEXP op) {
         if (a.p != R_NilValue && name[0] != '*' &&
             !(name[0] == '/' && !reverse && s != 0)) return R_NilValue;
     } else {
-        if (a.p != R_NilValue || !Rf_isS4(rhs) || !view(rhs, &b) ||
+        if (a.p != R_NilValue || !Rf_isS4(rhs) || !(plain ? matrix_view(rhs, &b) : view(rhs, &b)) ||
             b.p != R_NilValue || a.nr != b.nr || a.nc != b.nc ||
             !R_compute_identical(a.names, b.names, 0)) return R_NilValue;
         v = REAL_RO(b.data);
     }
+    if (plain && !matrix_cpu(state, route, obj, rhs, s_ewise, &a)) return route;
     R_xlen_t len = XLENGTH(a.data);
     SEXP data = PROTECT(a.p == R_NilValue ? am_cpu_alloc(state, len) : Rf_allocVector(REALSXP, len));
     double *restrict out = REAL(data);
@@ -1018,9 +1086,17 @@ SEXP am_cpu_arith(SEXP state, SEXP x, SEXP y, SEXP op) {
         struct arith_work work = {out, u, v, len, name[0], s, reverse, workers};
         am_cpu_for(workers, &work, arithmetic_range);
     }
-    SEXP ans = am_cpu_wrap(state, obj, data, a.dim, a.names, a.i, a.p);
+    SEXP ans = am_cpu_wrap(state, plain ? R_NilValue : obj, data, a.dim, a.names, a.i, a.p);
     UNPROTECT(1);
     return ans;
+}
+
+SEXP am_cpu_arith(SEXP state, SEXP x, SEXP y, SEXP op) {
+    return cpu_arith(state, x, y, op, R_NilValue);
+}
+
+SEXP am_matrix_arith(SEXP state, SEXP x, SEXP y, SEXP op, SEXP route) {
+    return cpu_arith(state, x, y, op, route);
 }
 
 /* Column-major traversal keeps row updates contiguous. Independent column
@@ -1144,10 +1220,17 @@ static inline void short_rows(double *restrict out, const double *x, int nr, int
 
 /* op = 0 rowSums, 1 colSums, 2 rowMeans, 3 colMeans. Leave empty
  * margins and sparseResult to the installed Matrix methods. */
-static SEXP cpu_reduce(SEXP state, SEXP x, int kind, int remove) {
+static SEXP cpu_reduce(SEXP state, SEXP x, int kind, int remove, SEXP route) {
     am_view a;
-    if (kind < 0 || kind > 3 || !view(x, &a) || !a.nr || !a.nc ||
-        !builtin_cpu(state, x, (kind & 1) ? s_colSums : s_rowSums, R_NilValue, &a)) return R_NilValue;
+    if (kind < 0 || kind > 3) return R_NilValue;
+    if (route != R_NilValue) {
+        if (!matrix_view(x, &a) || !a.nr || !a.nc) return R_NilValue;
+        if (!matrix_cpu(state, route, x, R_NilValue, (kind & 1) ? s_colSums : s_rowSums, &a))
+            return route;
+    } else if (!view(x, &a) ||
+               !builtin_cpu(state, x, (kind & 1) ? s_colSums : s_rowSums, R_NilValue, &a))
+        return R_NilValue;
+    if (!a.nr || !a.nc) return R_NilValue;
     int cols = kind & 1, len = cols ? a.nc : a.nr, count = cols ? a.nr : a.nc;
     if (a.p == R_NilValue && len == 1 && count == 1 &&
         VECTOR_ELT(a.names, cols) == R_NilValue) {
@@ -1247,7 +1330,15 @@ static SEXP cpu_reduce(SEXP state, SEXP x, int kind, int remove) {
 
 SEXP am_cpu_reduce(SEXP state, SEXP x, SEXP op) {
     if (TYPEOF(op) != INTSXP || XLENGTH(op) != 1) return R_NilValue;
-    return cpu_reduce(state, x, INTEGER(op)[0], 0);
+    return cpu_reduce(state, x, INTEGER(op)[0], 0, R_NilValue);
+}
+
+SEXP am_matrix_reduce(SEXP state, SEXP x, SEXP op, SEXP remove, SEXP route) {
+    if (TYPEOF(op) != INTSXP || XLENGTH(op) != 1 ||
+        TYPEOF(remove) != LGLSXP || XLENGTH(remove) != 1 || Rf_isObject(remove) ||
+        LOGICAL(remove)[0] == NA_LOGICAL || Rf_getAttrib(remove, R_DimSymbol) != R_NilValue)
+        return R_NilValue;
+    return cpu_reduce(state, x, INTEGER(op)[0], LOGICAL(remove)[0], route);
 }
 
 SEXP am_margin_options(SEXP state, SEXP x, SEXP op, SEXP remove, SEXP dims) {
@@ -1257,7 +1348,7 @@ SEXP am_margin_options(SEXP state, SEXP x, SEXP op, SEXP remove, SEXP dims) {
         (TYPEOF(dims) != INTSXP && TYPEOF(dims) != REALSXP) || XLENGTH(dims) != 1 ||
         Rf_isObject(dims) || Rf_asReal(dims) != 1 ||
         Rf_getAttrib(dims, R_DimSymbol) != R_NilValue) return R_NilValue;
-    return cpu_reduce(state, x, INTEGER(op)[0], LOGICAL(remove)[0]);
+    return cpu_reduce(state, x, INTEGER(op)[0], LOGICAL(remove)[0], R_NilValue);
 }
 
 /* The one-argument methods avoid passing state and a selector through R
@@ -1287,7 +1378,7 @@ SEXP am_margin_context(SEXP state, SEXP active) {
 static SEXP default_reduce(SEXP x, int kind) {
     SEXP state = PROTECT(margin_ref ? R_WeakRefKey(margin_ref) : R_NilValue);
     if (state == R_NilValue) Rf_error("amatrix is no longer loaded");
-    SEXP ans = cpu_reduce(state, x, kind, 0);
+    SEXP ans = cpu_reduce(state, x, kind, 0, R_NilValue);
     if (ans != R_NilValue) {
         UNPROTECT(1);
         return ans;
@@ -1333,12 +1424,14 @@ SEXP am_cpu_read(SEXP state, SEXP x, SEXP diagonal) {
 
 /* Common dense column extraction. Index conversion, named axes, dropping
  * dimensions and nonstandard subscripts remain Matrix's responsibility. */
-SEXP am_cpu_columns(SEXP state, SEXP x, SEXP j, SEXP drop) {
+static SEXP cpu_columns(SEXP state, SEXP x, SEXP j, SEXP drop, int plain) {
     am_view a;
     if (TYPEOF(j) != INTSXP || Rf_isObject(j) || XLENGTH(j) > INT_MAX ||
         Rf_getAttrib(j, R_DimSymbol) != R_NilValue ||
         TYPEOF(drop) != LGLSXP || XLENGTH(drop) != 1 || LOGICAL(drop)[0] == NA_LOGICAL ||
-        !builtin_cpu(state, x, R_NilValue, R_NilValue, NULL) || !view(x, &a) || a.p != R_NilValue ||
+        !(plain ? matrix_view(x, &a) :
+          (builtin_cpu(state, x, R_NilValue, R_NilValue, NULL) && view(x, &a))) ||
+        a.p != R_NilValue ||
         VECTOR_ELT(a.names, 1) != R_NilValue || Rf_getAttrib(a.names, R_NamesSymbol) != R_NilValue)
         return R_NilValue;
     int n = (int) XLENGTH(j);
@@ -1360,7 +1453,42 @@ SEXP am_cpu_columns(SEXP state, SEXP x, SEXP j, SEXP drop) {
             memcpy(out + (R_xlen_t) k * a.nr, in + (R_xlen_t) (index[k]-1) * a.nr,
                    (size_t) a.nr * sizeof(double));
     }
-    SEXP ans = am_cpu_wrap(state, x, data, dims, a.names, R_NilValue, R_NilValue);
+    SEXP ans = am_cpu_wrap(state, plain ? R_NilValue : x, data, dims, a.names, R_NilValue, R_NilValue);
     UNPROTECT(2);
     return ans;
+}
+
+SEXP am_cpu_columns(SEXP state, SEXP x, SEXP j, SEXP drop) {
+    return cpu_columns(state, x, j, drop, 0);
+}
+
+SEXP am_matrix_columns(SEXP state, SEXP x, SEXP j, SEXP drop) {
+    return cpu_columns(state, x, j, drop, 1);
+}
+
+SEXP am_matrix_read(SEXP x) {
+    am_view a;
+    if (!matrix_view(x, &a) || a.p != R_NilValue) return R_NilValue;
+    return am_host_matrix(a.data, a.dim, a.names);
+}
+
+/* A device may return a full symmetric matrix. Copy its authoritative
+ * triangle without writing to a shared backend view. */
+SEXP am_matrix_upper(SEXP state, SEXP x) {
+    am_view a;
+    if (!matrix_view(x, &a) || a.p != R_NilValue || a.nr != a.nc)
+        Rf_error("expected a square dense Gram result");
+    SEXP data = PROTECT(am_cpu_alloc(state, XLENGTH(a.data)));
+    const double *src = am_gram_upper(a.data, a.nr);
+    if (!src) src = REAL_RO(a.data);
+    double *dest = REAL(data);
+    for (int j = 0; j < a.nc; ++j) {
+        memcpy(dest, src, (size_t) (j + 1) * sizeof(double));
+        memset(dest + j + 1, 0, (size_t) (a.nr - j - 1) * sizeof(double));
+        src += a.nr;
+        dest += a.nr;
+    }
+    SEXP out = am_matrix_result(state, data, a.dim, a.names, R_NilValue, R_NilValue, 1, R_NilValue);
+    UNPROTECT(1);
+    return out;
 }

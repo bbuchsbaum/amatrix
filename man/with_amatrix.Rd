@@ -4,12 +4,18 @@
 \alias{with_amatrix}
 \title{Evaluate code with temporary amatrix defaults}
 \usage{
-with_amatrix(policy = NULL, precision = NULL, code, wrap = FALSE)
+with_amatrix(
+  policy = NULL,
+  precision = NULL,
+  code,
+  wrap = FALSE,
+  keep_classes = FALSE
+)
 }
 \arguments{
 \item{policy}{Optional temporary policy. Must be one of
 \code{"auto"}, \code{"cpu"}, \code{"mlx"}, \code{"metal"},
-or \code{"arrayfire"}.}
+\code{"arrayfire"} or \code{"opencl"}.}
 
 \item{precision}{Optional temporary precision. Must be either
 \code{"strict"} or \code{"fast"}.}
@@ -29,6 +35,17 @@ example \code{wrap = c("X", "Y")}. This also enables the local constructors.
 The block wraps each named numeric base matrix, \code{dgeMatrix} or
 \code{dgCMatrix} once. Already wrapped objects keep their policy and
 precision. Other Matrix classes keep their original storage and methods.}
+
+\item{keep_classes}{Use local operators on ordinary \code{dgeMatrix} and
+\code{dgCMatrix} inputs, preserving Matrix classes at intermediate steps.
+General products, cross-products, sums and means, arithmetic, column
+extraction and \code{as.matrix()} can use accelerated kernels. The
+block captures the current device preference and precision. Large
+eligible operations can use a GPU with \code{precision = "fast"}.
+Constructors, specialized matrices and explicitly qualified functions
+retain their usual behavior. Use \code{wrap = FALSE} (the default).
+Assignments are local to the block. Functions defined elsewhere
+keep their own lexical scope.}
 }
 \value{
 The result of evaluating \code{code}.
@@ -49,6 +66,10 @@ product <- with_amatrix(precision = "fast", wrap = TRUE, code = {
 X <- matrix(1:6, 3)
 Y <- matrix(1:4, 2)
 with_amatrix(wrap = c("X", "Y"), code = as.matrix(X \%*\% Y))
+with_amatrix(keep_classes = TRUE, code = {
+  x <- Matrix(X, sparse = FALSE)
+  class(crossprod(x))
+})
 
 }
 \seealso{

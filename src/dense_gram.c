@@ -108,8 +108,13 @@ SEXP am_dense_gram(SEXP state, SEXP data, SEXP dim, SEXP transpose) {
       LOGICAL(transpose)[0] == NA_LOGICAL)
     error("invalid dense Gram arguments");
 
+  return am_gram_data(state, data, dim, LOGICAL(transpose)[0], 0);
+}
+
+/* Matrix's dpoMatrix stores the upper triangle with a zero-filled
+ * lower triangle. A general wrapper represents the full symmetric data. */
+SEXP am_gram_data(SEXP state, SEXP data, SEXP dim, int trans, int triangle) {
   const int rows = INTEGER(dim)[0], cols = INTEGER(dim)[1];
-  const int trans = LOGICAL(transpose)[0];
   const int n = trans ? rows : cols, k = trans ? cols : rows;
   if (rows < 0 || cols < 0 || (double) rows * cols != XLENGTH(data) ||
       (double) n * n > R_XLEN_T_MAX)
@@ -122,10 +127,19 @@ SEXP am_dense_gram(SEXP state, SEXP data, SEXP dim, SEXP transpose) {
     const double one = 1.0, zero = 0.0;
     /* One contiguous clear is faster than touching each half-column
      * separately. No uninitialized storage even in the private vector. */
-    if (n >= 96) memset(out, 0, (size_t) len * sizeof(double));
-    if (!am_blocked_product(state, data, data, out, n, n, k, !trans, trans, 1))
+    if (triangle || n >= 96) memset(out, 0, (size_t) len * sizeof(double));
+    int blocked = am_blocked_product(state, data, data, out, n, n, k, !trans, trans, 1);
+    if (!blocked)
       F77_CALL(dsyrk)("U", trans ? "N" : "T", &n, &k, &one, REAL_RO(data),
                       &rows, &zero, out, &n FCONE FCONE);
+    if (triangle) {
+      /* A blocked diagonal tile can straddle the lower half. */
+      if (blocked)
+        for (int col = 0; col < n - 1; ++col)
+          memset(out + (R_xlen_t) col * n + col + 1, 0, (size_t) (n - col - 1) * sizeof(double));
+      UNPROTECT(1);
+      return result;
+    }
     if (n >= 96) {
       SEXP size = PROTECT(Rf_ScalarInteger(n));
       SEXP ans = R_new_altrep(gram, result, size);
