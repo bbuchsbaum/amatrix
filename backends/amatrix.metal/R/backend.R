@@ -383,6 +383,16 @@ amatrix_metal_backend <- function() {
     resident_materialize = function(key) {
       amatrix_metal_resident_materialize(key)
     },
+    resident_view = function(key, dim) {
+      # Automatic selection can enable the probe after registration.
+      if (isTRUE(amatrix_metal_native_available())) {
+        return(.Call("amatrix_metal_resident_view_bridge", as.character(key), as.integer(dim),
+                     PACKAGE = "amatrix.metal"))
+      }
+      value <- amatrix_metal_resident_materialize(key)
+      if (!identical(base::dim(value), as.integer(dim))) stop("unexpected Metal result shape")
+      as.numeric(value)
+    },
     supports_resident = function(op, x, y = NULL) {
       if (!amatrix_metal_is_available() ||
           !inherits(x, "adgCMatrix") ||

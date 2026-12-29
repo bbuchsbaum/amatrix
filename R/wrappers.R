@@ -708,7 +708,7 @@
     return(NULL)
   }
 
-  defer <- .amatrix_defer_host_active()
+  defer <- .amatrix_defer_host_active(backend)
   out_key <- .amatrix_next_resident_key(backend_name)
   release_output <- TRUE
   on.exit({
