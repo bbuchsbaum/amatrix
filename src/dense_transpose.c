@@ -2,6 +2,9 @@
 #include <R_ext/Altrep.h>
 #include <R_ext/Rdynload.h>
 #include <string.h>
+#if defined(__SSE2__)
+# include <emmintrin.h>
+#endif
 
 /* An ordinary dgeMatrix stores the transpose in a numeric slot. While it
  * is unread, data1 is the source vector and data2 holds its shape and
@@ -23,10 +26,34 @@ static void copy_columns(void *arg, size_t part) {
     const double *in = w->in;
     double *restrict out = w->out;
     /* Keep a strip of input rows in cache while writing output columns. */
+#if defined(__SSE2__)
+    R_xlen_t width = 16;
+#else
     R_xlen_t width = nr < 256 ? 128 : 32;
+#endif
     for (R_xlen_t jb = 0; jb < nc; jb += width) {
         R_xlen_t end = jb + width < nc ? jb + width : nc;
         R_xlen_t i = first;
+#if defined(__SSE2__)
+        /* Transpose pairs of doubles in registers. Read a full cache
+         * line per column before following the next column stride. */
+        for (; i + 7 < last; i += 8) {
+            R_xlen_t j = jb;
+            for (; j + 1 < end; j += 2) {
+                const double *p = in + j * nr + i;
+                double *q = out + i * nc + j;
+                for (int r = 0; r < 8; r += 2) {
+                    __m128d a = _mm_loadu_pd(p + r);
+                    __m128d b = _mm_loadu_pd(p + nr + r);
+                    _mm_storeu_pd(q + r * nc, _mm_unpacklo_pd(a, b));
+                    _mm_storeu_pd(q + (r + 1) * nc, _mm_unpackhi_pd(a, b));
+                }
+            }
+            if (j < end)
+                for (int r = 0; r < 8; ++r)
+                    out[(i + r) * nc + j] = in[j * nr + i + r];
+        }
+#endif
         for (; i + 1 < last; i += 2) {
             double *a = out + i * nc, *b = a + nc;
             R_xlen_t j = jb;
@@ -64,6 +91,10 @@ static SEXP transpose_copy(SEXP data, SEXP dim, SEXP pool) {
             memcpy(dst, src, (size_t)n * sizeof(double));
         } else {
             int workers = n >= 262144 && nr >= 128 ? am_cpu_workers(4) : 1;
+#if defined(__SSE2__)
+            /* A MiB of strided loads can amortize a second worker. */
+            if (n >= 131072 && n < 262144 && nr >= 128) workers = am_cpu_workers(2);
+#endif
             struct transpose_work work = {src, dst, nr, nc, workers};
             if (workers > 1) am_cpu_for(workers, &work, copy_columns);
             else copy_columns(&work, 0);

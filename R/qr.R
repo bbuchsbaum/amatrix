@@ -581,9 +581,9 @@ am_qr_info <- function(qr) {
   qr.Q(payload, complete = complete)
 }
 
-.amatrix_base_qr_r <- function(qr, complete = FALSE) {
+.amatrix_base_qr_r <- function(qr, complete = FALSE, ...) {
   payload <- .amatrix_unwrap_qr(qr)
-  qr.R(payload, complete = complete)
+  Matrix::qr.R(payload, complete = complete, ...)
 }
 
 # Thin Q contains enough information to complete an orthogonal basis.
@@ -632,7 +632,7 @@ am_qr_info <- function(qr) {
   .amatrix_base_qr_q(qr, complete = complete)
 }
 
-.amatrix_qr_r <- function(qr, complete = FALSE) {
+.amatrix_qr_r <- function(qr, complete = FALSE, ...) {
   kind <- .amatrix_qr_kind(qr)
   if (identical(kind, "mlx_compact_qr")) {
     payload <- .amatrix_unwrap_qr(qr)
@@ -646,7 +646,7 @@ am_qr_info <- function(qr) {
   } else if (identical(kind, "explicit_qr")) {
     r <- .amatrix_explicit_qr_r(qr)
   } else {
-    return(.amatrix_base_qr_r(qr, complete = complete))
+    return(.amatrix_base_qr_r(qr, complete = complete, ...))
   }
   if (complete && nrow(r) < qr$source_dim[1L]) {
     r <- rbind(r, matrix(0, qr$source_dim[1L] - nrow(r), ncol(r)))
@@ -995,10 +995,14 @@ setMethod("qr.Q", signature(qr = "amQR"), function(qr, complete = FALSE, Dvec) {
 })
 
 #' @exportMethod qr.R
-setMethod("qr.R", signature(qr = "amQR"), function(qr, complete = FALSE) {
-  ans <- .Call(am_qr_apply, .amatrix_state, qr, NULL, 0L, complete)
-  if (!is.null(ans)) return(ans)
-  .amatrix_rewrap_qr_result(qr, .amatrix_qr_r(qr, complete = complete))
+setMethod("qr.R", signature(qr = "amQR"), function(qr, complete = FALSE, ...) {
+  # Match the generic directly. Let the installed sparseQR method decide
+  # which options it supports, including backPermute on newer releases.
+  if (!...length()) {
+    ans <- .Call(am_qr_apply, .amatrix_state, qr, NULL, 0L, complete)
+    if (!is.null(ans)) return(ans)
+  }
+  .amatrix_rewrap_qr_result(qr, .amatrix_qr_r(qr, complete = complete, ...))
 })
 
 #' @exportMethod qr.solve

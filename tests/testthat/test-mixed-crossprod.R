@@ -129,3 +129,32 @@ test_that("narrow tiles preserve each dot product through a partial panel", {
     }
   }
 })
+
+test_that("packed cross-products validate both sides of a worker boundary", {
+  withr::local_options(list(amatrix.cpu_threads = 4L))
+  nc <- 65537L
+  s <- Matrix::sparseMatrix(i = rep_len(c(1L, 3L, 2L), nc), j = seq_len(nc),
+                            x = rep(1, nc), dims = c(3L, nc))
+  h <- matrix(as.double(1:21), 3L)
+  x <- adgCMatrix(s, mode = "exact")
+  y <- adgeMatrix(h, mode = "exact")
+  expect_identical(crossprod(x, y)@x, Matrix::crossprod(s, h)@x)
+  expect_identical(crossprod(y, x)@x, Matrix::crossprod(h, s)@x)
+  rejected <- function(bad) {
+    expect_null(.Call(am_cpu_product, .amatrix_state, bad, y, 1L))
+    expect_null(.Call(am_cpu_product, .amatrix_state, y, bad, 1L))
+  }
+  for (pos in c(16384L, 32768L, 49152L, 65536L)) {
+    bad <- x
+    bad@p[pos + 1L] <- nc + 1L
+    rejected(bad)
+    bad@p[pos + 1L] <- NA_integer_
+    rejected(bad)
+    bad <- x
+    bad@i[pos] <- 3L
+    rejected(bad)
+    bad <- x
+    bad@i[pos + 1L] <- -1L
+    rejected(bad)
+  }
+})

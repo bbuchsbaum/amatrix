@@ -321,3 +321,26 @@ test_that("invalid defaults cannot change a scope or the surrounding session", {
   }
   expect_identical(c(amatrix_default_policy(), amatrix_default_precision()), before)
 })
+
+test_that("locked package bindings are checked afresh before a scoped calculation", {
+  env <- new.env(parent = baseenv())
+  attr(env, "name") <- "package:amatrixTestMask"
+  env$run <- with_amatrix
+  env$Matrix <- function(x) "first"
+  lockBinding("Matrix", env)
+  call <- quote(run(wrap = TRUE, code = Matrix(1)))
+  expect_identical(eval(call, env), "first")
+
+  unlockBinding("Matrix", env)
+  rm("Matrix", envir = env)
+  reads <- 0L
+  makeActiveBinding("Matrix", function() {
+    reads <<- reads + 1L
+    function(x) "active"
+  }, env)
+  lockBinding("Matrix", env)
+  expect_identical(eval(call, env), "active")
+  # The ordinary lookup reads the active binding to resolve the mask,
+  # and evaluating the expression reads the binding again.
+  expect_identical(reads, 2L)
+})

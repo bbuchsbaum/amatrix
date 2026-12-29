@@ -457,17 +457,6 @@ static int plain_left_cpu(SEXP state, SEXP x, SEXP y, SEXP op,
     return dense_cpu(rule, op, a);
 }
 
-int am_valid_csc(const am_view *v) {
-    if (v->p == R_NilValue) return 1;
-    const int *p = INTEGER(v->p), *i = INTEGER(v->i);
-    /* Independent comparisons let the compiler check several indices
-     * together. view() already verified the lengths and both endpoints. */
-    int bad = 0;
-    for (int j = 0; j < v->nc; ++j) bad |= p[j] > p[j+1];
-    for (int j = 0; j < p[v->nc]; ++j) bad |= (unsigned) i[j] >= (unsigned) v->nr;
-    return !bad;
-}
-
 /* One counter is shared by R constructors and kernel outputs. A double
  * keeps the identity unique beyond the signed 32-bit integer limit. */
 SEXP am_object_id(SEXP state) {

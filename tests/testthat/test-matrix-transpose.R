@@ -149,3 +149,20 @@ test_that("wrapped t() has an independent identity without changing policy", {
   expect_identical(t(y), x)
   expect_equal(as.matrix(y), t(as.matrix(x)))
 })
+
+test_that("striped transpose reads preserve values at a worker split", {
+  tx <- with_amatrix(policy = "cpu", keep_classes = TRUE, code = function(x) t(x))
+  for (nr in c(127L, 509L, 512L)) {
+    nc <- nr - 1L
+    x <- new("dgeMatrix", Dim = c(nr, nc),
+             x = rep_len(c(-0, 1, 2, Inf, NA_real_, 4, NaN, -Inf, 9), nr * nc))
+    ref <- Matrix::t(x)
+    for (cap in c(1L, 2L, 4L)) {
+      withr::with_options(list(amatrix.cpu_threads = cap), {
+        result <- tx(x)
+        .Call(am_force_host, result@x)
+        expect_identical(result@x, ref@x)
+      })
+    }
+  }
+})

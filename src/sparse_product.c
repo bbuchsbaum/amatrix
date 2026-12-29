@@ -26,6 +26,24 @@ static csc compressed(const am_view *v) {
     return (csc) {INTEGER(v->p), INTEGER(v->i), REAL_RO(v->data)};
 }
 
+/* The view has already checked both ends of the full pointer array.
+ * Check the two offsets again at an internal worker boundary before
+ * using them to walk the row indices. This function never calls R. */
+static int valid_columns(csc a, int nr, int nc, int first, int end) {
+    int lo = a.p[first], hi = a.p[end];
+    if (lo < 0 || hi < lo || hi > a.p[nc]) return 0;
+    int bad = 0;
+    for (int j = first; j < end; ++j) bad |= a.p[j] > a.p[j+1];
+    for (int j = lo; j < hi; ++j) bad |= (unsigned)a.i[j] >= (unsigned)nr;
+    return !bad;
+}
+
+int am_valid_csc(const am_view *v) {
+    if (v->p == R_NilValue) return 1;
+    csc a = {INTEGER(v->p), INTEGER(v->i), NULL};
+    return valid_columns(a, v->nr, v->nc, 0, v->nc);
+}
+
 static csc transpose(csc a, int m, int n) {
     int nnz = a.p[n];
     int *p = (int *) R_alloc((size_t) m + 1, sizeof(int));
@@ -185,6 +203,8 @@ static SEXP csc_product(SEXP state, SEXP x, const am_view *left, const am_view *
     return ans;
 }
 
+enum { DOT_WORKERS = 4 };
+
 /* A panel owns a disjoint set of result columns. For the reversed
  * cross-products, write the transposed result directly. The sparse
  * traversal and the order of each sum are independent of worker count. */
@@ -193,6 +213,7 @@ typedef struct {
     const double *b;
     double *out, *scratch;
     int m, k, n, kind, flip, first, count, workers, pitch;
+    int invalid[DOT_WORKERS]; /* only set by packed_dots */
 } product;
 
 /* With a short dense operand, keep each output column in registers for
@@ -266,9 +287,13 @@ AM_FIXED_WIDTH void dot_panel(const product *p, const double *panel, int j, int 
 }
 
 static void packed_dots(void *context, size_t part) {
-    const product *p = context;
+    product *p = context;
     const int first = p->first + part * p->count / p->workers;
     const int end = p->first + (part + 1) * p->count / p->workers;
+    if (!valid_columns(p->a, p->k, p->m, first, end)) {
+        p->invalid[part] = 1;
+        return;
+    }
     if (p->n == 2) dot_panel(p, p->scratch, 0, 2, 2, first, end);
     else if (p->n <= 4) dot_panel(p, p->scratch, 0, p->n, 4, first, end);
     else dot_panel(p, p->scratch, 0, p->n, 8, first, end);
@@ -364,6 +389,9 @@ static void vector_slice(void *context, size_t part) {
             double acc = 0;
             for (; z <= last - 8; z += 8) {
                 if (!valid_run(a.i+z, 0, v->m)) return;
+#if defined(__SSE2__) && defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 8
+#pragma GCC unroll 8
+#endif
                 for (int h = 0; h < 8; ++h) acc += a.x[z+h] * v->b[a.i[z+h]];
             }
             for (; z < last; ++z) {
@@ -457,14 +485,6 @@ static void mixed_product(product *p, int dense_left) {
     const csc a = p->a;
     const int nnz = a.p[p->kind == 1 ? m : dense_left ? n : k];
     const double work = (double)nnz * (dense_left ? m : n);
-    if (p->kind == 1 && n >= 2 && n <= 8 && k <= 32768 && nnz >= 65536) {
-        int pitch = n == 2 ? 2 : n <= 4 ? 4 : 8;
-        p->scratch = (double *)R_alloc((size_t)k * pitch, sizeof(double));
-        pack_rhs(p, p->scratch, 0, n, pitch);
-        p->workers = am_cpu_workers(4);
-        run_blocks(p, m, 65536, packed_dots);
-        return;
-    }
     if (p->kind == 1 && n <= 7) {
         if (nnz >= 131072 && m >= 32) p->workers = am_cpu_workers(4);
         run_blocks(p, m, 65536, sparse_dots);
@@ -518,11 +538,17 @@ SEXP am_sparse_product(SEXP state, SEXP x, const am_view *a, const am_view *b,
     int m = INTEGER(dim)[0], n = INTEGER(dim)[1];
     const int rhs = a->p == R_NilValue;
     const int vector = rhs ? m == 1 : b->p == R_NilValue && n == 1;
-    if (!vector && !am_valid_csc(a)) return R_NilValue;
-    if (!vector && (a->p != b->p || a->i != b->i || a->nr != b->nr) &&
-        !am_valid_csc(b)) return R_NilValue;
-    if (a->p != R_NilValue && b->p != R_NilValue)
+    if (a->p != R_NilValue && b->p != R_NilValue) {
+        if (!am_valid_csc(a) || ((a->p != b->p || a->i != b->i || a->nr != b->nr) &&
+                                 !am_valid_csc(b))) return R_NilValue;
         return csc_product(state, x, a, b, kind, self, dim, names);
+    }
+    const am_view *sparse = rhs ? b : a;
+    int width = rhs ? m : n;
+    int packed = kind == 1 && width >= 2 && width <= 8 &&
+                 a->nr > 0 && a->nr <= 32768 &&
+                 XLENGTH(sparse->i) >= 65536;
+    if (!vector && !packed && !am_valid_csc(sparse)) return R_NilValue;
     SEXP data = PROTECT(am_cpu_alloc(state, (R_xlen_t) m * n));
     if (vector) {
         const int dot = kind == 1 || (rhs && !kind);
@@ -535,9 +561,28 @@ SEXP am_sparse_product(SEXP state, SEXP x, const am_view *a, const am_view *b,
         int k = kind == 1 ? a->nr : a->nc;
         product p = {compressed(rhs ? b : a), REAL_RO(rhs ? a->data : b->data),
                      REAL(data), NULL, flip ? n : m, k, flip ? m : n,
-                     kind, flip, 0, 0, 1, 0};
+                     kind, flip, 0, 0, 1, 0, {0}};
         if (!k) memset(p.out, 0, (size_t)m * n * sizeof(double));
-        else mixed_product(&p, rhs && !kind);
+        else if (packed) {
+            int pitch = width == 2 ? 2 : width <= 4 ? 4 : 8;
+#if defined(__SSE2__)
+            /* Keep a full eight-double row on a single 64-byte cache
+             * line. Spare doubles cover any offset within the first line. */
+            p.scratch = (double *)R_alloc((size_t)k * pitch + 7, sizeof(double));
+            p.scratch += (-(uintptr_t)p.scratch & 63u) / sizeof(double);
+#else
+            p.scratch = (double *)R_alloc((size_t)k * pitch, sizeof(double));
+#endif
+            pack_rhs(&p, p.scratch, 0, width, pitch);
+            p.workers = am_cpu_workers(DOT_WORKERS);
+            run_blocks(&p, p.m, 65536, packed_dots);
+            for (int t = 0; t < DOT_WORKERS; ++t) {
+                if (p.invalid[t]) {
+                    UNPROTECT(1);
+                    return R_NilValue;
+                }
+            }
+        } else mixed_product(&p, rhs && !kind);
     }
     SEXP ans = am_cpu_wrap(state, x, data, dim, names, R_NilValue, R_NilValue);
     UNPROTECT(1);

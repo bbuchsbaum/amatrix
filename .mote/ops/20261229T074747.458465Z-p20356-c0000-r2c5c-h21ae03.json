@@ -1,0 +1,1 @@
+{"actor":"bbuchsbaum","entity":"bd-01MB092N0X0KJ7H0AGSX5GZ285","kind":"note","note_kind":"progress","op":"20261229T074747.458465Z-p20356-c0000-r2c5c-h21ae03","text":"Check attached bindings directly when locked, ordinary and identical, preserving the complete dynamic lookup on masks. Tested an attached active binding and both R versions.","ts":"2026-12-29T07:47:47.458465Z","v":1}

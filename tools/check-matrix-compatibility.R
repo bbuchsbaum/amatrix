@@ -269,10 +269,17 @@ local({
       stopifnot(isTRUE(all.equal(qr.X(f), recon, tolerance = 1e-10)))
     }
     if (is.qr(ref)) {
+      stopifnot(identical(as.matrix(qr.R(f, backPermute = stop("unused option forced"))),
+                          Matrix::qr.R(ref, backPermute = stop("unused option forced"))))
       lapack <- qr(x, LAPACK = TRUE)
       stopifnot(is.qr(lapack), isTRUE(all.equal(base::qr.X(lapack), a, tolerance = 1e-10)))
     } else {
       stopifnot(identical(with_amatrix(wrap = TRUE, code = qrR(f)), Matrix::qrR(ref)))
+      for (permute in c(FALSE, TRUE)) {
+        get_r <- function(z) tryCatch(Matrix::qr.R(z, backPermute = permute),
+                                      error = conditionMessage)
+        stopifnot(identical(get_r(f), get_r(ref)))
+      }
     }
   }
   system <- matrix(c(0, 3, 2, 1), 2L)

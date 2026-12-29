@@ -375,26 +375,30 @@ with_amatrix <- function(policy = NULL, precision = NULL, code, wrap = FALSE,
   scope <- bindings$local
   keys <- names(scope)
   masked <- !is.null(inputs) && .Call(am_scope_masked, inputs, keys)
-  locals <- .Call(am_scope_locals, caller, bindings$symbols)
-  if (masked) {
-    if (is.null(locals)) locals <- integer(length(keys))
-    locals[keys %in% inputs] <- 3L
-  }
-  original <- bindings$original
+  locals <- .Call(am_scope_lookup, caller, bindings$symbols,
+                  if (!masked) bindings$original)
   if (!is.null(locals)) {
-    scope <- scope[locals == 0L]
-    original <- original[locals == 0L]
-  }
-  visible <- mget(names(scope), envir = caller, mode = "function",
-                  ifnotfound = list(NULL), inherits = TRUE)
-  if (!.Call(am_scope_matches, visible, original)) {
-    for (name in names(visible)) {
-      fn <- visible[[name]]
-      # Constructors can be absent in a namespace-only call. The operators
-      # and margin functions may resolve to base instead of Matrix.
-      if (!identical(fn, original[[name]]) && !identical(fn, baseenv()[[name]]) &&
-          !(keep_classes && .amatrix_inherited_operator(name, fn)))
-        scope[[name]] <- NULL
+    if (is.logical(locals)) locals <- NULL
+    if (masked) {
+      if (is.null(locals)) locals <- integer(length(keys))
+      locals[keys %in% inputs] <- 3L
+    }
+    original <- bindings$original
+    if (!is.null(locals)) {
+      scope <- scope[locals == 0L]
+      original <- original[locals == 0L]
+    }
+    visible <- mget(names(scope), envir = caller, mode = "function",
+                    ifnotfound = list(NULL), inherits = TRUE)
+    if (!.Call(am_scope_matches, visible, original)) {
+      for (name in names(visible)) {
+        fn <- visible[[name]]
+        # Constructors can be absent in a namespace-only call. The operators
+        # and margin functions may resolve to base instead of Matrix.
+        if (!identical(fn, original[[name]]) && !identical(fn, baseenv()[[name]]) &&
+            !(keep_classes && .amatrix_inherited_operator(name, fn)))
+          scope[[name]] <- NULL
+      }
     }
   }
   if (!is.null(inputs))

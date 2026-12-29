@@ -8,10 +8,40 @@
 # define R_ParentEnv(x) ENCLOS(x)
 #endif
 
-/* A mode="function" lookup can force promises and run active bindings.
- * Identify local names first, without reading anything. Package functions
- * are resolved afresh by the ordinary lookup, including after attach(). */
-SEXP am_scope_locals(SEXP env, SEXP symbols) {
+/* On the usual attached-package path, look for exactly the expected
+ * functions. Inspect bindings before reading them. An active or unlocked
+ * binding, a mask, or a classed environment needs the full lookup. */
+static int package_bindings(SEXP env, SEXP symbols, SEXP original) {
+    R_xlen_t n = XLENGTH(symbols);
+    if (TYPEOF(original) != VECSXP || XLENGTH(original) != n || n > 32) return 0;
+    unsigned int found = 0;
+    R_xlen_t left = n;
+    for (; env != R_EmptyEnv; env = R_ParentEnv(env)) {
+        /* The standard Autoloads frame may also appear before base. */
+        if (Rf_isObject(env)) return 0;
+        for (R_xlen_t i = 0; i < n; ++i) {
+            unsigned int bit = 1u << i;
+            if (found & bit) continue;
+            SEXP key = VECTOR_ELT(symbols, i);
+            if (TYPEOF(key) != SYMSXP) Rf_error("invalid scope name");
+            if (!R_existsVarInFrame(env, key)) continue;
+            if (R_BindingIsActive(key, env) || !R_BindingIsLocked(key, env)) return 0;
+#if R_VERSION >= R_Version(4, 5, 0)
+            SEXP fn = R_getVarEx(key, env, FALSE, R_NilValue);
+#else
+            SEXP fn = Rf_eval(key, env);
+#endif
+            if (fn != VECTOR_ELT(original, i)) return 0;
+            if (!--left) return 1;
+            found |= bit;
+        }
+    }
+    return 0;
+}
+
+/* An integer vector identifies local names without forcing promises.
+ * With none, NULL means a complete match and FALSE requests mget(). */
+SEXP am_scope_lookup(SEXP env, SEXP symbols, SEXP original) {
     if (TYPEOF(env) != ENVSXP || TYPEOF(symbols) != VECSXP)
         Rf_error("invalid scope lookup");
     R_xlen_t n = XLENGTH(symbols);
@@ -30,7 +60,9 @@ SEXP am_scope_locals(SEXP env, SEXP symbols) {
             INTEGER(out)[i] = R_BindingIsActive(key, env) ? 2 : 1;
         }
     }
-    if (out != R_NilValue) UNPROTECT(1);
+    if (out == R_NilValue)
+        return package_bindings(env, symbols, original) ? R_NilValue : Rf_ScalarLogical(FALSE);
+    UNPROTECT(1);
     return out;
 }
 
