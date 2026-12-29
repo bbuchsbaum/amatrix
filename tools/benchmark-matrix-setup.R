@@ -3,6 +3,7 @@
 # Includes scope entry, construction and cleanup in each timed expression.
 # Use --inputs to include large conversions, reductions and a first write.
 # Use --outputs to time conversion to plain Matrix classes.
+# Use --blocks to include scope entry and cleanup for short product loops.
 options(amatrix.optional_backends = FALSE)
 suppressPackageStartupMessages(library(amatrix))
 if (!requireNamespace("bench", quietly = TRUE)) stop("Install bench to run this script")
@@ -66,9 +67,37 @@ measure_outputs <- function(i) {
              time_us = 1e6 * as.numeric(timing$median), bytes = as.numeric(timing$mem_alloc))
 }
 
+measure_blocks <- function(i) {
+  reference <- function(a, count) {
+    for (j in seq_len(count)) result <- a %*% a
+    result
+  }
+  scoped <- function(a, count) with_amatrix(keep_classes = TRUE, code = {
+    for (j in seq_len(count)) result <- a %*% a
+    result
+  })
+  grid <- expand.grid(n = c(1L, 4L, 16L), count = c(1L, 2L, 4L, 8L, 16L, 32L))
+  do.call(rbind, lapply(seq_len(nrow(grid)), function(k) {
+    n <- grid$n[k]
+    count <- grid$count[k]
+    a <- new("dgeMatrix", Dim = c(n, n), x = rnorm(n * n))
+    stopifnot(identical(reference(a, count), scoped(a, count)))
+    first <- if (i %% 2L) reference else scoped
+    second <- if (i %% 2L) scoped else reference
+    timing <- bench::mark(first(a, count), second(a, count),
+                          iterations = if (count <= 4L) 300L else 80L, check = FALSE)
+    us <- 1e6 * as.numeric(timing$median)
+    if (!(i %% 2L)) us <- rev(us)
+    data.frame(round = i, n, count, Matrix_us = us[1L], amatrix_us = us[2L],
+               speedup = us[1L] / us[2L])
+  }))
+}
+
 measure <- measure_setup
 args <- commandArgs(trailingOnly = TRUE)
-if (all(c("--inputs", "--outputs") %in% args)) stop("Run one comparison at a time")
+if (sum(c("--inputs", "--outputs", "--blocks") %in% args) > 1L)
+  stop("Run one comparison at a time")
+if ("--blocks" %in% args) measure <- measure_blocks
 if ("--outputs" %in% args) {
   rownames(m) <- letters[1:4]
   m[abs(m) < 0.7] <- 0

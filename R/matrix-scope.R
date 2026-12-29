@@ -4,12 +4,16 @@
 .amatrix_matrix_bindings <- function() {
   policy <- .amatrix_state$default_policy
   precision <- .amatrix_state$default_precision
-  preferred <- .amatrix_default_preferred_backend(policy, precision)
-  # At most one template per policy and precision. Always resolve the
-  # current preference first, including registration and health changes.
+  # Strict mode never discovers a preferred accelerator. Its validated
+  # policy alone identifies the template. The operators still consult
+  # the live registry, and the caller's bindings are checked on entry.
   cache <- .amatrix_state$matrix_scopes
-  key <- paste0(policy, "/", precision)
+  strict <- identical(precision, "strict") && is.null(attributes(policy))
+  key <- if (strict) policy else paste0(policy, "/", precision)
   existing <- cache[[key]]
+  if (strict && !is.null(existing)) return(existing)
+  # Fast automatic selection depends on current registration and health.
+  preferred <- .amatrix_default_preferred_backend(policy, precision)
   if (identical(existing$preferred, preferred)) return(existing)
   route <- list(preferred = preferred, policy = policy, precision = precision)
   cache[[key]] <- .amatrix_make_matrix_bindings(route)

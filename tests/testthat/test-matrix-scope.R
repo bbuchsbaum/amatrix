@@ -115,3 +115,31 @@ test_that("ordinary Matrix operators recheck live device overrides and release t
     expect_identical(count$matmul_resident, 2L)
   }, backend = backend, name = "mlx")
 })
+
+test_that("strict scope reuse does not pin a fast device or mask the caller", {
+  withr::local_options(list(amatrix.optional_backends = FALSE))
+  device <- function(precision, policy = "auto") {
+    with_amatrix(policy = policy, precision = precision,
+                 code = .amatrix_matrix_bindings()$preferred)
+  }
+  enabled <- TRUE
+  backend <- amatrix_test_backend(precision_modes = "fast")
+  backend$available <- function() enabled
+  amatrix_with_test_backend({
+    expect_identical(device("strict"), "cpu")
+    expect_identical(device("fast"), "mlx")
+    expect_identical(device("strict", "cpu"), "cpu")
+    expect_identical(device("strict", "mlx"), "mlx")
+    enabled <- FALSE
+    expect_false(identical(device("fast"), "mlx"))
+    expect_identical(device("strict"), "cpu")
+    enabled <- TRUE
+    expect_identical(device("fast"), "mlx")
+    x <- methods::new("dgeMatrix", Dim = c(1L, 1L), x = 1)
+    ordinary <- function() with_amatrix(keep_classes = TRUE, precision = "strict",
+                                         code = x %*% x)
+    expect_identical(ordinary(), x %*% x)
+    `%*%` <- function(x, y) "masked"
+    expect_identical(ordinary(), "masked")
+  }, backend = backend, name = "mlx")
+})
