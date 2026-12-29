@@ -1662,12 +1662,19 @@ SEXP am_cpu_reduce(SEXP state, SEXP x, SEXP op) {
     return cpu_reduce(state, x, INTEGER(op)[0], 0, R_NilValue);
 }
 
+/* Only an ordinary scalar logical can take the native shortcut.
+ * The installed method owns coercion, errors and nonstandard flags. */
+static inline int margin_flag(SEXP x) {
+    if (TYPEOF(x) != LGLSXP || XLENGTH(x) != 1 || Rf_isObject(x) ||
+        Rf_getAttrib(x, R_DimSymbol) != R_NilValue) return NA_LOGICAL;
+    return LOGICAL(x)[0];
+}
+
 SEXP am_matrix_reduce(SEXP state, SEXP x, SEXP op, SEXP remove, SEXP route) {
-    if (TYPEOF(op) != INTSXP || XLENGTH(op) != 1 ||
-        TYPEOF(remove) != LGLSXP || XLENGTH(remove) != 1 || Rf_isObject(remove) ||
-        LOGICAL(remove)[0] == NA_LOGICAL || Rf_getAttrib(remove, R_DimSymbol) != R_NilValue)
+    int flag = margin_flag(remove);
+    if (TYPEOF(op) != INTSXP || XLENGTH(op) != 1 || flag == NA_LOGICAL)
         return R_NilValue;
-    return cpu_reduce(state, x, INTEGER(op)[0], LOGICAL(remove)[0], route);
+    return cpu_reduce(state, x, INTEGER(op)[0], flag, route);
 }
 
 /* Operation indices follow s_simple in short_scope.c. */
@@ -1677,34 +1684,37 @@ SEXP am_matrix_simple(SEXP state, SEXP x, SEXP y, int kind, SEXP route) {
 }
 
 SEXP am_margin_options(SEXP state, SEXP x, SEXP op, SEXP remove, SEXP dims) {
-    if (TYPEOF(op) != INTSXP || XLENGTH(op) != 1 ||
-        TYPEOF(remove) != LGLSXP || XLENGTH(remove) != 1 || Rf_isObject(remove) ||
-        LOGICAL(remove)[0] == NA_LOGICAL || Rf_getAttrib(remove, R_DimSymbol) != R_NilValue ||
+    int flag = margin_flag(remove);
+    if (TYPEOF(op) != INTSXP || XLENGTH(op) != 1 || flag == NA_LOGICAL ||
         (TYPEOF(dims) != INTSXP && TYPEOF(dims) != REALSXP) || XLENGTH(dims) != 1 ||
         Rf_isObject(dims) || Rf_asReal(dims) != 1 ||
         Rf_getAttrib(dims, R_DimSymbol) != R_NilValue) return R_NilValue;
-    return cpu_reduce(state, x, INTEGER(op)[0], LOGICAL(remove)[0], R_NilValue);
+    return cpu_reduce(state, x, INTEGER(op)[0], flag, R_NilValue);
 }
 
 /* Default S4 calls need only the operands. Keep the namespace state
  * weakly and recheck live routing for both products and reductions. */
 static SEXP context_ref = NULL;
 
+/* A device or general operation still goes to the R planner. Pass
+ * already evaluated inputs literally, including any language objects. */
+static SEXP call_pair_handler(SEXP fn, SEXP x, SEXP y) {
+    if (TYPEOF(fn) != CLOSXP) Rf_error("invalid amatrix handler");
+    PROTECT(fn);
+    SEXP a = PROTECT(Rf_lang2(R_QuoteSymbol, x));
+    SEXP b = PROTECT(Rf_lang2(R_QuoteSymbol, y));
+    SEXP call = PROTECT(Rf_lang3(fn, a, b));
+    SEXP ans = Rf_eval(call, R_BaseEnv);
+    UNPROTECT(4);
+    return ans;
+}
+
 SEXP am_default_matmul(SEXP x, SEXP y) {
     SEXP state = PROTECT(context_ref ? R_WeakRefKey(context_ref) : R_NilValue);
     if (state == R_NilValue) Rf_error("amatrix is no longer loaded");
     SEXP ans = cpu_product(state, x, y, 0, 0, R_NilValue);
-    if (ans == R_NilValue) {
-        /* Device and general dispatch still belong to the R planner.
-         * Quote both evaluated arguments, even if one is a language object. */
-        SEXP fn = PROTECT(binding(state, s_matmul_fallback));
-        if (TYPEOF(fn) != CLOSXP) Rf_error("invalid amatrix product handler");
-        SEXP a = PROTECT(Rf_lang2(R_QuoteSymbol, x));
-        SEXP b = PROTECT(Rf_lang2(R_QuoteSymbol, y));
-        SEXP call = PROTECT(Rf_lang3(fn, a, b));
-        ans = Rf_eval(call, R_BaseEnv);
-        UNPROTECT(4);
-    }
+    if (ans == R_NilValue)
+        ans = call_pair_handler(binding(state, s_matmul_fallback), x, y);
     UNPROTECT(1);
     return ans;
 }
@@ -1723,6 +1733,7 @@ SEXP am_default_matmul(SEXP x, SEXP y) {
 typedef struct {
     uintptr_t recent;
     SEXP ref;
+    int remove;
     int repeats;
     int admit; /* 0: check ref, positive: save on that call, -1: ineligible */
 } margin_slot;
@@ -1769,7 +1780,8 @@ static inline SEXP margin_hit(SEXP state, SEXP x, SEXP ref) {
     return result;
 }
 
-static void margin_save(SEXP state, SEXP x, int kind, SEXP result, margin_slot *slot) {
+static void margin_save(SEXP state, SEXP x, int kind, int remove,
+                        SEXP result, margin_slot *slot) {
     SEXP data = Rf_getAttrib(x, s_x);
     if (ALTREP(data) || XLENGTH(data) > MARGIN_CELLS ||
         string_value(Rf_getAttrib(x, R_ClassSymbol)) != cls_dense ||
@@ -1816,6 +1828,7 @@ static void margin_save(SEXP state, SEXP x, int kind, SEXP result, margin_slot *
     R_PreserveObject(ref);
     SEXP old = slot->ref;
     slot->ref = ref;
+    slot->remove = remove;
     slot->admit = 0;
     slot->recent = (uintptr_t)x;
     if (old) {
@@ -1846,11 +1859,14 @@ SEXP am_cpu_context(SEXP state, SEXP active) {
     return R_NilValue;
 }
 
-static SEXP default_reduce(SEXP x, int kind) {
+static SEXP default_reduce(SEXP x, int kind, SEXP flag) {
     SEXP state = PROTECT(context_ref ? R_WeakRefKey(context_ref) : R_NilValue);
     if (state == R_NilValue) Rf_error("amatrix is no longer loaded");
     margin_slot *slot = margin_slots + kind;
-    int repeat = slot->recent == (uintptr_t)x;
+    /* A NULL pointer marks an omitted flag. An explicit R NULL or any
+     * other non-scalar flag goes to the planner with its original value. */
+    int remove = flag ? margin_flag(flag) : 0;
+    int repeat = slot->recent == (uintptr_t)x && slot->remove == remove;
     if (repeat && !slot->admit && slot->ref) {
         SEXP cached = margin_hit(state, x, slot->ref);
         if (cached != R_NilValue) {
@@ -1863,17 +1879,19 @@ static SEXP default_reduce(SEXP x, int kind) {
         slot->repeats = 0;
         slot->admit = MARGIN_WARMUP;
     }
-    SEXP ans = cpu_reduce(state, x, kind, 0, R_NilValue);
+    SEXP ans = remove == NA_LOGICAL ? R_NilValue :
+               cpu_reduce(state, x, kind, remove, R_NilValue);
     if (ans != R_NilValue) {
         if (!repeat) {
             slot->admit = slot->repeats >= MARGIN_LONG ? MARGIN_SHORT :
                           slot->repeats >= MARGIN_SHORT ? MARGIN_LONG : MARGIN_WARMUP;
             slot->recent = (uintptr_t)x;
+            slot->remove = remove;
             slot->repeats = 1;
         } else if (slot->admit > 0 && ++slot->repeats == slot->admit) {
             PROTECT(ans);
             slot->admit = -1; /* Unless admitted, stop retrying this input. */
-            margin_save(state, x, kind, ans, slot);
+            margin_save(state, x, kind, remove, ans, slot);
             UNPROTECT(1);
         }
         UNPROTECT(1);
@@ -1884,15 +1902,22 @@ static SEXP default_reduce(SEXP x, int kind) {
     SEXP fns = PROTECT(binding(state, s_margin_fallback));
     if (TYPEOF(fns) != VECSXP || XLENGTH(fns) != 4)
         Rf_error("invalid amatrix margin handlers");
-    ans = call_matrix_handler(VECTOR_ELT(fns, kind), x);
+    ans = flag ? call_pair_handler(VECTOR_ELT(fns, kind), x, flag) :
+                 call_matrix_handler(VECTOR_ELT(fns, kind), x);
     UNPROTECT(2);
     return ans;
 }
 
-SEXP am_default_rowSums(SEXP x)  { return default_reduce(x, 0); }
-SEXP am_default_colSums(SEXP x)  { return default_reduce(x, 1); }
-SEXP am_default_rowMeans(SEXP x) { return default_reduce(x, 2); }
-SEXP am_default_colMeans(SEXP x) { return default_reduce(x, 3); }
+SEXP am_explicit_margin(SEXP x, SEXP op, SEXP flag) {
+    if (TYPEOF(op) != INTSXP || XLENGTH(op) != 1 || (unsigned) INTEGER(op)[0] > 3)
+        Rf_error("invalid amatrix margin operation");
+    return default_reduce(x, INTEGER(op)[0], flag);
+}
+
+SEXP am_default_rowSums(SEXP x)  { return default_reduce(x, 0, NULL); }
+SEXP am_default_colSums(SEXP x)  { return default_reduce(x, 1, NULL); }
+SEXP am_default_rowMeans(SEXP x) { return default_reduce(x, 2, NULL); }
+SEXP am_default_colMeans(SEXP x) { return default_reduce(x, 3, NULL); }
 
 /* Leave partial labels and unusual names arguments to the installed
  * Matrix method. The diagonal is invariant under transposition. */

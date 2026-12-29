@@ -18,6 +18,7 @@ summarize_setup <- function(files, suite, rounds = 7L) {
   by <- names(grid)
   grid$round <- seq_len(rounds)
   metrics <- c("Matrix_us", "amatrix_us", "speedup")
+  variant <- if (suite == "margins") c("storage", "na_rm")
   read_run <- function(i) {
     path <- files[i]
     d <- read.csv(path, stringsAsFactors = FALSE)
@@ -36,17 +37,31 @@ summarize_setup <- function(files, suite, rounds = 7L) {
     if (anyNA(d$device) || !is.character(d$device) || any(!nzchar(d$device)))
       stop("Invalid device in ", path)
     if ("prepared" %in% names(d)) stop("Prepared functions exclude setup in ", path)
+    if (suite == "margins") {
+      # Before these fields were recorded, the only inputs were dense
+      # with no explicit removal. Never pool them with another workload.
+      if (!any(variant %in% names(d))) {
+        d$storage <- "dense"
+        d$na_rm <- FALSE
+      }
+      if (!all(variant %in% names(d)) || !all(d$storage %in% c("dense", "sparse")) ||
+          !is.logical(d$na_rm) || anyNA(d$na_rm)) stop("Invalid reduction settings in ", path)
+    }
     d$process <- i
-    d[c(by, "device", "process", metrics)]
+    d[c(by, "device", variant, "process", metrics)]
   }
   runs <- do.call(rbind, lapply(seq_along(files), read_run))
   if (length(unique(runs$device)) != 1L) stop("Cannot combine different devices")
+  if (length(variant) && nrow(unique(runs[variant])) != 1L)
+    stop("Cannot combine different reduction settings")
   rows <- lapply(split(runs, runs[by], drop = TRUE), function(g) {
     process_speedup <- tapply(g$speedup, g$process, median)
-    data.frame(g[1L, c(by, "device")],
+    data.frame(g[1L, c(by, "device", variant)],
                as.list(vapply(g[metrics], median, numeric(1))),
                wins = sum(g$speedup > 1), rounds = nrow(g),
-               process_wins = sum(process_speedup > 1), processes = length(files))
+               process_wins = sum(process_speedup > 1), processes = length(files),
+               minimum_process_speedup = min(process_speedup),
+               maximum_process_speedup = max(process_speedup))
   })
   d <- do.call(rbind, rows)
   d[do.call(order, d[by]), ]
@@ -55,9 +70,9 @@ summarize_setup <- function(files, suite, rounds = 7L) {
 if (sys.nframe() == 0L) {
   args <- commandArgs(trailingOnly = TRUE)
   flags <- startsWith(args, "--")
-  suite <- args[flags & args != "--require-faster"]
+  suite <- args[flags & !args %in% c("--require-faster", "--require-every-process")]
   if (length(suite) != 1L || !suite %in% c("--single", "--blocks", "--margins") || all(flags))
-    stop("Usage: summarize-matrix-setup.R --single|--blocks|--margins [--require-faster] run1.csv [run2.csv ...]")
+    stop("Usage: summarize-matrix-setup.R --single|--blocks|--margins [--require-faster] [--require-every-process] run1.csv [run2.csv ...]")
   rounds <- if (suite == "--margins") as.numeric(Sys.getenv("AMATRIX_BENCH_ROUNDS", "7")) else 7L
   d <- summarize_setup(args[!flags], substring(suite, 3), rounds)
   write.csv(d, row.names = FALSE)
@@ -65,6 +80,11 @@ if (sys.nframe() == 0L) {
                         "Median %.3fx, minimum %.3fx. %d/%d rounds won."),
                   sum(d$speedup > 1), nrow(d), suite, d$device[1], median(d$speedup),
                   min(d$speedup), sum(d$wins), sum(d$rounds)))
+  stable <- d$process_wins == d$processes
+  if (d$processes[1] > 1L)
+    message(sprintf("%d/%d cases won in all %d processes.", sum(stable), nrow(d), d$processes[1]))
+  if ("--require-every-process" %in% args && !all(stable))
+    stop("A process tied or lost in the reported grid", call. = FALSE)
   if ("--require-faster" %in% args && any(d$speedup <= 1))
     stop("Ties or losses in the reported grid", call. = FALSE)
 }

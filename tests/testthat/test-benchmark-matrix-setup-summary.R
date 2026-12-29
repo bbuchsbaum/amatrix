@@ -18,6 +18,7 @@ test_that("setup reports validate pairs and separate devices, processes and bloc
   b <- transform(a, Matrix_us = amatrix_us, speedup = 1)
   both <- report(first, save(b[nrow(b):1L, ]))
   expect_equal(nrow(both), 18L)
+  expect_true(all(both$minimum_process_speedup == 1 & both$maximum_process_speedup == 1.1))
   expect_true(all(both$speedup == 1 & both$process_wins == 1 & both$wins == 2))
   expect_true(all(both$processes == 2 & both$rounds == 6))
   expect_true(all(report(first)$speedup == 1.1))
@@ -34,5 +35,24 @@ test_that("setup reports validate pairs and separate devices, processes and bloc
   d <- env$summarize_setup(save(inputs), "margins", 2)
   expect_equal(nrow(d), 80L)
   expect_true(all(d$device == "mlx" & d$wins == 2))
+  expect_true(all(d$storage == "dense" & !d$na_rm))
+  explicit <- transform(inputs, storage = "sparse", na_rm = TRUE)
+  sp <- env$summarize_setup(save(explicit), "margins", 2)
+  expect_true(all(sp$storage == "sparse" & sp$na_rm))
+  expect_error(env$summarize_setup(c(save(inputs), save(explicit)), "margins", 2),
+               "different reduction settings")
+  expect_error(env$summarize_setup(save(transform(inputs, na_rm = TRUE)), "margins", 2),
+               "Invalid reduction settings")
   expect_error(env$summarize_setup(save(inputs), "single", 2), "grid")
+  withr::local_envvar(AMATRIX_BENCH_ROUNDS = "2")
+  files <- c(save(inputs), save(inputs), save(transform(inputs, Matrix_us = 4, speedup = 1)))
+  cli <- function(check) {
+    suppressWarnings(system2(file.path(R.home("bin"), "Rscript"),
+      c("--vanilla", shQuote(script), "--margins", check, shQuote(files)),
+      stdout = TRUE, stderr = TRUE))
+  }
+  expect_null(attr(cli("--require-faster"), "status"))
+  strict <- cli("--require-every-process")
+  expect_identical(attr(strict, "status"), 1L)
+  expect_true(any(grepl("process tied or lost", strict, fixed = TRUE)))
 })

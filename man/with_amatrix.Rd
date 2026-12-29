@@ -42,6 +42,12 @@ General products, cross-products, sums, means, arithmetic, transposes,
 diagonal and column extraction, dense solves, QR helpers and
 \code{as.matrix()} can use accelerated kernels. Dense solves cache
 factors privately and can leave the input's \code{factors} slot unchanged.
+For a previously wrapped matrix, unqualified \code{qr}, \code{lu},
+\code{chol}, \code{Cholesky}, \code{BunchKaufman} and \code{Schur}
+use the result classes of the installed Matrix version. Helpers such as
+\code{qr.R}, \code{solve} and \code{expand} can consume retained factors
+when the corresponding host method exists. Call
+\code{\link{amatrix_materialize_host}} to obtain the host factor explicitly.
 The block captures the current device preference and precision.
 Large eligible operations can use a GPU with \code{precision = "fast"}.
 An unread dense result can feed another product on MLX or Metal.

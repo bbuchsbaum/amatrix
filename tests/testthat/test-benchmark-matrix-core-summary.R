@@ -41,12 +41,21 @@ test_that("paired Matrix reports require a complete, consistent timing grid", {
   expect_error(report(save(exact)), "Invalid scope")
 
   withr::local_envvar(AMATRIX_BENCH_ROUNDS = "3")
-  gate <- function(path) {
+  gate <- function(path, check = "--require-faster") {
     suppressWarnings(system2(file.path(R.home("bin"), "Rscript"),
-      c("--vanilla", shQuote(script), "--require-faster", shQuote(path)),
+      c("--vanilla", shQuote(script), check, shQuote(path)),
       stdout = TRUE, stderr = TRUE))
   }
   expect_null(attr(gate(run), "status"))
+  fast <- transform(d, Matrix_us = amatrix_us * 2, speedup = 2)
+  slow <- transform(d, Matrix_us = amatrix_us / 2, speedup = 0.5)
+  series <- c(save(fast), save(slow), save(fast))
+  paired <- report(series)
+  expect_true(all(paired$speedup == 2 & paired$process_wins == 2L & paired$processes == 3L))
+  expect_true(all(paired$minimum_process_speedup == 0.5 & paired$maximum_process_speedup == 2))
+  expect_null(attr(gate(series), "status"))
+  expect_null(attr(gate(series[-2L], "--require-every-process"), "status"))
+  expect_identical(attr(gate(series, "--require-every-process"), "status"), 1L)
   for (ratio in c(1, 0.8)) {
     change <- d$n == 32 & d$op == "subset"
     d$Matrix_us[change] <- d$amatrix_us[change] * ratio

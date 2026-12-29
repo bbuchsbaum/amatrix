@@ -237,9 +237,15 @@ jobs:
           Rscript --vanilla tools/benchmark-matrix-setup.R > paired/setup.csv
           Rscript --vanilla tools/benchmark-matrix-setup.R --blocks > paired/blocks.csv
           Rscript --vanilla tools/benchmark-matrix-setup.R --single > paired/single.csv
-          Rscript --vanilla tools/benchmark-matrix-margins.R > paired/margins.csv
-          for suite in single blocks margins; do
+          for suite in single blocks; do
             Rscript --vanilla tools/summarize-matrix-setup.R "--$suite" "paired/$suite.csv"
+          done
+          for suite in margins margins-sparse margins-na margins-sparse-na; do
+            args=()
+            if [[ $suite == *-sparse* ]]; then args+=(--sparse); fi
+            if [[ $suite == *-na ]]; then args+=(--na-rm); fi
+            Rscript --vanilla tools/benchmark-matrix-margins.R "${args[@]}" > "paired/$suite.csv"
+            Rscript --vanilla tools/summarize-matrix-setup.R --margins "paired/$suite.csv"
           done
           Rscript --vanilla tools/benchmark-matrix-mixed.R > paired/mixed.csv
           cat paired/mixed.csv

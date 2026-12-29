@@ -61,6 +61,7 @@ SEXP am_cpu_arith(SEXP state, SEXP x, SEXP y, SEXP op);
 SEXP am_cpu_reduce(SEXP state, SEXP x, SEXP op);
 SEXP am_margin_options(SEXP state, SEXP x, SEXP op, SEXP remove, SEXP dims);
 SEXP am_cpu_context(SEXP state, SEXP active);
+SEXP am_explicit_margin(SEXP x, SEXP op, SEXP flag);
 SEXP am_default_rowSums(SEXP x);
 SEXP am_default_colSums(SEXP x);
 SEXP am_default_rowMeans(SEXP x);

@@ -53,66 +53,32 @@ am_tcrossprod <- function(x, y = NULL, ...) {
   )
 }
 
-# S4 calls with only x need neither argument matching for the optional
-# parameters nor evaluation of their promises. Preserve Matrix's extra
-# arguments (notably sparseResult) on the general path.
+# The dense and CSC methods ignore dims for their two-dimensional
+# inputs. Leave that promise untouched and let the loaded Matrix method
+# match extra arguments such as sparseResult. The ordinary na.rm case
+# can go directly to the kernel without a second R call.
 .amatrix_rowSums <- function(x, na.rm = FALSE, dims = 1L, ...) {
-  if (nargs() == 1L) .Call(am_default_rowSums, x) else
-    .amatrix_explicit_rowSums(x, na.rm, dims, ...)
-}
-
-.amatrix_explicit_rowSums <- function(x, na.rm, dims, ...) {
-  if (...length()) {
-    return(Matrix::rowSums(amatrix_materialize_host(x), na.rm = na.rm, dims = dims, ...))
-  }
-  # Matrix's dgeMatrix methods never force the dims promise.
-  if (inherits(x, "adgeMatrix")) dims <- 1L
-  value <- .Call(am_margin_options, .amatrix_state, x, 0L, na.rm, dims)
-  if (!is.null(value)) return(value)
-  .am_rowsums_impl(x, na.rm, dims)
+  if (nargs() == 1L) .Call(am_default_rowSums, x) else if (...length()) {
+    Matrix::rowSums(amatrix_materialize_host(x), na.rm = na.rm, dims = dims, ...)
+  } else .Call(am_explicit_margin, x, 0L, na.rm)
 }
 
 .amatrix_colSums <- function(x, na.rm = FALSE, dims = 1L, ...) {
-  if (nargs() == 1L) .Call(am_default_colSums, x) else
-    .amatrix_explicit_colSums(x, na.rm, dims, ...)
-}
-
-.amatrix_explicit_colSums <- function(x, na.rm, dims, ...) {
-  if (...length()) {
-    return(Matrix::colSums(amatrix_materialize_host(x), na.rm = na.rm, dims = dims, ...))
-  }
-  if (inherits(x, "adgeMatrix")) dims <- 1L
-  value <- .Call(am_margin_options, .amatrix_state, x, 1L, na.rm, dims)
-  if (!is.null(value)) return(value)
-  .am_colsums_impl(x, na.rm, dims)
+  if (nargs() == 1L) .Call(am_default_colSums, x) else if (...length()) {
+    Matrix::colSums(amatrix_materialize_host(x), na.rm = na.rm, dims = dims, ...)
+  } else .Call(am_explicit_margin, x, 1L, na.rm)
 }
 
 .amatrix_rowMeans <- function(x, na.rm = FALSE, dims = 1L, ...) {
-  if (nargs() == 1L) .Call(am_default_rowMeans, x) else
-    .amatrix_explicit_rowMeans(x, na.rm, dims, ...)
-}
-
-.amatrix_explicit_rowMeans <- function(x, na.rm, dims, ...) {
-  if (...length()) {
-    return(Matrix::rowMeans(amatrix_materialize_host(x), na.rm = na.rm, dims = dims, ...))
-  }
-  value <- .Call(am_margin_options, .amatrix_state, x, 2L, na.rm, 1L)
-  if (!is.null(value)) return(value)
-  .am_rowmeans_impl(x, na.rm)
+  if (nargs() == 1L) .Call(am_default_rowMeans, x) else if (...length()) {
+    Matrix::rowMeans(amatrix_materialize_host(x), na.rm = na.rm, dims = dims, ...)
+  } else .Call(am_explicit_margin, x, 2L, na.rm)
 }
 
 .amatrix_colMeans <- function(x, na.rm = FALSE, dims = 1L, ...) {
-  if (nargs() == 1L) .Call(am_default_colMeans, x) else
-    .amatrix_explicit_colMeans(x, na.rm, dims, ...)
-}
-
-.amatrix_explicit_colMeans <- function(x, na.rm, dims, ...) {
-  if (...length()) {
-    return(Matrix::colMeans(amatrix_materialize_host(x), na.rm = na.rm, dims = dims, ...))
-  }
-  value <- .Call(am_margin_options, .amatrix_state, x, 3L, na.rm, 1L)
-  if (!is.null(value)) return(value)
-  .am_colmeans_impl(x, na.rm)
+  if (nargs() == 1L) .Call(am_default_colMeans, x) else if (...length()) {
+    Matrix::colMeans(amatrix_materialize_host(x), na.rm = na.rm, dims = dims, ...)
+  } else .Call(am_explicit_margin, x, 3L, na.rm)
 }
 
 .amatrix_sparse_qr <- function(x, ...) {

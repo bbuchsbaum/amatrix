@@ -103,6 +103,21 @@ Assignments stay local. Functions defined outside the block keep their own
 lexical scope. A dense solve can cache its factors privately, so code that
 inspects `X@factors` can see a difference.
 
+This also works if you already wrapped an input or saved a factor.
+Inside a class-preserving block, unqualified `qr()`, `lu()`, `chol()`,
+`Cholesky()`, `BunchKaufman()` and `Schur()` use the classes returned
+by your installed Matrix version. For example, the following code
+uses an existing QR factor and checks the class of a fresh one.
+
+```r
+A <- Matrix(matrix(c(4, 1, 2, 3), 2L), sparse = FALSE)
+x <- adgeMatrix(A, mode = "exact")
+fit <- am_qr(x)
+out <- with_amatrix(keep_classes = TRUE, code = list(qr(x), qr.R(fit)))
+stopifnot(identical(class(out[[1L]]), class(Matrix::qr(A))),
+          identical(out[[2L]], Matrix::qr.R(Matrix::qr(A))))
+```
+
 For repeated calls, define the function inside the block once. Its
 unqualified operators keep using the block's settings when you call it
 later. The function accepts ordinary Matrix objects.
@@ -160,8 +175,9 @@ re-exported functions. A wrapped dense cross-product returns an
 QR returns an `amQR`. On CPU, large self-products can use the
 upper triangle until an operation needs the full matrix. Sparse pairs
 stay compressed. Use `amatrix_materialize_host()` to get a regular
-`dgeMatrix` or `dgCMatrix` from a wrapped matrix, or a `qr` or `sparseQR`
-from a wrapped QR factor.
+`dgeMatrix` or `dgCMatrix` from a wrapped matrix. The same function
+returns `qr` or `sparseQR` for an `amQR`, a `denseLU` for an `amLU`,
+and Matrix's upper triangular factor for an `amChol`.
 
 ### Performance against Matrix
 

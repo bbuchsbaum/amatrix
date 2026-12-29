@@ -198,9 +198,14 @@ local({
   # wrapper's id even when the values or the labels have changed.
   a <- new("dgeMatrix", x = c(1, 2, -3, 4, 5, 6), Dim = c(2L, 3L))
   x <- adgeMatrix(a, mode = "exact")
+  sparse <- adgCMatrix(matrix(c(1, NA, 0, NaN, 2, -1), 2L), mode = "exact")
+  host <- amatrix_materialize_host(sparse)
   for (fun in list(rowSums, colSums, rowMeans, colMeans)) {
     ref <- fun(a)
-    for (k in seq_len(12L)) stopifnot(identical(fun(x), ref))
+    for (k in seq_len(40L)) stopifnot(identical(fun(x), ref))
+    stopifnot(identical(fun(sparse, TRUE, dims = stop("forced dims")), fun(host, TRUE)),
+              identical(fun(sparse, TRUE, dims = stop("forced dims"), sparseResult = TRUE),
+                        fun(host, TRUE, sparseResult = TRUE)))
     v <- fun(x)
     v[1L] <- -100
     other <- x

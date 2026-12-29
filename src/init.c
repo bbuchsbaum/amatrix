@@ -60,6 +60,7 @@ static const R_CallMethodDef call_methods[] = {
   {"am_cpu_reduce", (DL_FUNC) &am_cpu_reduce, 3},
   {"am_margin_options", (DL_FUNC) &am_margin_options, 5},
   {"am_cpu_context", (DL_FUNC) &am_cpu_context, 2},
+  {"am_explicit_margin", (DL_FUNC) &am_explicit_margin, 3},
   {"am_default_rowSums", (DL_FUNC) &am_default_rowSums, 1},
   {"am_default_colSums", (DL_FUNC) &am_default_colSums, 1},
   {"am_default_rowMeans", (DL_FUNC) &am_default_rowMeans, 1},

@@ -100,3 +100,30 @@ test_that("warm summaries recheck live device overrides, drivers and residency",
     })
   }, backend = backend, name = "mlx")
 })
+
+test_that("repeated summaries distinguish explicit, omitted and nonstandard na.rm", {
+  m <- matrix(c(3, NA, NA, NA, 1, -5, 4, NA, 2), 3L)
+  x <- adgeMatrix(m, mode = "exact")
+  h <- amatrix_materialize_host(x)
+  outcome <- function(expr) tryCatch(suppressWarnings(expr), error = function(e) "error")
+  for (op in list(rowSums, colSums, rowMeans, colMeans)) {
+    for (flag in c(TRUE, FALSE, TRUE)) {
+      for (i in seq_len(40L)) answer <- op(x, na.rm = flag)
+      expect_identical(answer, op(h, na.rm = flag))
+      expect_identical(op(x, na.rm = !flag), op(h, na.rm = !flag))
+      expect_identical(op(x), op(h))
+    }
+    counter <- new.env(parent = emptyenv())
+    counter$calls <- 0L
+    flag <- function() {
+      counter$calls <- counter$calls + 1L
+      TRUE
+    }
+    expect_identical(op(x, na.rm = flag()), op(h, TRUE))
+    expect_identical(counter$calls, 1L)
+    for (argument in list(NULL, NA, 1L, quote(flag()))) {
+      expect_identical(outcome(op(x, argument)), outcome(op(h, argument)))
+    }
+    expect_identical(counter$calls, 1L)
+  }
+})
