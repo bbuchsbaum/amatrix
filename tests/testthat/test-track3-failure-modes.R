@@ -163,10 +163,9 @@ test_that("core algebra invariants hold across stress seeds", {
 
     spd <- crossprod(x_host) + diag(ncol(x_host))
     rhs <- rnorm(ncol(x_host))
-    expect_equal(
+    expect_vector_solve(
       solve(scale * as_adgeMatrix(spd), scale * rhs),
       solve(spd, rhs),
-      tolerance = 1e-10,
       info = paste("solve joint scaling invariance seed", seed)
     )
   }

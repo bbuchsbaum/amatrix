@@ -73,7 +73,16 @@ test_that("solve and chol_factor are bit-identical across repetitions", {
   ref_chol <- as.matrix(am_chol_factor(x))
 
   for (i in seq_len(.td_repeat)) {
-    expect_identical(solve(x, rhs), ref_solve,
+    repeated <- solve(x, rhs)
+    expect_identical(class(repeated), class(ref_solve))
+    # Matrix 1.5 returns a one-column matrix. Each wrapper needs an
+    # independent identity and finalizer, even for bit-identical answers.
+    if (inherits(repeated, "adgeMatrix")) {
+      expect_false(identical(repeated@object_id, ref_solve@object_id))
+      expect_false(identical(repeated@finalizer_env, ref_solve@finalizer_env))
+    }
+    expect_identical(amatrix_materialize_host(repeated),
+                     amatrix_materialize_host(ref_solve),
                      info = paste("solve iteration", i))
     expect_identical(as.matrix(am_chol_factor(x)), ref_chol,
                      info = paste("chol_factor iteration", i))

@@ -1,15 +1,3 @@
-# Compare with an independent double solve and the shape used by the
-# installed Matrix. Matrix 1.5 keeps a vector RHS as one matrix column.
-expect_vector_solve <- function(actual, reference) {
-  if (packageVersion("Matrix") < "1.6-0") {
-    expect_s4_class(actual, "adgeMatrix")
-    expect_equal(as.matrix(actual), as.matrix(reference), tolerance = 1e-10)
-  } else {
-    expect_identical(class(actual), "numeric")
-    expect_equal(actual, reference, tolerance = 1e-10)
-  }
-}
-
 test_that("one checked LU works across new RHS values, edits, copies and serialization", {
   withr::local_options(list(amatrix.cache_lu = TRUE, amatrix.optional_backends = FALSE))
   amatrix_gc()

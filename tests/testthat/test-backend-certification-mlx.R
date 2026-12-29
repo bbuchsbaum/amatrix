@@ -6,21 +6,6 @@
 # R version / platform: captured by the child process sessionInfo()
 # Issues: amatrix-x3c.2, amatrix-goq.2
 
-.mlx_certification_repo_dir <- function() {
-  candidates <- unique(c(
-    tryCatch(getNamespaceInfo(asNamespace("amatrix"), "path"), error = function(e) NULL),
-    getwd(),
-    file.path(getwd(), ".."),
-    file.path(getwd(), "..", "..")
-  ))
-  candidates <- Filter(Negate(is.null), candidates)
-  matches <- candidates[file.exists(file.path(candidates, "DESCRIPTION"))]
-  if (length(matches) == 0L) {
-    return(NULL)
-  }
-  normalizePath(matches[[1L]], winslash = "/", mustWork = TRUE)
-}
-
 test_that("MLX beta certification: safe auto startup and claimed fast paths", {
   skip_on_cran()
   skip_if_not_installed("callr")
@@ -31,7 +16,7 @@ test_that("MLX beta certification: safe auto startup and claimed fast paths", {
     "mlx backend not available"
   )
 
-  repo_dir <- .mlx_certification_repo_dir()
+  repo_dir <- .amatrix_source_tree_dir()
   skip_if(is.null(repo_dir), "source tree not reachable (installed-pkg context)")
 
   result <- callr::r(

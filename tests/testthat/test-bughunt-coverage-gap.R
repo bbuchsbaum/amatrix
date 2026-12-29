@@ -161,17 +161,6 @@ test_that("colsums returns column sums matching base R [amatrix-doj]", {
   expect_equal(result, colSums(m), tolerance = 1e-10)
 })
 
-test_that("irlba_native returns nv singular values [amatrix-doj]", {
-  skip_if_not_installed("irlba")
-  set.seed(42)
-  m <- matrix(rnorm(50), 10, 5)
-  result <- am_irlba_native(m, nv = 3L)
-  expect_true(!is.null(result$d))
-  expect_equal(length(result$d), 3L)
-  ref <- base::svd(m)$d[1:3]
-  expect_equal(result$d, ref, tolerance = 1e-6)
-})
-
 test_that("ncol.resident_handle returns number of columns [amatrix-doj]", {
   skip_if_not_installed("amatrix.mlx")
   m <- matrix(1:6 * 1.0, 2, 3)

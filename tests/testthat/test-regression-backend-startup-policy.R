@@ -156,7 +156,10 @@ test_that("mlx startup policy allows probe in -e context", {
   skip_if(is.null(repo_dir),
           "source tree not reachable (installed-pkg context)")
 
+  # As in the file-entry test, start from the default policy even when
+  # the parent opted out or its contained probe disabled MLX.
   lines <- c(
+    "Sys.unsetenv('AMATRIX_MLX_PROBE_GPU')",
     sprintf("pkgload::load_all(%s, quiet = TRUE)", shQuote(repo_dir)),
     "policy <- amatrix:::.amatrix_optional_backend_probe_policy('mlx')",
     "cat('allowed=', policy$allowed, '\\n', sep='')"

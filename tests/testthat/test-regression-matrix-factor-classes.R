@@ -3,16 +3,6 @@
 # dense and CSC 3 x 3 inputs, then 5 x 3 inputs with a precomputed QR.
 # keep_classes returned amQR and general wrapped matrices even when the
 # matching Matrix operation produced sparseQR, qr or a triangular factor.
-.factor_outcome <- function(expr) {
-  # Matrix 1.5 warns about sparse row permutations in qr.R().
-  messages <- character()
-  value <- withCallingHandlers(expr, warning = function(w) {
-    messages <<- c(messages, conditionMessage(w))
-    invokeRestart("muffleWarning")
-  })
-  list(value = value, warnings = messages)
-}
-
 test_that("the class-preserving scope accepts previously wrapped matrices", {
   a <- new("dgeMatrix", Dim = c(3L, 3L),
            x = c(8, 2, 1, 2, 6, 3, 1, 3, 7),
