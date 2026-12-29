@@ -30,12 +30,13 @@
     F(product_labels) F(solve_cache) F(unnamed_inverse) F(solve_rhs_names) \
     F(matmul) F(crossprod) F(tcrossprod) F(ewise) F(rowSums) F(colSums) \
     F(matmul_fallback) F(margin_fallback) F(empty_mean) F(nan_as_missing) F(resident_entry) F(cold_support) F(auto) \
-    F(sparse_qr) F(package) F(dpo_prototype) F(dsc_prototype) F(uplo) F(perm)
+    F(sparse_qr) F(qr_methods) F(package) F(dpo_prototype) F(dsc_prototype) F(uplo) F(perm)
 
 #define DECLARE(name) static SEXP s_##name;
 AM_SYMBOLS(DECLARE)
 
 static SEXP cls_dense, cls_sparse, cls_dge, cls_dgc, name_cpu, name_auto;
+static SEXP qr_dge, qr_default, s3_table;
 static SEXP opt_min_elements, opt_blas, opt_cache_lu;
 
 void am_cpu_init(void) {
@@ -47,6 +48,9 @@ void am_cpu_init(void) {
     cls_sparse = PRINTNAME(Rf_install("adgCMatrix"));
     cls_dge = PRINTNAME(Rf_install("dgeMatrix"));
     cls_dgc = PRINTNAME(Rf_install("dgCMatrix"));
+    qr_dge = Rf_install("qr.dgeMatrix");
+    qr_default = Rf_install("qr.default");
+    s3_table = Rf_install(".__S3MethodsTable__.");
     name_cpu = PRINTNAME(s_cpu);
     name_auto = PRINTNAME(s_auto);
     opt_min_elements = Rf_install("amatrix.uncalibrated_min_elements");
@@ -1081,14 +1085,37 @@ SEXP am_matrix_solve(SEXP state, SEXP x, SEXP y, SEXP route) {
     return cpu_solve(state, x, y, 0, route);
 }
 
-/* Keep the installed Matrix method in charge of column ordering,
- * structural deficiency warnings and its sparse factor cache. Let the
- * caller invoke it directly without allocating a call and quoting x. */
-SEXP am_matrix_qr(SEXP state, SEXP x) {
+/* A derived default delegates to base's S3 generic. A caller binding or
+ * registered method can override it. Do not force a promise to check. */
+static int default_dense_qr(SEXP caller) {
+    SEXP registry = binding(R_BaseNamespace, s3_table);
+    if (TYPEOF(registry) != ENVSXP || R_existsVarInFrame(registry, qr_dge) ||
+        binding(registry, qr_default) != binding(R_BaseNamespace, qr_default)) return 0;
+    for (SEXP env = caller; env != R_BaseEnv && env != R_BaseNamespace && env != R_EmptyEnv; ) {
+        if (TYPEOF(env) != ENVSXP || Rf_isObject(env) ||
+            R_existsVarInFrame(env, qr_dge) || R_existsVarInFrame(env, qr_default)) return 0;
+#if R_VERSION >= R_Version(4, 5, 0)
+        env = R_ParentEnv(env);
+#else
+        env = ENCLOS(env);
+#endif
+    }
+    return 1;
+}
+
+/* Keep Matrix in charge of sparse ordering, diagnostics and caching.
+ * A newly registered method or flushed table goes back to the generic. */
+SEXP am_matrix_qr(SEXP state, SEXP x, SEXP caller) {
     if (!Rf_isS4(x)) return R_NilValue;
     SEXP cls = Rf_getAttrib(x, R_ClassSymbol);
-    if (string_value(cls) == cls_dgc && string_is(Rf_getAttrib(cls, s_package), "Matrix"))
-        return binding(state, s_sparse_qr);
+    SEXP name = string_value(cls);
+    if ((name != cls_dge && name != cls_dgc) ||
+        !string_is(Rf_getAttrib(cls, s_package), "Matrix")) return R_NilValue;
+    SEXP method = binding(binding(state, s_qr_methods), Rf_installChar(name));
+    if (name == cls_dgc)
+        return method == binding(state, s_sparse_qr) ? method : R_NilValue;
+    if (!Rf_inherits(method, "derivedDefaultMethod") || !default_dense_qr(caller))
+        return R_NilValue;
     return am_qr_factor(x);
 }
 

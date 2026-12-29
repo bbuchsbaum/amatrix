@@ -257,6 +257,9 @@
     methods::setMethod("qr.X", "amQR", .amatrix_qr_X, where = ns)
   }
   .amatrix_state$sparse_qr <- methods::selectMethod("qr", "dgCMatrix", fdef = Matrix::qr)
+  # The generic updates this environment when methods are added or reset.
+  # Retained scopes must consult its current contents on each call.
+  .amatrix_state$qr_methods <- methods::getMethodsForDispatch(Matrix::qr, inherited = TRUE)
   .amatrix_state$matrix_tables <- keys
   invisible(NULL)
 }

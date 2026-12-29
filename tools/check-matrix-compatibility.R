@@ -889,3 +889,27 @@ if (.Platform$OS.type == "windows") local({
   }, backend = b, name = "mlx")
   message("Windows cache location changes honored")
 })
+
+# This worker exits immediately afterwards. Do not leave replacement
+# methods in an interactive session or a subsequent compatibility check.
+local({
+  h <- new("dgeMatrix", Dim = c(2L, 2L), x = c(3, 1, 1, 2))
+  s <- as(h, "CsparseMatrix")
+  f <- with_amatrix(keep_classes = TRUE, code = function(x) list(qr(x), lu(x), chol(x)))
+  invisible(f(h))
+  invisible(f(s))
+  local({
+    qr.dgeMatrix <- function(x, ...) 101L
+    dense <- with_amatrix(keep_classes = TRUE, code = function(x) qr(x))
+    stopifnot(identical(dense(h), Matrix::qr(h)), identical(dense(h), 101L))
+  })
+  for (x in list(h, s)) {
+    cls <- class(x)[1L]
+    setMethod("qr", cls, function(x, ...) 101L, where = globalenv())
+    setMethod("lu", cls, function(x, ...) 102L, where = globalenv())
+    setMethod("chol", cls, function(x, ...) 103L, where = globalenv())
+    stopifnot(identical(f(x), list(Matrix::qr(x), Matrix::lu(x), Matrix::chol(x))),
+              identical(f(x), list(101L, 102L, 103L)))
+  }
+})
+message("Retained functions observed live QR, LU and Cholesky methods")

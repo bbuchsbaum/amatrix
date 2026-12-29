@@ -52,7 +52,7 @@ SEXP am_lu_values(SEXP lu, SEXP piv, SEXP rhs, int n, int p, int plain);
 SEXP am_sparse_qr_cache(SEXP x, SEXP result);
 SEXP am_qr_apply(SEXP state, SEXP qr, SEXP y, SEXP op, SEXP complete);
 SEXP am_qr_factor(SEXP x);
-SEXP am_matrix_qr(SEXP state, SEXP x);
+SEXP am_matrix_qr(SEXP state, SEXP x, SEXP caller);
 SEXP am_qr_result(SEXP state, SEXP data, int m, int n, SEXP names, SEXP backend, SEXP precision);
 SEXP am_cpu_solve(SEXP state, SEXP x, SEXP y, SEXP planned);
 SEXP am_matrix_solve(SEXP state, SEXP x, SEXP y, SEXP route);

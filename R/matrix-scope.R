@@ -75,11 +75,20 @@
     Schur = function(x, ...) Matrix::Schur(.amatrix_plain_input(x), ...),
     qr = function(x, ...) {
       if (!...length()) {
-        value <- .Call(am_matrix_qr, .amatrix_state, x)
+        value <- .Call(am_matrix_qr, .amatrix_state, x, parent.frame())
         if (is.function(value)) return(value(x))
         if (!is.null(value)) return(value)
       }
-      Matrix::qr(.amatrix_plain_input(x), ...)
+      x <- .amatrix_plain_input(x)
+      if (identical(class(x), .amatrix_dge_class)) {
+        # Matrix delegates dense QR to UseMethod. Resolve caller-local S3
+        # methods there. Keep ... lazy and evaluate the original x only once.
+        call <- match.call()
+        call[[1L]] <- Matrix::qr
+        call[[2L]] <- x
+        return(eval(call, parent.frame()))
+      }
+      Matrix::qr(x, ...)
     },
     qrR = .amatrix_scoped_qr_helper(Matrix::qrR)$run,
     qr2rankMatrix = .amatrix_scoped_qr_helper(Matrix::qr2rankMatrix)$run,
