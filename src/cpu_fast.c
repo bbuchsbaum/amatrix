@@ -4,6 +4,7 @@
 #include <Rversion.h>
 #include <limits.h>
 #include <math.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #if defined(__aarch64__) && defined(__ARM_NEON)
@@ -1596,9 +1597,119 @@ SEXP am_margin_options(SEXP state, SEXP x, SEXP op, SEXP remove, SEXP dims) {
 }
 
 /* The one-argument methods avoid passing state and a selector through R
- * on every call. Keep the namespace's state weakly, never a copy of the
- * CPU backend, its eligibility or any operand. Recheck all of them above. */
+ * on every call. Keep the namespace state weakly and recheck live routing. */
 static SEXP margin_ref = NULL;
+
+/* At most one recent result per margin. A weak key prevents a cached
+ * wrapper (or any of its factors) keeping a dead input alive. The address
+ * in 'recent' is only an admission hint; compare the rooted object too. */
+#define MARGIN_CELLS 256
+/* Building a weak reference costs more than a short pair of reductions.
+ * Leave one-off calls and alternating operands on the uncached path. */
+#define MARGIN_WARMUP 8
+typedef struct {
+    uintptr_t recent;
+    SEXP ref;
+    int repeats;
+} margin_slot;
+static margin_slot margin_slots[4];
+enum {
+    M_OWNER, M_VALUES, M_SNAPSHOT, M_RESULT, M_GENERATION,
+    M_SESSION, M_DEVICE, M_DRIVER, M_OVERRIDE, M_SIZE
+};
+
+static void clear_margins(void) {
+    for (int k = 0; k < 4; ++k) {
+        SEXP ref = margin_slots[k].ref;
+        margin_slots[k] = (margin_slot) {0, NULL, 0};
+        if (ref) {
+            R_RunWeakRefFinalizer(ref);
+            R_ReleaseObject(ref);
+        }
+    }
+}
+
+static inline SEXP margin_hit(SEXP state, SEXP x, SEXP ref) {
+    SEXP env = R_WeakRefKey(ref);
+    if (env == R_NilValue || R_existsVarInFrame(env, s_host_deferred) ||
+        R_existsVarInFrame(env, s_cache_state)) return R_NilValue;
+    SEXP saved = PROTECT(R_WeakRefValue(ref));
+    const SEXP *r = DATAPTR_RO(saved);
+    SEXP result = R_NilValue;
+    /* Deserialization and slot replacements never inherit the owner's
+     * identity. A device write, even through an alias, takes precedence. */
+    if (r[M_OWNER] == x && binding(state, s_residency_generation) == r[M_GENERATION]) {
+        SEXP registry = binding(state, s_backends);
+        SEXP device = r[M_DEVICE];
+        SEXP data = Rf_getAttrib(x, s_x);
+        if (data == r[M_VALUES] && XLENGTH(data) == XLENGTH(r[M_SNAPSHOT]) &&
+            original_cpu(state, registry) &&
+            (device == R_NilValue ||
+             (binding(registry, device) == r[M_DRIVER] &&
+              binding(state, s_default_policy) == r[M_SESSION] &&
+              Rf_GetOption1(r[M_OVERRIDE]) == R_NilValue)) &&
+            !memcmp(REAL_RO(data), REAL_RO(r[M_SNAPSHOT]), XLENGTH(data) * sizeof(double)))
+            result = r[M_RESULT];
+    }
+    UNPROTECT(1);
+    return result;
+}
+
+static void margin_save(SEXP state, SEXP x, int kind, SEXP result, margin_slot *slot) {
+    SEXP data = Rf_getAttrib(x, s_x);
+    if (ALTREP(data) || XLENGTH(data) > MARGIN_CELLS ||
+        string_value(Rf_getAttrib(x, R_ClassSymbol)) != cls_dense ||
+        Rf_getAttrib(result, R_NamesSymbol) != R_NilValue) return;
+    SEXP env = Rf_getAttrib(x, s_finalizer_env);
+    if (TYPEOF(env) != ENVSXP || R_existsVarInFrame(env, s_cache_state) ||
+        R_existsVarInFrame(env, s_host_deferred)) return;
+    /* A resident object elsewhere must not disable summaries for every
+     * cold matrix. builtin_cpu has checked this object's id and generation. */
+    SEXP generation = binding(state, s_residency_generation);
+    if (generation != R_NilValue && binding(env, s_host_only) != generation) return;
+    /* Remember only a CPU answer. For a cold accelerator, a declared
+     * shape restriction must rule it out independently of calibration.
+     * Its registration, policy and live override are rechecked on hits. */
+    PROTECT(generation);
+    SEXP rec = PROTECT(Rf_allocVector(VECSXP, M_SIZE));
+    SET_VECTOR_ELT(rec, M_GENERATION, generation);
+    SEXP pref = Rf_getAttrib(x, s_preferred_backend);
+    if (string_value(pref) != name_cpu) {
+        am_view a;
+        SEXP policy = Rf_getAttrib(x, s_policy);
+        SEXP rule = cold_support(state, binding(state, s_backends), pref, policy);
+        if (!matrix_slots(x, &a, 0) ||
+            !dense_cpu(rule, kind & 1 ? s_colSums : s_rowSums, &a)) {
+            UNPROTECT(2);
+            return;
+        }
+        SET_VECTOR_ELT(rec, M_DEVICE, Rf_installTrChar(string_value(pref)));
+        SET_VECTOR_ELT(rec, M_DRIVER, VECTOR_ELT(rule, 0));
+        SET_VECTOR_ELT(rec, M_OVERRIDE, VECTOR_ELT(rule, 2));
+        SET_VECTOR_ELT(rec, M_SESSION, binding(state, s_default_policy));
+    }
+    SEXP copy = PROTECT(Rf_allocVector(REALSXP, XLENGTH(data)));
+    memcpy(REAL(copy), REAL_RO(data), XLENGTH(data) * sizeof(double));
+    SET_VECTOR_ELT(rec, M_OWNER, x);
+    SET_VECTOR_ELT(rec, M_VALUES, data);
+    SET_VECTOR_ELT(rec, M_SNAPSHOT, copy);
+    SET_VECTOR_ELT(rec, M_RESULT, result);
+    /* R edits must copy both objects. Defend against writes through a
+     * shared native input buffer as well by comparing the stored bytes. */
+    MARK_NOT_MUTABLE(x);
+    MARK_NOT_MUTABLE(result);
+    SEXP ref = PROTECT(R_MakeWeakRef(env, rec, R_NilValue, FALSE));
+    R_PreserveObject(ref);
+    SEXP old = slot->ref;
+    slot->ref = ref;
+    slot->repeats = MARGIN_WARMUP;
+    slot->recent = (uintptr_t)x;
+    if (old) {
+        R_RunWeakRefFinalizer(old);
+        R_ReleaseObject(old);
+    }
+    UNPROTECT(4);
+}
 
 SEXP am_margin_context(SEXP state, SEXP active) {
     if (TYPEOF(state) != ENVSXP || TYPEOF(active) != LGLSXP || XLENGTH(active) != 1 ||
@@ -1607,12 +1718,14 @@ SEXP am_margin_context(SEXP state, SEXP active) {
     int current = margin_ref && R_WeakRefKey(margin_ref) == state;
     if (LOGICAL(active)[0] == TRUE) {
         if (current) return R_NilValue;
+        clear_margins();
         SEXP ref = PROTECT(R_MakeWeakRef(state, R_NilValue, R_NilValue, FALSE));
         R_PreserveObject(ref);
         if (margin_ref) R_ReleaseObject(margin_ref);
         margin_ref = ref;
         UNPROTECT(1);
     } else if (current) {
+        clear_margins();
         R_ReleaseObject(margin_ref);
         margin_ref = NULL;
     }
@@ -1622,8 +1735,30 @@ SEXP am_margin_context(SEXP state, SEXP active) {
 static SEXP default_reduce(SEXP x, int kind) {
     SEXP state = PROTECT(margin_ref ? R_WeakRefKey(margin_ref) : R_NilValue);
     if (state == R_NilValue) Rf_error("amatrix is no longer loaded");
+    margin_slot *slot = margin_slots + kind;
+    int repeat = slot->recent == (uintptr_t)x;
+    if (repeat && slot->repeats == MARGIN_WARMUP && slot->ref) {
+        SEXP cached = margin_hit(state, x, slot->ref);
+        if (cached != R_NilValue) {
+            UNPROTECT(1);
+            return cached;
+        }
+        /* Revalidate through the planner. A new residency generation or
+         * session policy can still leave this input on the CPU. */
+        slot->repeats = 1;
+    }
     SEXP ans = cpu_reduce(state, x, kind, 0, R_NilValue);
     if (ans != R_NilValue) {
+        if (!repeat) {
+            slot->recent = (uintptr_t)x;
+            slot->repeats = 1;
+        } else if (slot->repeats > 0 && slot->repeats < MARGIN_WARMUP &&
+                   ++slot->repeats == MARGIN_WARMUP) {
+            PROTECT(ans);
+            slot->repeats = 0; /* Unless admitted, stop retrying this input. */
+            margin_save(state, x, kind, ans, slot);
+            UNPROTECT(1);
+        }
         UNPROTECT(1);
         return ans;
     }
