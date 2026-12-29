@@ -14,6 +14,7 @@ on:
   push:
     paths:
       - '.github/workflows/matrix-compatibility.yaml'
+      - '.github/workflows/macos-r-packages.sh'
       - 'tools/check-matrix-compatibility.R'
       - 'tools/check-matrix-runtime.R'
       - 'tools/benchmark-matrix-core.R'
@@ -76,8 +77,41 @@ jobs:
         with:
           persist-credentials: false
       - uses: r-lib/actions/setup-r@v2
+        if: runner.os != 'macOS' || runner.arch != 'ARM64'
         with:
           r-version: ${{ matrix.pair.r }}
+      # The R-hub resolver can fail even when CRAN has the requested
+      # installer. Use the signed ARM64 packages directly on macOS.
+      - name: Install the selected macOS R and Fortran toolchain
+        if: runner.os == 'macOS' && runner.arch == 'ARM64'
+        shell: bash
+        env:
+          REQUESTED_R: ${{ matrix.pair.r }}
+        run: |
+          set -euo pipefail
+          fetch() {
+            curl --proto '=https' --proto-redir '=https' --fail --silent --show-error \
+              --location --retry 4 --retry-all-errors --connect-timeout 25 "$@"
+          }
+          index="$RUNNER_TEMP/cran-macos.html"
+          if [[ "$REQUESTED_R" == release ]]; then
+            fetch https://cran.r-project.org/bin/macosx/ -o "$index"
+          else
+            : > "$index"
+          fi
+          bash .github/workflows/macos-r-packages.sh "$REQUESTED_R" < "$index" > "$RUNNER_TEMP/packages"
+          while IFS= read -r url; do
+            pkg="$RUNNER_TEMP/${url##*/}"
+            fetch "$url" -o "$pkg"
+            pkgutil --check-signature "$pkg"
+            sudo installer -pkg "$pkg" -target /
+          done < "$RUNNER_TEMP/packages"
+          bin=/Library/Frameworks/R.framework/Resources/bin
+          expected=$(sed -nE '1s|.*/R-([0-9.]+)-arm64.pkg|\1|p' "$RUNNER_TEMP/packages")
+          "$bin/Rscript" --vanilla -e 'stopifnot(as.character(getRversion()) == commandArgs(TRUE)[1])' "$expected"
+          mkdir -p "$RUNNER_TEMP/R-library"
+          echo "$bin" >> "$GITHUB_PATH"
+          echo "R_LIBS_USER=$RUNNER_TEMP/R-library" >> "$GITHUB_ENV"
       - name: Provide gettext headers for macOS source builds
         if: runner.os == 'macOS'
         shell: bash
