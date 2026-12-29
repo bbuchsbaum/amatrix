@@ -360,6 +360,22 @@ local({
   stopifnot(identical(class(ch), class(Matrix::chol(a))),
             isTRUE(all.equal(ch, Matrix::chol(a), tolerance = 1e-10)),
             identical(amatrix_materialize_host(am_lu_factor(x)), Matrix::lu(a)))
+  # Pass factors created outside the block to this release's methods.
+  # Some Matrix releases lack a determinant method for one or more of them.
+  inspect <- with_amatrix(keep_classes = TRUE, code = {
+    function(f) list(dim(f), dimnames(f), nrow(f), ncol(f), length(f),
+                     observe(determinant(f, logarithm = TRUE)))
+  })
+  reference <- inspect
+  environment(reference) <- environment()
+  for (f in list(am_chol_factor(x), am_lu_factor(x), am_qr(x),
+                 am_qr(adgCMatrix(a, mode = "exact")))) {
+    stopifnot(identical(inspect(f), reference(amatrix_materialize_host(f))))
+  }
+  f <- am_chol_factor(x)
+  stopifnot(identical(with_amatrix(keep_classes = TRUE, code = {
+    list(diag(f), rowSums(f), isTriangular(object = f, upper = TRUE))
+  }), list(diag(ch), rowSums(ch), isTriangular(object = ch, upper = TRUE))))
 })
 message("Specialized factor classes, options and diagnostics matched Matrix")
 

@@ -51,6 +51,7 @@
         value <- .Call(am_matrix_diagonal, x, names)
         if (!is.null(value)) return(value)
       }
+      x <- .amatrix_plain_factor(x)
       if (missing(names)) Matrix::diag(x, ...) else Matrix::diag(x, ..., names = names)
     },
     t = function(x) {
@@ -176,17 +177,69 @@
         value <- .Call(am_matrix_read, x)
         if (!is.null(value)) return(value)
       }
-      Matrix::as.matrix(x, ...)
+      Matrix::as.matrix(.amatrix_plain_factor(x), ...)
     }
   )
+  # A factor created outside this scope can still be an amChol, amLU
+  # or amQR. Bind only the functions available in this installation.
+  metadata <- c("dim", "dimnames", "nrow", "ncol", "NROW", "NCOL",
+                "length", "rownames", "colnames")
+  consumers <- c("det", "determinant", "rcond", "norm", "rankMatrix", "nnzero",
+                 "isDiagonal", "isSymmetric", "isTriangular", "as.array",
+                 "is.na", "is.finite", "is.infinite", "is.nan", "anyNA")
+  api <- getNamespaceExports("Matrix")
+  for (name in c(metadata, consumers)) {
+    generic <- if (name %in% api) getExportedValue("Matrix", name) else baseenv()[[name]]
+    if (!is.function(generic)) next
+    original[[name]] <- generic
+    local[[name]] <- if (name %in% metadata) .amatrix_factor_metadata(generic, name) else
+      .amatrix_factor_consumer(generic, name)
+  }
   # Newer Matrix releases split expand into separate single- and
   # multi-component helpers. Consult the version loaded in this session.
-  for (name in intersect(c("expand", "expand1", "expand2"), getNamespaceExports("Matrix"))) {
+  for (name in intersect(c("expand", "expand1", "expand2"), api)) {
     original[[name]] <- getExportedValue("Matrix", name)
     local[[name]] <- .amatrix_expand_helper(original[[name]])
   }
   list(original = original[names(local)], local = local,
        symbols = lapply(names(local), as.name), preferred = route$preferred, route = route)
+}
+
+# Only convert a retained factor. In particular, leave device-resident
+# matrices alone when the requested operation already has an S4 method.
+.amatrix_plain_factor <- function(x) {
+  if (inherits(x, c("amChol", "amLU", "amQR"))) amatrix_materialize_host(x) else x
+}
+
+.amatrix_factor_consumer <- function(generic, name) {
+  force(generic)
+  if (name %in% c("isDiagonal", "isSymmetric", "isTriangular"))
+    return(function(object, ...) generic(.amatrix_plain_factor(object), ...))
+  function(x, ...) generic(.amatrix_plain_factor(x), ...)
+}
+
+.amatrix_factor_metadata <- function(generic, name) {
+  force(generic)
+  labels <- name == "dimnames"
+  needs_length <- name %in% c("length", "NROW", "NCOL")
+  function(x, ...) {
+    if (inherits(x, "amChol")) {
+      # The resident wrapper knows both axes, even before its first read.
+      x <- if (!length(x@factor) && inherits(x@factor_obj, "aMatrix")) x@factor_obj else x@factor
+      if (labels) return(dimnames(x) %||% list(NULL, NULL))
+    } else if (inherits(x, "amLU")) {
+      # Do not reconstruct an absent LU just to recover the dimensions.
+      # Use the stored class even for unlabelled factors. Matrix 1.5
+      # returns NULL for dimnames(denseLU) and reports length one.
+      x <- if (is.null(x@lu)) x@A else .amatrix_lu_host(x)
+    } else if (inherits(x, "amQR")) {
+      # Matrix's sparseQR has axes. A dense qr is a list without dim,
+      # even though dim.amDenseQR reports the source matrix dimensions.
+      x <- if (identical(x$representation, "base_qr")) .amatrix_unwrap_qr(x) else
+        if (needs_length) .amatrix_qr_host(x) else x$state$factor
+    }
+    generic(x, ...)
+  }
 }
 
 .amatrix_expand_helper <- function(generic) {
@@ -206,6 +259,10 @@
   # An outer block's amatrix functions yield to the inner policy. Never
   # inspect or evaluate the contents of an arbitrary caller's closure.
   if (!is.function(fn)) return(FALSE)
+  # The aTransposeView methods create package-local S4 generics. An
+  # ordinary script sees base's closures for the same two functions.
+  if ((name == "nrow" && identical(fn, nrow)) ||
+      (name == "ncol" && identical(fn, ncol))) return(TRUE)
   for (template in as.list(.amatrix_state$matrix_scopes)) {
     if (identical(fn, template$local[[name]])) return(TRUE)
   }
@@ -236,6 +293,7 @@
       }
       if (!is.null(value)) return(value)
     }
+    x <- .amatrix_plain_factor(x)
     if (missing(na.rm)) generic(x, ...) else generic(x, na.rm = na.rm, ...)
   }
 }
