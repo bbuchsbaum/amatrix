@@ -83,8 +83,10 @@ test_that("calibration gates cold path but not resident reuse", {
       y <- diag(4L)
 
       cold_plan <- amatrix_backend_plan(x, "matmul", y = y)
+      expect_identical(amatrix:::.amatrix_backend_for(x, "matmul", y)$name, cold_plan$chosen)
       resident_x <- amatrix_bind_resident(x, backend = "planning_invariant_backend")
       resident_plan <- amatrix_backend_plan(resident_x, "matmul", y = y)
+      expect_identical(amatrix:::.amatrix_backend_for(resident_x, "matmul", y)$name, resident_plan$chosen)
 
       expect_identical(cold_plan$chosen, "cpu")
       expect_identical(cold_plan$chosen_path, "cold")

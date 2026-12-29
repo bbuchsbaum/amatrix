@@ -404,10 +404,10 @@
   }
 
   if (inherits(value, "adgCMatrix") && is.function(backend$sparse_resident_store)) {
-    current_backend <- .amatrix_live_resident_backend(value)
-    resident_key <- .amatrix_resident_key(value, backend = backend_name)
-    if (!is.null(resident_key) && isTRUE(backend$sparse_resident_has(resident_key))) {
-      return(list(key = resident_key, temporary = FALSE, tracked = TRUE, sparse = TRUE))
+    entry <- .amatrix_live_resident_entry(value)
+    current_backend <- entry$backend
+    if (identical(current_backend, backend_name) && isTRUE(entry$sparse)) {
+      return(list(key = entry$resident_key, temporary = FALSE, tracked = TRUE, sparse = TRUE))
     }
     if (!isTRUE(promote_amatrix)) {
       return(NULL)
@@ -457,10 +457,10 @@
   }
 
   if (inherits(value, "adgeMatrix")) {
-    current_backend <- .amatrix_live_resident_backend(value)
-    resident_key <- .amatrix_resident_key(value, backend = backend_name)
-    if (!is.null(resident_key) && isTRUE(backend$resident_has(resident_key))) {
-      return(list(key = resident_key, temporary = FALSE, tracked = TRUE))
+    entry <- .amatrix_live_resident_entry(value)
+    current_backend <- entry$backend
+    if (identical(current_backend, backend_name) && !isTRUE(entry$sparse)) {
+      return(list(key = entry$resident_key, temporary = FALSE, tracked = TRUE))
     }
     if (!isTRUE(promote_amatrix)) {
       return(NULL)
@@ -537,7 +537,12 @@
 }
 
 .amatrix_cleanup_temp_resident_safe <- function(args, backend_name) {
-  try(.amatrix_cleanup_temp_resident(args, backend_name), silent = TRUE)
+  for (arg in args) {
+    if (isTRUE(arg$temporary)) {
+      try(.amatrix_cleanup_temp_resident(args, backend_name), silent = TRUE)
+      break
+    }
+  }
   invisible(NULL)
 }
 

@@ -539,8 +539,8 @@ with_amatrix <- function(policy = NULL, precision = NULL, code, wrap = FALSE) {
   })
 )
 
-.amatrix_backend_preference <- function(x, op = NULL) {
-  pinned_backend <- .amatrix_live_resident_backend(x)
+.amatrix_backend_preference <- function(x, op = NULL,
+                                        pinned_backend = .amatrix_live_resident_backend(x)) {
   explicit_policy <- nzchar(x@policy) && !identical(x@policy, "auto")
   force_cpu <- explicit_policy && identical(x@policy, "cpu")
   preferred_candidates <- function(...) {

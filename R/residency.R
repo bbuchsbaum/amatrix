@@ -301,7 +301,7 @@
   entry$backend
 }
 
-.amatrix_live_resident_backend <- function(x) {
+.amatrix_live_resident_entry <- function(x) {
   entry <- .amatrix_resident_entry(x)
   if (is.null(entry)) {
     return(NULL)
@@ -313,7 +313,11 @@
     return(NULL)
   }
 
-  entry$backend
+  entry
+}
+
+.amatrix_live_resident_backend <- function(x) {
+  .amatrix_live_resident_entry(x)$backend
 }
 
 .amatrix_resident_key <- function(x, backend = NULL) {
@@ -330,8 +334,9 @@
 }
 
 .amatrix_backend_residency_capable <- function(backend) {
-  required <- c("resident_store", "resident_has", "resident_drop")
-  all(vapply(required, function(field) is.function(backend[[field]]), logical(1)))
+  is.function(backend[["resident_store"]]) &&
+    is.function(backend[["resident_has"]]) &&
+    is.function(backend[["resident_drop"]])
 }
 
 .amatrix_backend_has_resident_key <- function(backend, resident_key, sparse = FALSE) {
