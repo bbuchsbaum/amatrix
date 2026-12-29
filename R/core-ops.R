@@ -59,6 +59,8 @@ am_tcrossprod <- function(x, y = NULL, ...) {
   if (...length()) {
     return(Matrix::rowSums(amatrix_materialize_host(x), na.rm = na.rm, dims = dims, ...))
   }
+  # Matrix's dgeMatrix methods never force the dims promise.
+  if (inherits(x, "adgeMatrix")) dims <- 1L
   value <- .Call(am_margin_options, .amatrix_state, x, 0L, na.rm, dims)
   if (!is.null(value)) return(value)
   .am_rowsums_impl(x, na.rm, dims)
@@ -69,6 +71,7 @@ am_tcrossprod <- function(x, y = NULL, ...) {
   if (...length()) {
     return(Matrix::colSums(amatrix_materialize_host(x), na.rm = na.rm, dims = dims, ...))
   }
+  if (inherits(x, "adgeMatrix")) dims <- 1L
   value <- .Call(am_margin_options, .amatrix_state, x, 1L, na.rm, dims)
   if (!is.null(value)) return(value)
   .am_colsums_impl(x, na.rm, dims)

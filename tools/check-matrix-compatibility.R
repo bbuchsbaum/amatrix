@@ -271,6 +271,23 @@ local({
   a <- new("dgeMatrix", Dim = c(2L, 2L), x = c(4, 2, 1, 5),
            Dimnames = list(rows = c("u", "v"), cols = c("a", "b")))
   x <- adgeMatrix(a, mode = "exact")
+  for (op in list(crossprod, tcrossprod)) {
+    for (result in list(op(x, a), op(a, x))) {
+      stopifnot(is(result, "adgeMatrix"))
+      compare(result, op(a, a))
+    }
+  }
+  # Dense methods ignore dims, but the rules for extra arguments and
+  # non-logical na.rm flags have changed between releases.
+  outcome <- function(expr) tryCatch(expr, error = function(e) "error")
+  missing <- a
+  missing@x[1L] <- NA_real_
+  wrapped <- adgeMatrix(missing, mode = "exact")
+  for (f in list(rowSums, colSums, rowMeans, colMeans)) {
+    stopifnot(identical(f(x, dims = stop("forced dims")), f(a)),
+              identical(outcome(f(x, ignored = TRUE)), outcome(f(a, ignored = TRUE))),
+              identical(outcome(f(wrapped, 1L)), outcome(f(missing, 1L))))
+  }
   b <- matrix(1:4, 2L, dimnames = list(index = c("u", "v"), out = c("X", "Y")))
   for (v in list(1:2, c(first = 1, second = 2))) compare(v %*% x, v %*% a)
   for (v in list(1:2, c(first = 1, second = 2), c(first = TRUE, second = FALSE))) {

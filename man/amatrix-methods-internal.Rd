@@ -102,6 +102,7 @@
 \alias{crossprod,adgeMatrix,adgeMatrix-method}
 \alias{crossprod,adgeMatrix,CsparseMatrix-method}
 \alias{crossprod,adgeMatrix,denseMatrix-method}
+\alias{crossprod,adgeMatrix,dgeMatrix-method}
 \alias{crossprod,adgeMatrix,matrix-method}
 \alias{crossprod,adgeMatrix,vector-method}
 \alias{diag,aTransposeView-method}
@@ -128,6 +129,7 @@
 \alias{tcrossprod,adgeMatrix,adgeMatrix-method}
 \alias{tcrossprod,adgeMatrix,CsparseMatrix-method}
 \alias{tcrossprod,adgeMatrix,denseMatrix-method}
+\alias{tcrossprod,adgeMatrix,dgeMatrix-method}
 \alias{tcrossprod,adgeMatrix,matrix-method}
 \alias{tcrossprod,adgeMatrix,vector-method}
 \alias{dim<-,adgCMatrix-method}

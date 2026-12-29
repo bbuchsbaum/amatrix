@@ -106,6 +106,7 @@
 #'   crossprod,adgeMatrix,adgeMatrix-method
 #'   crossprod,adgeMatrix,CsparseMatrix-method
 #'   crossprod,adgeMatrix,denseMatrix-method
+#'   crossprod,adgeMatrix,dgeMatrix-method
 #'   crossprod,adgeMatrix,matrix-method
 #'   crossprod,adgeMatrix,vector-method
 #'   diag,aTransposeView-method
@@ -132,6 +133,7 @@
 #'   tcrossprod,adgeMatrix,adgeMatrix-method
 #'   tcrossprod,adgeMatrix,CsparseMatrix-method
 #'   tcrossprod,adgeMatrix,denseMatrix-method
+#'   tcrossprod,adgeMatrix,dgeMatrix-method
 #'   tcrossprod,adgeMatrix,matrix-method
 #'   tcrossprod,adgeMatrix,vector-method
 #'   dim<-,adgCMatrix-method

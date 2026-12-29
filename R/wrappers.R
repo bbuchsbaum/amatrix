@@ -2081,7 +2081,9 @@ am_rowmeans <- function(x, na.rm = FALSE) {
     return(Matrix::rowMeans(amatrix_materialize_host(x), na.rm = na.rm))
   }
   if (inherits(x, "adgeMatrix")) {
-    if (isTRUE(na.rm) || !ncol(x)) {
+    # Older Matrix accepts some non-logical flags as TRUE. Only divide
+    # by the full dimension when the flag really is FALSE.
+    if (!identical(na.rm, FALSE) || !ncol(x)) {
       return(Matrix::rowMeans(amatrix_materialize_host(x), na.rm = na.rm))
     }
     return(am_rowsums(x, na.rm = na.rm) / ncol(x))
@@ -2104,7 +2106,7 @@ am_colmeans <- function(x, na.rm = FALSE) {
     return(Matrix::colMeans(amatrix_materialize_host(x), na.rm = na.rm))
   }
   if (inherits(x, "adgeMatrix")) {
-    if (isTRUE(na.rm) || !nrow(x)) {
+    if (!identical(na.rm, FALSE) || !nrow(x)) {
       return(Matrix::colMeans(amatrix_materialize_host(x), na.rm = na.rm))
     }
     return(am_colsums(x, na.rm = na.rm) / nrow(x))

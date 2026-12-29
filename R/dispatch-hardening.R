@@ -247,7 +247,9 @@ for (.cls in c("adgeMatrix", "adgCMatrix")) {
   setMethod("tcrossprod", signature(x = .cls, y = "vector"), am_tcrossprod)
 }
 
-for (.ycls in c("matrix", "denseMatrix", "CsparseMatrix", "adgeMatrix", "adgCMatrix")) {
+# Early Matrix releases have an exact dgeMatrix,dgeMatrix method, which
+# can win over adgeMatrix,denseMatrix even with a wrapped left operand.
+for (.ycls in c("matrix", "denseMatrix", "dgeMatrix", "CsparseMatrix", "adgeMatrix", "adgCMatrix")) {
   setMethod("crossprod", signature(x = "adgeMatrix", y = .ycls), am_crossprod)
   setMethod("tcrossprod", signature(x = "adgeMatrix", y = .ycls), am_tcrossprod)
 }
