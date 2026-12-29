@@ -41,6 +41,7 @@
     qr = function(x, ...) {
       if (!...length()) {
         value <- .Call(am_matrix_qr, .amatrix_state, x)
+        if (is.function(value)) return(value(x))
         if (!is.null(value)) return(value)
       }
       Matrix::qr(x, ...)

@@ -1018,12 +1018,13 @@ SEXP am_matrix_solve(SEXP state, SEXP x, SEXP y, SEXP route) {
 }
 
 /* Keep the installed Matrix method in charge of column ordering,
- * structural deficiency warnings and its sparse factor cache. */
+ * structural deficiency warnings and its sparse factor cache. Let the
+ * caller invoke it directly without allocating a call and quoting x. */
 SEXP am_matrix_qr(SEXP state, SEXP x) {
     if (!Rf_isS4(x)) return R_NilValue;
     SEXP cls = Rf_getAttrib(x, R_ClassSymbol);
     if (string_value(cls) == cls_dgc && string_is(Rf_getAttrib(cls, s_package), "Matrix"))
-        return call_matrix_handler(binding(state, s_sparse_qr), x);
+        return binding(state, s_sparse_qr);
     return am_qr_factor(x);
 }
 
@@ -1209,6 +1210,28 @@ static inline void scale_values(double *restrict out, const double *u, R_xlen_t 
     for (; i < len; ++i) out[i] = u[i] * s;
 }
 
+/* Branch outside the scalar tail too. Keep true division in both orders
+ * to preserve rounding, signed zeros, missing values and infinities. */
+static inline void divide_values(double *restrict out, const double *u, R_xlen_t len,
+                                 double s, int reverse) {
+    R_xlen_t i = 0;
+#if defined(__x86_64__) && defined(__SSE2__)
+    const __m128d factor = _mm_set1_pd(s);
+    if (reverse) {
+        for (; i <= len - 2; i += 2)
+            _mm_storeu_pd(out + i, _mm_div_pd(factor, _mm_loadu_pd(u + i)));
+    } else {
+        for (; i <= len - 2; i += 2)
+            _mm_storeu_pd(out + i, _mm_div_pd(_mm_loadu_pd(u + i), factor));
+    }
+#endif
+    if (reverse) {
+        for (; i < len; ++i) out[i] = s / u[i];
+    } else {
+        for (; i < len; ++i) out[i] = u[i] / s;
+    }
+}
+
 static inline void arithmetic(double *restrict out, const double *u, const double *v,
                               R_xlen_t len, char op, double s, int reverse) {
     if (v) {
@@ -1223,7 +1246,7 @@ static inline void arithmetic(double *restrict out, const double *u, const doubl
         case '+': for (R_xlen_t i = 0; i < len; ++i) out[i] = u[i] + s; break;
         case '*': scale_values(out, u, len, s); break;
         case '-': for (R_xlen_t i = 0; i < len; ++i) out[i] = reverse ? s - u[i] : u[i] - s; break;
-        case '/': for (R_xlen_t i = 0; i < len; ++i) out[i] = reverse ? s / u[i] : u[i] / s; break;
+        case '/': divide_values(out, u, len, s, reverse); break;
         }
     }
 }
@@ -1285,9 +1308,9 @@ static SEXP cpu_arith(SEXP state, SEXP x, SEXP y, SEXP op, SEXP route) {
      * The workers only visit disjoint ranges of plain doubles. */
     int workers = 1;
     if (len >= 1048576) workers = am_cpu_workers(4);
-#if defined(__linux__) || defined(_WIN64)
-    /* Two OpenMP workers for intermediate lengths. On Apple platforms
-     * dispatch can cost more than a single pass over 2 MiB. */
+#if defined(__linux__)
+    /* A second worker paid off for 2 MiB inputs on Linux. On Windows
+     * and macOS startup can dominate this single memory pass. */
     else if (len >= 262144) workers = am_cpu_workers(2);
 #endif
     if (workers == 1) {

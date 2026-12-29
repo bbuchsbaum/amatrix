@@ -10,6 +10,9 @@ test_that("scalar products preserve special values across vector and worker boun
       expect_identical(actual, expected)
       expect_identical(1 / actual, 1 / expected)
       expect_identical((s * wrapped)@x, expected)
+      expect_identical((s / wrapped)@x, (s / x)@x)
+      expect_identical((wrapped / s)@x, (x / s)@x)
+      expect_identical(1 / (wrapped / s)@x, 1 / (x / s)@x)
     }
   }
 })
