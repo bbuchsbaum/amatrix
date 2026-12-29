@@ -29,7 +29,7 @@
 #define DECLARE(name) static SEXP s_##name;
 AM_SYMBOLS(DECLARE)
 
-static SEXP cls_dense, cls_sparse, name_cpu, name_auto;
+static SEXP cls_dense, cls_sparse, cls_dge, cls_dgc, name_cpu, name_auto;
 static SEXP opt_min_elements, opt_blas, opt_cache_lu;
 
 void am_cpu_init(void) {
@@ -39,6 +39,8 @@ void am_cpu_init(void) {
 #undef INSTALL
     cls_dense = PRINTNAME(Rf_install("adgeMatrix"));
     cls_sparse = PRINTNAME(Rf_install("adgCMatrix"));
+    cls_dge = PRINTNAME(Rf_install("dgeMatrix"));
+    cls_dgc = PRINTNAME(Rf_install("dgCMatrix"));
     name_cpu = PRINTNAME(s_cpu);
     name_auto = PRINTNAME(s_auto);
     opt_min_elements = Rf_install("amatrix.uncalibrated_min_elements");
@@ -131,14 +133,22 @@ static int sparse_cpu(SEXP rule, SEXP obj, SEXP op, SEXP y) {
  * more detailed transfer estimate to the R planner. */
 static int wide_sparse_product(SEXP state, SEXP sparse, SEXP dense, SEXP op, int right) {
     if ((op != s_matmul && op != s_crossprod && op != s_tcrossprod) ||
-        !Rf_isS4(dense) ||
-        binding(Rf_getAttrib(sparse, s_finalizer_env), s_auto_spmm) == R_NilValue ||
-        !Rf_inherits(dense, "adgeMatrix")) return 0;
-    SEXP limits = binding(state, s_auto_spmm), dim = Rf_getAttrib(dense, s_Dim);
+        dense == R_NilValue) return 0;
+    SEXP policy = Rf_getAttrib(sparse, s_finalizer_env);
+    if (policy == R_NilValue) policy = Rf_getAttrib(dense, s_finalizer_env);
+    if (binding(policy, s_auto_spmm) == R_NilValue) return 0;
+    SEXP dim;
+    if (Rf_isS4(dense)) {
+        SEXP cls = string_value(Rf_getAttrib(dense, R_ClassSymbol));
+        if (cls != cls_dense && cls != cls_dge) return 0;
+        dim = Rf_getAttrib(dense, s_Dim);
+    } else dim = Rf_getAttrib(dense, R_DimSymbol);
+    SEXP limits = binding(state, s_auto_spmm);
     if (TYPEOF(limits) != INTSXP || XLENGTH(limits) < 2 ||
         TYPEOF(dim) != INTSXP || XLENGTH(dim) != 2) return 0;
     int axis = right ? (op == s_crossprod) : (op != s_tcrossprod);
-    return INTEGER(dim)[axis] >= INTEGER(limits)[right && XLENGTH(limits) >= 3 ? 2 : 1];
+    return INTEGER(dim)[axis] >= INTEGER(limits)[right && XLENGTH(limits) >= 3 ? 2 : 1] &&
+           XLENGTH(Rf_getAttrib(sparse, s_x)) >= INTEGER(limits)[0];
 }
 
 static int same_cold_shape(SEXP shape, SEXP x, SEXP y) {
@@ -245,8 +255,12 @@ static int builtin_cpu(SEXP state, SEXP obj, SEXP op, SEXP y, const am_view *a) 
     /* Even a copy of an object can have a live binding under its id. */
     SEXP generation = binding(state, s_residency_generation);
     if (generation != R_NilValue) {
-        if (TYPEOF(generation) != ENVSXP || !host_only(state, obj, generation) ||
-            (obj != y && Rf_isS4(y) && !host_only(state, y, generation))) return 0;
+        if (TYPEOF(generation) != ENVSXP || !host_only(state, obj, generation)) return 0;
+        if (obj != y && Rf_isS4(y)) {
+            SEXP cls = string_value(Rf_getAttrib(y, R_ClassSymbol));
+            if (cls != cls_dge && cls != cls_dgc && !host_only(state, y, generation))
+                return 0;
+        }
     }
     /* Host reads and column extraction have no device implementation. */
     if (a == NULL) return 1;
@@ -254,11 +268,15 @@ static int builtin_cpu(SEXP state, SEXP obj, SEXP op, SEXP y, const am_view *a) 
     if (string_value(preferred) == name_cpu) return 1;
     SEXP policy = Rf_getAttrib(obj, s_policy);
     if (string_value(policy) == name_cpu) return 1;
-    if (a->p == R_NilValue && y != R_NilValue && Rf_inherits(y, "adgCMatrix")) {
-        if (wide_sparse_product(state, y, obj, op, 1)) return 0;
-        SEXP rule = cold_support(state, registry, Rf_getAttrib(y, s_preferred_backend),
-                                 Rf_getAttrib(y, s_policy));
-        return sparse_cpu(rule, y, op, obj);
+    if (a->p == R_NilValue && Rf_isS4(y)) {
+        SEXP cls = string_value(Rf_getAttrib(y, R_ClassSymbol));
+        if (cls == cls_sparse || cls == cls_dgc) {
+            if (wide_sparse_product(state, y, obj, op, 1)) return 0;
+            SEXP rule = cls == cls_dgc ? cold_support(state, registry, preferred, policy) :
+                cold_support(state, registry, Rf_getAttrib(y, s_preferred_backend),
+                             Rf_getAttrib(y, s_policy));
+            return sparse_cpu(rule, y, op, obj);
+        }
     }
     SEXP rule = cold_support(state, registry, preferred, policy);
     if (a->p != R_NilValue) {
@@ -270,20 +288,7 @@ static int builtin_cpu(SEXP state, SEXP obj, SEXP op, SEXP y, const am_view *a) 
 
 /* Do not trust slot lengths, even on S4 objects. All compressed indices
  * are checked before they can be used as addresses. */
-static int view(SEXP obj, am_view *v) {
-    if (!Rf_isS4(obj)) return 0;
-    SEXP cls = string_value(Rf_getAttrib(obj, R_ClassSymbol));
-    int sparse = cls == cls_sparse;
-    if (!sparse && cls != cls_dense) return 0;
-    SEXP env = Rf_getAttrib(obj, s_finalizer_env);
-    if (TYPEOF(env) != ENVSXP ||
-        (R_existsVarInFrame(env, s_host_deferred) && binding(env, s_host_deferred) != R_NilValue)) return 0;
-    /* Eviction or deserialization can leave a stale slot even when the
-     * registry is empty. Only the materializer may resolve a device write. */
-    if (R_existsVarInFrame(env, s_cache_state)) {
-        SEXP cache = binding(env, s_cache_state);
-        if (cache != R_NilValue && Rf_asLogical(binding(cache, s_modified)) == TRUE) return 0;
-    }
+static inline int matrix_slots(SEXP obj, am_view *v, int sparse) {
     v->dim = Rf_getAttrib(obj, s_Dim);
     v->names = Rf_getAttrib(obj, s_Dimnames);
     v->data = Rf_getAttrib(obj, s_x);
@@ -304,6 +309,68 @@ static int view(SEXP obj, am_view *v) {
         XLENGTH(v->i) > INT_MAX) return 0;
     const int *p = INTEGER(v->p);
     return p[0] == 0 && p[v->nc] == XLENGTH(v->i);
+}
+
+static int view(SEXP obj, am_view *v) {
+    if (!Rf_isS4(obj)) return 0;
+    SEXP cls = string_value(Rf_getAttrib(obj, R_ClassSymbol));
+    int sparse = cls == cls_sparse;
+    if (!sparse && cls != cls_dense) return 0;
+    SEXP env = Rf_getAttrib(obj, s_finalizer_env);
+    if (TYPEOF(env) != ENVSXP ||
+        (R_existsVarInFrame(env, s_host_deferred) && binding(env, s_host_deferred) != R_NilValue)) return 0;
+    /* Eviction or deserialization can leave a stale slot even when the
+     * registry is empty. Only the materializer may resolve a device write. */
+    if (R_existsVarInFrame(env, s_cache_state)) {
+        SEXP cache = binding(env, s_cache_state);
+        if (cache != R_NilValue && Rf_asLogical(binding(cache, s_modified)) == TRUE) return 0;
+    }
+    return matrix_slots(obj, v, sparse);
+}
+
+/* Only exact double general-storage classes may bypass coercion. Shape
+ * and storage are checked as for wrappers. No pointer survives the call.
+ * Ambiguous outer products and release-specific promotions stay in R. */
+static int plain_operand(SEXP x, am_view *v, int row, int vector) {
+    if (Rf_isS4(x)) {
+        SEXP cls = string_value(Rf_getAttrib(x, R_ClassSymbol));
+        if (cls != cls_dge && cls != cls_dgc) return 0;
+        return matrix_slots(x, v, cls == cls_dgc);
+    }
+    if (Rf_isObject(x) ||
+        (TYPEOF(x) != REALSXP && TYPEOF(x) != INTSXP && TYPEOF(x) != LGLSXP)) return 0;
+    SEXP dim = Rf_getAttrib(x, R_DimSymbol);
+    if (dim == R_NilValue) {
+        if (!vector || XLENGTH(x) > INT_MAX) return 0;
+        int len = (int)XLENGTH(x);
+        *v = (am_view) {row ? 1 : len, row ? len : 1, x, R_NilValue, R_NilValue,
+                        R_NilValue, R_NilValue};
+        return 1;
+    }
+    SEXP dn = Rf_getAttrib(x, R_DimNamesSymbol);
+    if (TYPEOF(dim) != INTSXP || XLENGTH(dim) != 2 ||
+        (dn != R_NilValue && (TYPEOF(dn) != VECSXP || XLENGTH(dn) != 2))) return 0;
+    int m = INTEGER(dim)[0], n = INTEGER(dim)[1];
+    if (m < 0 || n < 0 || (double)m * n != XLENGTH(x)) return 0;
+    *v = (am_view) {m, n, x, dim, dn, R_NilValue, R_NilValue};
+    return 1;
+}
+
+/* An ordinary left operand would inherit the right wrapper's policy.
+ * Use the left shape for a dense kernel, or the sparse operand's own
+ * support limits when the planner would transpose a dense × sparse
+ * product. Large or uncertain shapes go to the ordinary planner. */
+static int plain_left_cpu(SEXP state, SEXP x, SEXP y, SEXP op,
+                          const am_view *a, const am_view *b) {
+    if (!builtin_cpu(state, y, op, R_NilValue, NULL)) return 0;
+    if (cpu_first(y)) return 1;
+    SEXP rule = cold_support(state, binding(state, s_backends),
+                             Rf_getAttrib(y, s_preferred_backend), Rf_getAttrib(y, s_policy));
+    if (a->p != R_NilValue)
+        return !wide_sparse_product(state, x, y, op, 0) && sparse_cpu(rule, x, op, y);
+    if (b->p != R_NilValue)
+        return !wide_sparse_product(state, y, x, op, 1) && sparse_cpu(rule, y, op, x);
+    return dense_cpu(rule, op, a);
 }
 
 int am_valid_csc(const am_view *v) {
@@ -381,9 +448,10 @@ static SEXP wrap(SEXP state, SEXP data, SEXP dim, SEXP names, SEXP i, SEXP p,
 }
 
 SEXP am_cpu_wrap(SEXP state, SEXP from, SEXP data, SEXP dim, SEXP names, SEXP i, SEXP p) {
-    SEXP ans = PROTECT(wrap(state, data, dim, names, i, p, Rf_getAttrib(from, s_preferred_backend),
+    SEXP preferred = Rf_getAttrib(from, s_preferred_backend);
+    SEXP ans = PROTECT(wrap(state, data, dim, names, i, p, preferred,
                             Rf_getAttrib(from, s_policy), Rf_getAttrib(from, s_precision), R_NilValue));
-    if (p != R_NilValue && ans != R_NilValue) {
+    if (ans != R_NilValue && (p != R_NilValue || string_value(preferred) != name_cpu)) {
         SEXP automatic = binding(Rf_getAttrib(from, s_finalizer_env), s_auto_spmm);
         if (automatic != R_NilValue)
             Rf_defineVar(s_auto_spmm, automatic, Rf_getAttrib(ans, s_finalizer_env));
@@ -658,12 +726,24 @@ static SEXP cpu_product(SEXP state, SEXP x, SEXP y, SEXP op, int planned) {
     SEXP ops[] = {s_matmul, s_crossprod, s_tcrossprod, s_crossprod};
     /* After a CPU decision skip only accelerator selection. The registry,
      * health, residency and all input validation still apply. */
-    if (kind < 0 || kind > 3 || !view(x, &a) ||
-        !builtin_cpu(state, x, ops[kind], y, planned ? NULL : &a)) return R_NilValue;
+    if (kind < 0 || kind > 3) return R_NilValue;
+    SEXP from = x;
+    int ordinary_left = !view(x, &a);
+    if (ordinary_left) {
+        /* Only the wrapped argument has a registry entry or policy.
+         * Never take over a call on two ordinary Matrix objects. */
+        if (kind == 3 || !view(y, &b) || !plain_operand(x, &a, kind != 1, 1) ||
+            !plain_left_cpu(state, x, y, ops[kind], &a, &b)) return R_NilValue;
+        from = y;
+    } else if (!builtin_cpu(state, x, ops[kind], y, planned ? NULL : &a)) {
+        return R_NilValue;
+    }
     int left = kind == 3, ta = kind == 1 || left, tb = kind == 2;
     int m = ta ? a.nc : a.nr, k = ta ? a.nr : a.nc;
     int self = y == R_NilValue;
-    if (self) {
+    if (ordinary_left) {
+        if (k != (tb ? b.nc : b.nr)) return R_NilValue;
+    } else if (self) {
         if (!kind || left) return R_NilValue;
         b = a;
     } else if ((!kind || left) && TYPEOF(y) == REALSXP && !Rf_isObject(y) &&
@@ -672,27 +752,35 @@ static SEXP cpu_product(SEXP state, SEXP x, SEXP y, SEXP op, int planned) {
     } else {
         if (left) return R_NilValue;
         if (x == y) b = a;
-        else if (!Rf_isS4(y) || !view(y, &b)) return R_NilValue;
-        /* Dense x sparse is normally lowered using the RHS policy. Do
-         * not silently retarget it or inherit different precision. */
-        if (a.p == R_NilValue && b.p != R_NilValue && !(cpu_first(x) && cpu_first(y)) &&
+        else if (!view(y, &b)) {
+            if (!plain_operand(y, &b, 0, kind != 2)) return R_NilValue;
+        } else if (a.p == R_NilValue && b.p != R_NilValue && !(cpu_first(x) && cpu_first(y)) &&
             (!R_compute_identical(Rf_getAttrib(x, s_preferred_backend), Rf_getAttrib(y, s_preferred_backend), 0) ||
              !R_compute_identical(Rf_getAttrib(x, s_policy), Rf_getAttrib(y, s_policy), 0) ||
-             !R_compute_identical(Rf_getAttrib(x, s_precision), Rf_getAttrib(y, s_precision), 0)))
+             !R_compute_identical(Rf_getAttrib(x, s_precision), Rf_getAttrib(y, s_precision), 0))) {
+            /* Lowering to the sparse RHS must preserve its own policy. */
             return R_NilValue;
+        }
         if (k != (tb ? b.nc : b.nr)) return R_NilValue;
     }
     int n = self ? m : (tb ? b.nr : b.nc);
     int sparse = a.p != R_NilValue || b.p != R_NilValue;
-    if (sparse && (left || (kind && !self && a.p != R_NilValue && b.p != R_NilValue)))
-        return R_NilValue;
+    if (sparse && left) return R_NilValue;
     if ((double) m * n > R_XLEN_T_MAX) return R_NilValue;
+    /* At most one input is ordinary. Convert its integer or logical
+     * values only after shape checks and a confirmed CPU decision. */
+    int converted = 0;
+    if (TYPEOF(a.data) != REALSXP || TYPEOF(b.data) != REALSXP) {
+        am_view *plain = ordinary_left ? &a : &b;
+        plain->data = PROTECT(Rf_coerceVector(plain->data, REALSXP));
+        converted = 1;
+    }
     SEXP dims = PROTECT(left ? shape(1, m) : shape(m, n));
     SEXP dn = PROTECT(left ? margins(state, R_NilValue, 0, a.names, 1, 0) :
                              margins(state, a.names, ta, b.names, self ? ta : !tb, 0));
     if (sparse) {
-        SEXP ans = am_sparse_product(state, x, &a, &b, kind, dims, dn);
-        UNPROTECT(2);
+        SEXP ans = am_sparse_product(state, from, &a, &b, kind, self, dims, dn);
+        UNPROTECT(2 + converted);
         return ans;
     }
     SEXP data;
@@ -741,8 +829,8 @@ static SEXP cpu_product(SEXP state, SEXP x, SEXP y, SEXP op, int planned) {
             }
         } else if (m && n) memset(out, 0, (size_t) XLENGTH(data) * sizeof(double));
     }
-    SEXP ans = am_cpu_wrap(state, x, data, dims, dn, R_NilValue, R_NilValue);
-    UNPROTECT(3);
+    SEXP ans = am_cpu_wrap(state, from, data, dims, dn, R_NilValue, R_NilValue);
+    UNPROTECT(3 + converted);
     return ans;
 }
 

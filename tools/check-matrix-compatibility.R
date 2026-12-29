@@ -329,6 +329,29 @@ local({
   }
 })
 message("36 mixed sparse products matched Matrix and serial execution")
+local({
+  h <- matrix(1:16 + 0, 4L, dimnames = list(rows = letters[1:4], cols = LETTERS[1:4]))
+  s <- as(h * (h %% 3L == 1), "dgCMatrix")
+  ints <- h
+  storage.mode(ints) <- "integer"
+  for (a in list(adgeMatrix(h, mode = "exact"), adgCMatrix(s, mode = "exact"))) {
+    for (b in list(h, ints, h > 4L, as(h, "dgeMatrix"), s)) {
+      for (op in ops) for (left in c(TRUE, FALSE)) {
+        ref <- if (left) op(host(a), b) else op(b, host(a))
+        ans <- if (left) op(a, b) else op(b, a)
+        stopifnot(is(ans, "aMatrix"), validObject(ans), identical(ans@Dimnames, ref@Dimnames))
+        compare(as.matrix(ans), as.matrix(ref))
+      }
+    }
+  }
+  h[1:3] <- c(NA_real_, NaN, Inf)
+  a <- adgeMatrix(h, mode = "exact")
+  for (op in ops) {
+    compare(op(s, a), op(s, host(a)))
+    compare(op(a, s), op(host(a), s))
+  }
+})
+message("66 one-wrapped products matched Matrix, including implicit sparse zeros")
 for (dims in list(c(0L, 2L, 3L), c(3L, 0L, 2L), c(1L, 1L, 1L),
                   c(3L, 4L, 7L), c(65L, 31L, 17L), c(257L, 9L, 33L))) {
   m <- dims[1L]

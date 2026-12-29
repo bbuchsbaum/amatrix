@@ -137,6 +137,8 @@ jobs:
           done
           Rscript --vanilla tools/benchmark-matrix-mixed.R > paired/mixed.csv
           cat paired/mixed.csv
+          Rscript --vanilla tools/benchmark-matrix-mixed.R --plain > paired/plain.csv
+          cat paired/plain.csv
       - name: Save paired timings and summaries
         if: steps.time.outcome == 'success'
         uses: actions/upload-artifact@v4

@@ -971,8 +971,16 @@
   list(value = value, backend = backend_name, resident_key = out_key)
 }
 
+.amatrix_plain_csc <- function(y) {
+  isS4(y) && identical(class(y)[[1L]], "dgCMatrix")
+}
+
 .am_matmul_impl <- function(x, y) {
   x <- .amatrix_promote_arg(x)
+  if (inherits(x, "adgeMatrix") && .amatrix_plain_csc(y)) {
+    y <- .amatrix_wrap_for_rhs(y, x, "row")
+    on.exit(amatrix_release_resident(y))
+  }
   if (.amatrix_sparse_rhs_lowerable(x, y)) {
     return(.amatrix_lower_sparse_rhs_matmul(x, y))
   }
@@ -1021,6 +1029,10 @@
 }
 
 .am_crossprod_impl <- function(x, y = NULL, ...) {
+  if (inherits(x, "adgeMatrix") && .amatrix_plain_csc(y)) {
+    y <- .amatrix_wrap_for_rhs(y, x, "row")
+    on.exit(amatrix_release_resident(y))
+  }
   if (.amatrix_sparse_rhs_lowerable(x, y)) {
     return(.amatrix_lower_sparse_rhs_crossprod(x, y, ...))
   }
@@ -1069,6 +1081,10 @@
 }
 
 .am_tcrossprod_impl <- function(x, y = NULL, ...) {
+  if (inherits(x, "adgeMatrix") && .amatrix_plain_csc(y)) {
+    y <- .amatrix_wrap_for_rhs(y, x, "row")
+    on.exit(amatrix_release_resident(y))
+  }
   if (.amatrix_sparse_rhs_lowerable(x, y)) {
     return(.amatrix_lower_sparse_rhs_tcrossprod(x, y, ...))
   }

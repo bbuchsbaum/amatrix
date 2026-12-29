@@ -279,6 +279,7 @@
 #'   \code{"fast"}. Defaults to \code{amatrix_default_precision()}.
 #' @param src_id String recording the source object identifier.
 #'   Pass \code{""} (default) for new objects.
+#' @param automatic Whether the user left backend selection to amatrix.
 #'
 #' @return An \code{adgeMatrix} object with the same data as \code{x}.
 #'
@@ -288,7 +289,8 @@ new_adgeMatrix <- function(
   preferred_backend = .amatrix_default_preferred_backend(policy, precision),
   policy = amatrix_default_policy(),
   precision = amatrix_default_precision(),
-  src_id = ""
+  src_id = "",
+  automatic = missing(preferred_backend)
 ) {
   if (inherits(x, "dgeMatrix")) {
     # A fresh identity does not inherit the source's device binding. Take
@@ -296,11 +298,9 @@ new_adgeMatrix <- function(
     if (inherits(x, "adgeMatrix") && .amatrix_host_slot_stale(x)) {
       x <- amatrix_materialize_dense(x)
     }
-    return(.amatrix_from_dge(x, preferred_backend, policy, precision, src_id))
-  }
-
-  if (is.matrix(x)) {
-    return(.amatrix_new_dense(
+    obj <- .amatrix_from_dge(x, preferred_backend, policy, precision, src_id)
+  } else if (is.matrix(x)) {
+    obj <- .amatrix_new_dense(
       data = x,
       dim = dim(x),
       dimnames = base::dimnames(x),
@@ -309,20 +309,28 @@ new_adgeMatrix <- function(
       policy = policy,
       precision = precision,
       src_id = src_id
-    ))
+    )
+  } else {
+    base <- .amatrix_dense_base(x)
+    obj <- .amatrix_new_dense(
+      data = base@x,
+      dim = base@Dim,
+      dimnames = base@Dimnames,
+      factors = base@factors,
+      preferred_backend = preferred_backend,
+      policy = policy,
+      precision = precision,
+      src_id = src_id
+    )
   }
-
-  base <- .amatrix_dense_base(x)
-  .amatrix_new_dense(
-    data = base@x,
-    dim = base@Dim,
-    dimnames = base@Dimnames,
-    factors = base@factors,
-    preferred_backend = preferred_backend,
-    policy = policy,
-    precision = precision,
-    src_id = src_id
-  )
+  # A later plain CSC operand may need to inherit this preference.
+  # Explicit MLX selection must never turn into implicit Metal selection.
+  if (identical(preferred_backend, "mlx") && automatic &&
+      identical(policy, "auto") && identical(precision, "fast")) {
+    env <- obj@finalizer_env
+    env$auto_spmm <- TRUE
+  }
+  obj
 }
 
 #' Construct a deferred adgeMatrix with GPU-only storage
@@ -550,7 +558,8 @@ adgeMatrix <- function(
 ) {
   params <- .amatrix_resolve_mode(mode, backend, preferred_backend, policy, precision)
   new_adgeMatrix(x, preferred_backend = params$preferred_backend,
-                 policy = params$policy, precision = params$precision)
+                 policy = params$policy, precision = params$precision,
+                 automatic = is.null(backend) && is.null(preferred_backend))
 }
 
 #' Create a backend-aware sparse matrix
@@ -641,7 +650,8 @@ as_adgeMatrix <- function(
   }
   params <- .amatrix_resolve_mode(mode, backend, preferred_backend, policy, precision)
   new_adgeMatrix(x, preferred_backend = params$preferred_backend,
-                 policy = params$policy, precision = params$precision)
+                 policy = params$policy, precision = params$precision,
+                 automatic = is.null(backend) && is.null(preferred_backend))
 }
 
 #' Coerce an object to adgCMatrix

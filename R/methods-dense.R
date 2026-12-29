@@ -88,15 +88,8 @@ setMethod("%*%", signature(x = "numeric", y = "adgeMatrix"), function(x, y) {
 
 #' @rdname matmul-methods
 #' @aliases %*%,matrix,adgeMatrix-method
-# matrix %*% adgeMatrix: x(k×m) %*% A(m×n) = t(am_crossprod(A, t(x))) = k×n.
 #' @noRd
-setMethod("%*%", signature(x = "matrix",  y = "adgeMatrix"), function(x, y) {
-  # x(k×m) %*% y(m×n): wrap x as adgeMatrix and use the standard matmul path.
-  am_matmul(new_adgeMatrix(x,
-    preferred_backend = y@preferred_backend,
-    policy            = y@policy,
-    precision         = y@precision), y)
-})
+setMethod("%*%", signature(x = "matrix", y = "adgeMatrix"), .amatrix_left_matmul)
 
 if (!isGeneric("t")) setGeneric("t", function(x) base::t(x))
 #' @noRd

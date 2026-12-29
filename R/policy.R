@@ -407,7 +407,7 @@ with_amatrix <- function(policy = NULL, precision = NULL, code, wrap = FALSE) {
     if (isS4(x)) {
       storage <- class(x)[[1L]]
       if (storage == "dgeMatrix") {
-        values[[i]] <- .amatrix_from_dge(x, preferred, policy, precision)
+        values[[i]] <- new_adgeMatrix(x, preferred, policy, precision, automatic = TRUE)
         next
       }
       if (storage == "dgCMatrix") {
@@ -418,7 +418,7 @@ with_amatrix <- function(policy = NULL, precision = NULL, code, wrap = FALSE) {
       # Avoid walking its full S4 class hierarchy on every nested block.
       if (storage == "adgeMatrix" || storage == "adgCMatrix" || is(x, "Matrix")) next
     } else if (!is.object(x) && is.matrix(x) && (is.double(x) || is.integer(x))) {
-      values[[i]] <- new_adgeMatrix(x, preferred, policy, precision)
+      values[[i]] <- new_adgeMatrix(x, preferred, policy, precision, automatic = TRUE)
       next
     }
     stop(sprintf("wrap input '%s' must be a numeric matrix or Matrix object", names(values)[i]),

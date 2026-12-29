@@ -87,7 +87,7 @@ static int count_rows(csc a, csc b, int n, uint64_t *bits, int words) {
  * Bound both the scratch allocation and the cost of scanning empty words.
  * Wide, very tall or high-fill cases use Matrix's general algorithm. */
 static SEXP csc_product(SEXP state, SEXP x, const am_view *left, const am_view *right,
-                        int kind, SEXP dim, SEXP names) {
+                        int kind, int self, SEXP dim, SEXP names) {
     int m = INTEGER(dim)[0], n = INTEGER(dim)[1];
     int k = kind == 1 ? left->nr : left->nc;
     if (m > 16384 || k > 1000000 || n > 1000000 ||
@@ -110,22 +110,32 @@ static SEXP csc_product(SEXP state, SEXP x, const am_view *left, const am_view *
     double small_acc[256], small_x[256];
     int small_i[256];
     uint64_t bits[256] = {0};
-    double *acc = m <= 256 ? small_acc : (double *) R_alloc(m, sizeof(double));
-    size_t capacity = work < (size_t) m * n ? work : (size_t) m * n;
+    R_xlen_t size = (R_xlen_t)m * n;
+    size_t capacity = work < (size_t)size ? work : (size_t)size;
+    /* Match .amatrix_cpu_product: only binary cross-products above
+     * half structural fill become dense. Count stored zeros as entries.
+     * When dense, accumulate directly in the one final allocation. */
+    int can_fill = kind && !self && 2 * capacity > (size_t)size;
+    int nnz = (can_fill || capacity > 256) ? count_rows(a, b, n, bits, words) : 0;
+    int dense = can_fill && 2 * nnz > size;
+    double *acc = m <= 256 || dense ? small_acc : (double *) R_alloc(m, sizeof(double));
     int *rows = small_i;
     double *values = small_x;
-    SEXP is, xs;
-    if (capacity > 256) {
-        int nnz = count_rows(a, b, n, bits, words);
+    SEXP is = R_NilValue, xs = R_NilValue;
+    if (dense) {
+        xs = PROTECT(am_cpu_alloc(state, size));
+        acc = REAL(xs);
+        memset(acc, 0, (size_t)size * sizeof(double));
+    } else if (capacity > 256) {
         is = PROTECT(Rf_allocVector(INTSXP, nnz));
         xs = PROTECT(Rf_allocVector(REALSXP, nnz));
         rows = INTEGER(is);
         values = REAL(xs);
     }
-    SEXP ps = PROTECT(Rf_allocVector(INTSXP, (R_xlen_t) n + 1));
-    int *p = INTEGER(ps);
+    SEXP ps = PROTECT(dense ? R_NilValue : Rf_allocVector(INTSXP, (R_xlen_t) n + 1));
+    int *p = dense ? NULL : INTEGER(ps);
     int used = 0;
-    p[0] = 0;
+    if (p) p[0] = 0;
     for (int j = 0; j < n; ++j) {
         for (int l = b.p[j]; l < b.p[j+1]; ++l) {
             int col = b.i[l];
@@ -139,6 +149,11 @@ static SEXP csc_product(SEXP state, SEXP x, const am_view *left, const am_view *
                 bits[row >> 6] = old | mask;
             }
         }
+        if (dense) {
+            memset(bits, 0, (size_t)words * sizeof(uint64_t));
+            acc += m;
+            continue;
+        }
         for (int w = 0; w < words; ++w) {
             uint64_t word = bits[w];
             while (word) {
@@ -151,7 +166,7 @@ static SEXP csc_product(SEXP state, SEXP x, const am_view *left, const am_view *
         }
         p[j+1] = used;
     }
-    if (capacity <= 256) {
+    if (!dense && capacity <= 256) {
         is = PROTECT(Rf_allocVector(INTSXP, used));
         xs = PROTECT(Rf_allocVector(REALSXP, used));
         if (used) {
@@ -160,7 +175,7 @@ static SEXP csc_product(SEXP state, SEXP x, const am_view *left, const am_view *
         }
     }
     SEXP ans = am_cpu_wrap(state, x, xs, dim, names, is, ps);
-    UNPROTECT(3);
+    UNPROTECT(dense ? 2 : 3);
     return ans;
 }
 
@@ -493,7 +508,7 @@ static void mixed_product(product *p, int dense_left) {
 }
 
 SEXP am_sparse_product(SEXP state, SEXP x, const am_view *a, const am_view *b,
-                       int kind, SEXP dim, SEXP names) {
+                       int kind, int self, SEXP dim, SEXP names) {
     int m = INTEGER(dim)[0], n = INTEGER(dim)[1];
     const int rhs = a->p == R_NilValue;
     const int vector = rhs ? m == 1 : b->p == R_NilValue && n == 1;
@@ -501,7 +516,7 @@ SEXP am_sparse_product(SEXP state, SEXP x, const am_view *a, const am_view *b,
     if (!vector && (a->p != b->p || a->i != b->i || a->nr != b->nr) &&
         !am_valid_csc(b)) return R_NilValue;
     if (a->p != R_NilValue && b->p != R_NilValue)
-        return csc_product(state, x, a, b, kind, dim, names);
+        return csc_product(state, x, a, b, kind, self, dim, names);
     SEXP data = PROTECT(am_cpu_alloc(state, (R_xlen_t) m * n));
     if (vector) {
         const int dot = kind == 1 || (rhs && !kind);

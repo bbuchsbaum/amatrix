@@ -138,10 +138,12 @@ amatrix_execution_info <- function(
 #' candidate was accepted or rejected. The plan respects GPU residency,
 #' precision compatibility, and calibration thresholds.
 #'
-#' @param x An \code{aMatrix} object.
+#' @param x An \code{aMatrix} object. For matrix multiplication and binary
+#'   cross-products one operand may be an ordinary numeric matrix,
+#'   \code{dgeMatrix} or \code{dgCMatrix}.
 #' @param op Character string naming the operation, e.g.
 #'   \code{"matmul"}, \code{"crossprod"}, \code{"svd"}.
-#' @param y Right-hand-side \code{aMatrix} or \code{NULL}. Used for
+#' @param y Right-hand-side matrix or \code{NULL}. Used for
 #'   binary operations such as \code{"matmul"} to check compatibility
 #'   and calibration workload.
 #'
@@ -172,6 +174,16 @@ amatrix_execution_info <- function(
 #' @export
 amatrix_backend_plan <- function(x, op, y = NULL) {
   requested <- op
+  # Match the mixed S4 methods before determining orientation. Only a
+  # wrapped operand carries a policy and an identity in the registry.
+  if (!is.null(y) && op %in% c("matmul", "crossprod", "tcrossprod")) {
+    if (!inherits(x, "aMatrix") && inherits(y, c("adgeMatrix", "adgCMatrix")) &&
+        (inherits(x, c("dgeMatrix", "dgCMatrix")) || (is.matrix(x) && is.numeric(x)))) {
+      x <- .amatrix_wrap_for_rhs(x, y, "row")
+    } else if (inherits(x, "adgeMatrix") && .amatrix_plain_csc(y)) {
+      y <- .amatrix_wrap_for_rhs(y, x, "row")
+    }
+  }
   reverse <- inherits(y, "adgCMatrix") && inherits(x, "adgeMatrix") &&
     isTRUE(y@finalizer_env$auto_spmm) && op %in% c("matmul", "crossprod", "tcrossprod") &&
     identical(x@precision, y@precision) && identical(x@policy, y@policy) &&
