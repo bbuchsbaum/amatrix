@@ -11,6 +11,8 @@ extern void am_transpose_init(DllInfo *dll);
 extern SEXP am_deferred_placeholder(SEXP length);
 extern SEXP am_force_host(SEXP data);
 extern SEXP am_short_scope(SEXP, SEXP, SEXP, SEXP, SEXP);
+extern SEXP am_prepared_scope(SEXP, SEXP, SEXP, SEXP);
+extern SEXP am_first_fast(SEXP);
 extern void am_short_scope_init(void);
 extern SEXP am_scope_masked(SEXP inputs, SEXP keys);
 extern SEXP am_scope_lookup(SEXP env, SEXP symbols, SEXP original);
@@ -70,6 +72,8 @@ static const R_CallMethodDef call_methods[] = {
   {"am_host_matrix", (DL_FUNC) &am_host_matrix, 3},
   {"am_host_vector", (DL_FUNC) &am_host_vector, 1},
   {"am_short_scope", (DL_FUNC) &am_short_scope, 5},
+  {"am_prepared_scope", (DL_FUNC) &am_prepared_scope, 4},
+  {"am_first_fast", (DL_FUNC) &am_first_fast, 1},
   {"am_scope_masked", (DL_FUNC) &am_scope_masked, 2},
   {"am_scope_lookup", (DL_FUNC) &am_scope_lookup, 3},
   {"am_scope_matches", (DL_FUNC) &am_scope_matches, 2},

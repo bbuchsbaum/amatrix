@@ -34,6 +34,8 @@
   # Enumerating every installed backend can initialize multiple drivers
   # just to construct one matrix. Discover them in order and stop as soon
   # as one is usable. Already registered custom backends remain candidates.
+  first <- .Call(am_first_fast, .amatrix_state)
+  if (!is.null(first)) return(first)
   registry <- .amatrix_state$backends
   order <- .amatrix_auto_fast_backend_order()
   for (backend_name in order) {
@@ -335,10 +337,10 @@ amatrix_set_default_precision <- function(precision) {
 #' @export
 with_amatrix <- function(policy = NULL, precision = NULL, code, wrap = FALSE,
                          keep_classes = FALSE) {
-  # Avoid forcing a second user argument before validating the first.
-  # The native path accepts just a single logical switch and the current
-  # strict defaults. A NULL reply leaves the expression unevaluated.
-  if (missing(policy) && missing(precision) && (missing(wrap) || missing(keep_classes))) {
+  # With code and one other argument, at most one switch can have been
+  # supplied. Neither policy nor precision is forced here. A NULL reply
+  # leaves the expression unevaluated.
+  if (nargs() == 2L && !missing(code)) {
     result <- .Call(am_short_scope, .amatrix_state, wrap, keep_classes,
                     substitute(code), parent.frame())
     if (!is.null(result)) {
@@ -383,6 +385,15 @@ with_amatrix <- function(policy = NULL, precision = NULL, code, wrap = FALSE,
     .amatrix_state$scope_bindings <- bindings
   }
   caller <- parent.frame()
+  # Explicit settings and automatic device selection have already been
+  # resolved above. Use that exact template, without a second probe.
+  if (is.null(inputs)) {
+    result <- .Call(am_prepared_scope, .amatrix_state, bindings, substitute(code), caller)
+    if (!is.null(result)) {
+      if (result[[2L]]) return(result[[1L]])
+      return(invisible(result[[1L]]))
+    }
+  }
   scope <- bindings$local
   keys <- names(scope)
   masked <- !is.null(inputs) && .Call(am_scope_masked, inputs, keys)

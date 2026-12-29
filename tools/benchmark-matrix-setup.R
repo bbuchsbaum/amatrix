@@ -6,9 +6,20 @@
 # Use --blocks to include scope entry and cleanup for short product loops.
 # Use --prepared to define both functions once, then time the same loops.
 # Use --single for one expression, including block setup and cleanup.
-options(amatrix.optional_backends = FALSE)
+# Add --auto to --single, --blocks or --prepared to include the cost of
+# live device selection. On Apple Silicon use Rscript -e 'source(...)'.
+args <- commandArgs(trailingOnly = TRUE)
+auto <- "--auto" %in% args
+if (!auto) options(amatrix.optional_backends = FALSE)
 suppressPackageStartupMessages(library(amatrix))
 if (!requireNamespace("bench", quietly = TRUE)) stop("Install bench to run this script")
+if (auto) {
+  if (!any(c("--single", "--blocks", "--prepared") %in% args))
+    stop("Use --auto with --single, --blocks or --prepared")
+  device <- amatrix_use_gpu(quiet = TRUE)
+  if (identical(device, FALSE)) stop("No accelerator enabled")
+  message("Enabled ", device, " in ", amatrix_default_precision(), " precision")
+}
 
 set.seed(4501)
 m <- matrix(rnorm(16), 4L)
@@ -139,7 +150,6 @@ measure_single <- function(i) {
   }))
 }
 
-args <- commandArgs(trailingOnly = TRUE)
 if (sum(c("--inputs", "--outputs", "--blocks", "--prepared", "--single") %in% args) > 1L)
   stop("Run one comparison at a time")
 if ("--single" %in% args) measure <- measure_single
@@ -182,4 +192,6 @@ if ("--inputs" %in% args) {
                              base::colMeans(X), tolerance = 1e-10)))
   measure <- measure_inputs
 }
-write.csv(do.call(rbind, lapply(1:7, measure)), row.names = FALSE)
+results <- do.call(rbind, lapply(1:7, measure))
+if (auto) results$enabled <- device
+write.csv(results, row.names = FALSE)

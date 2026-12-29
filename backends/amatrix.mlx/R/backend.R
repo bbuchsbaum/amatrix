@@ -65,6 +65,14 @@ amatrix_mlx_is_available <- function() {
   amatrix_mlx_native_available()
 }
 
+# Positive evidence for automatic selection by the core package. This
+# query never starts discovery. An undecided probe, an unloaded package
+# or an override goes through the normal availability method.
+.amatrix_mlx_fast_ready <- function() {
+  if (!.amatrix_mlx_session$active) return(NA)
+  .Call(amatrix_mlx_configured_available_bridge)
+}
+
 amatrix_mlx_bridge_info <- function() {
   info <- .Call("amatrix_mlx_bridge_info_bridge")
   # The engine describes the build. A linked mlx-c library alone does
@@ -1430,6 +1438,11 @@ amatrix_mlx_backend <- function() {
   attr(backend$supports, "amatrix.sparse_min_nnz") <- sparse_min_nnz
   attr(backend$supports, "amatrix.mlx.managed_upload") <- TRUE
   attr(backend$supports, "amatrix.mlx.parallel_upload") <- thresholds$parallel_upload
+  # A replaced availability or precision function invalidates this hint.
+  attr(backend, "amatrix.fast_probe") <- list(
+    available = backend$available, precision_modes = backend$precision_modes,
+    ready = .amatrix_mlx_fast_ready, override = quote(amatrix.mlx.available)
+  )
   # A warm coefficient matrix alone does not justify solving a narrow
   # system through float32. Other resident methods retain their own rules.
   backend$supports_resident <- function(op, x, y = NULL) {

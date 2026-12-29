@@ -193,6 +193,31 @@ stopifnot(is(wrapped, "adgeMatrix"), validObject(wrapped),
 message("Scoped dense and sparse constructors matched Matrix")
 
 local({
+  # Include first dispatch, repeated direct S4 calls and fresh scopes
+  # against the same installed Matrix. Replacements can share the original
+  # wrapper's id even when the values or the labels have changed.
+  a <- new("dgeMatrix", x = c(1, 2, -3, 4, 5, 6), Dim = c(2L, 3L))
+  x <- adgeMatrix(a, mode = "exact")
+  for (fun in list(rowSums, colSums, rowMeans, colMeans)) {
+    ref <- fun(a)
+    for (k in seq_len(12L)) stopifnot(identical(fun(x), ref))
+    v <- fun(x)
+    v[1L] <- -100
+    other <- x
+    other@x[1L] <- 8
+    other@Dimnames <- list(letters[1:2], LETTERS[1:3])
+    stopifnot(identical(fun(x), ref), identical(fun(other), fun(amatrix_materialize_host(other))),
+              identical(fun(unserialize(serialize(x, NULL))), ref))
+  }
+  b <- Matrix::t(a)
+  stopifnot(identical(with_amatrix(keep_classes = TRUE, code = a %*% b), a %*% b),
+            identical(with_amatrix(keep_classes = TRUE, code = rowSums(a)), rowSums(a)),
+            identical(with_amatrix(policy = "cpu", precision = "strict", keep_classes = TRUE,
+                                    code = colMeans(a)), colMeans(a)))
+})
+message("Direct S4 summaries and single-expression blocks matched Matrix")
+
+local({
   d <- new("dgeMatrix", Dim = c(3L, 2L), x = c(NA, 2, 0, 5, 0, -1),
            Dimnames = list(rows = letters[1:3], cols = LETTERS[1:2]))
   for (original in list(d, as(d, "CsparseMatrix"))) {

@@ -1,0 +1,1 @@
+{"actor":"bbuchsbaum","entity":"bd-01MB1CH548Y3GX0AMMM0B2AAFD","kind":"note","note_kind":"note","op":"20261229T171918.557411Z-p51538-c0001-re356-ha5a932","text":"Pinned the integration probe explicitly and asserted the safe default. OpenCL opt-in, opt-out and unset passed. R CMD check --as-cran --no-manual 11005 passed with 78 skips.","ts":"2026-12-29T17:19:18.557411Z","v":1}

@@ -329,6 +329,17 @@
 # residency and override options before relying on these bounds.
 .amatrix_index_cold_support <- function(name, backend) {
   index <- .amatrix_state$cold_support
+  # Only the first automatic choice can prove a preference by itself.
+  # The opt-in query must be non-throwing and must not initiate discovery.
+  # Its two public methods must still be the ones that supplied the hint.
+  if (identical(name, .amatrix_auto_fast_backend_order()[[1L]])) {
+    probe <- attr(backend, "amatrix.fast_probe", exact = TRUE)
+    .amatrix_state$first_fast <- if (is.list(probe) && is.function(probe$ready) &&
+        is.symbol(probe$override) && identical(probe$available, backend$available) &&
+        identical(probe$precision_modes, backend$precision_modes)) {
+      list(backend, as.name(name), name, probe$override, probe$ready)
+    }
+  }
   supports <- backend[["supports"]]
   dense <- attr(supports, "amatrix.dense_min_dim", exact = TRUE)
   sparse <- attr(supports, "amatrix.sparse_min_nnz", exact = TRUE)

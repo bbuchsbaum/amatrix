@@ -19,6 +19,8 @@ on:
       - 'tools/check-matrix-compatibility.R'
       - 'tools/check-matrix-runtime.R'
       - 'tools/benchmark-matrix-core.R'
+      - 'tools/benchmark-matrix-margins.R'
+      - 'tools/benchmark-matrix-setup.R'
       - 'tools/benchmark-matrix-arithmetic.R'
       - 'tools/benchmark-matrix-transpose.R'
       - 'tools/benchmark-matrix-factors.R'
@@ -231,6 +233,9 @@ jobs:
             Rscript --vanilla tools/summarize-matrix-core.R --tiny "paired/$mode-raw.csv" > "paired/$mode.csv"
             cat "paired/$mode.csv"
           done
+          Rscript --vanilla tools/benchmark-matrix-setup.R --blocks > paired/blocks.csv
+          Rscript --vanilla tools/benchmark-matrix-setup.R --single > paired/single.csv
+          Rscript --vanilla tools/benchmark-matrix-margins.R > paired/margins.csv
           Rscript --vanilla tools/benchmark-matrix-mixed.R > paired/mixed.csv
           cat paired/mixed.csv
           Rscript --vanilla tools/benchmark-matrix-arithmetic.R > paired/arithmetic.csv

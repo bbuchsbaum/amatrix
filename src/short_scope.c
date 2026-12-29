@@ -21,7 +21,8 @@ typedef struct {
     PROTECT_INDEX answer;
 } am_scope;
 
-static SEXP s_policy, s_precision, s_auto, s_strict, s_scopes, s_wrap, s_visible;
+static SEXP s_policy, s_precision, s_auto, s_strict, s_fast, s_auto_fast, s_scopes, s_wrap, s_visible;
+static SEXP s_first_fast, s_backends, s_health, s_healthy;
 static SEXP s_simple[7];
 static SEXP s_loop, s_assign, s_sequence, s_paren, s_colon;
 
@@ -33,6 +34,12 @@ void am_short_scope_init(void) {
     s_policy = Rf_install("default_policy");
     s_precision = Rf_install("default_precision");
     s_strict = PRINTNAME(Rf_install("strict"));
+    s_fast = PRINTNAME(Rf_install("fast"));
+    s_auto_fast = Rf_install("auto/fast");
+    s_first_fast = Rf_install("first_fast");
+    s_backends = Rf_install("backends");
+    s_health = Rf_install("backend_health");
+    s_healthy = PRINTNAME(Rf_install("healthy"));
     s_scopes = Rf_install("matrix_scopes");
     s_wrap = Rf_install("scope_bindings");
     s_visible = Rf_install("withVisible");
@@ -44,11 +51,38 @@ void am_short_scope_init(void) {
 }
 
 static SEXP scope_binding(SEXP env, SEXP name) {
+    if (TYPEOF(env) != ENVSXP) return R_NilValue;
 #if R_VERSION >= R_Version(4, 5, 0)
     return R_getVarEx(name, env, FALSE, R_NilValue);
 #else
     return R_existsVarInFrame(env, name) ? Rf_eval(name, env) : R_NilValue;
 #endif
+}
+
+/* Only a positive result from the live first-choice driver is conclusive.
+ * Keep the closure in R, without copying device handles or native pointers.
+ * The descriptor is rebuilt on registration in .amatrix_index_cold_support. */
+SEXP am_first_fast(SEXP state) {
+    SEXP entry = scope_binding(state, s_first_fast);
+    if (TYPEOF(entry) != VECSXP || XLENGTH(entry) != 5) return R_NilValue;
+    SEXP key = VECTOR_ELT(entry, 1), flag = VECTOR_ELT(entry, 3);
+    SEXP ready = VECTOR_ELT(entry, 4);
+    if (TYPEOF(key) != SYMSXP || TYPEOF(flag) != SYMSXP || TYPEOF(ready) != CLOSXP ||
+        scope_binding(scope_binding(state, s_backends), key) != VECTOR_ELT(entry, 0))
+        return R_NilValue;
+    SEXP health = scope_binding(scope_binding(state, s_health), key);
+    if (TYPEOF(health) != VECSXP || !XLENGTH(health)) return R_NilValue;
+    SEXP status = VECTOR_ELT(health, 0);
+    if (TYPEOF(status) != STRSXP || XLENGTH(status) != 1 ||
+        STRING_ELT(status, 0) != s_healthy || Rf_GetOption1(flag) != R_NilValue)
+        return R_NilValue;
+    PROTECT(entry);
+    SEXP call = PROTECT(Rf_lang1(ready));
+    SEXP ok = PROTECT(Rf_eval(call, R_BaseEnv));
+    SEXP name = TYPEOF(ok) == LGLSXP && XLENGTH(ok) == 1 && LOGICAL(ok)[0] == TRUE &&
+                scope_binding(state, s_first_fast) == entry ? VECTOR_ELT(entry, 2) : R_NilValue;
+    UNPROTECT(3);
+    return name;
 }
 
 static int collect_scope(am_scope *s, SEXP x, int depth) {
@@ -193,16 +227,29 @@ static int scope_flag(SEXP x) {
            LOGICAL(x)[0] != NA_LOGICAL;
 }
 
+static int plain_setting(SEXP x) {
+    if (TYPEOF(x) != STRSXP || XLENGTH(x) != 1 || Rf_isObject(x)) return 0;
+#if R_VERSION >= R_Version(4, 5, 0)
+    return !ANY_ATTRIB(x);
+#else
+    return ATTRIB(x) == R_NilValue;
+#endif
+}
+
 static SEXP short_template(am_scope *s, int keep) {
-    if (TYPEOF(s->precision) != STRSXP || XLENGTH(s->precision) != 1 ||
-        STRING_ELT(s->precision, 0) != s_strict || Rf_isObject(s->precision) ||
-        TYPEOF(s->policy) != STRSXP || XLENGTH(s->policy) != 1 ||
-        Rf_isObject(s->policy) || Rf_getAttrib(s->policy, R_NamesSymbol) != R_NilValue)
-        return R_NilValue;
+    /* Wrapped functions resolve their own policy when called. Only the
+     * ordinary Matrix template captures a preferred device on entry. */
     if (!keep) return scope_binding(s->state, s_wrap);
+    /* R uses identical(), which includes names and other attributes. */
+    if (!plain_setting(s->precision) || !plain_setting(s->policy)) return R_NilValue;
     SEXP cache = scope_binding(s->state, s_scopes);
     if (TYPEOF(cache) != ENVSXP) return R_NilValue;
     SEXP key = STRING_ELT(s->policy, 0);
+    if (STRING_ELT(s->precision, 0) != s_strict) {
+        if (STRING_ELT(s->precision, 0) != s_fast || key != PRINTNAME(s_auto))
+            return R_NilValue;
+        return scope_binding(cache, s_auto_fast);
+    }
     return scope_binding(cache, key == PRINTNAME(s_auto) ? s_auto : Rf_installTrChar(key));
 }
 
@@ -221,6 +268,19 @@ static int prepare_scope(am_scope *s, SEXP tmpl) {
     return collect_scope(s, s->code, 0) && s->used && short_bindings(s);
 }
 
+/* The R caller has installed on.exit and selected the template. Never
+ * force a user operand or replay discovery on a failed syntax check. */
+SEXP am_prepared_scope(SEXP state, SEXP tmpl, SEXP code, SEXP caller) {
+    if (TYPEOF(state) != ENVSXP || TYPEOF(caller) != ENVSXP ||
+        TYPEOF(code) != LANGSXP) return R_NilValue;
+    am_scope s = {.state = state, .parent = caller, .code = code};
+    if (!prepare_scope(&s, tmpl)) return R_NilValue;
+    PROTECT_WITH_INDEX(R_NilValue, &s.answer);
+    SEXP ans = eval_short(&s);
+    UNPROTECT(1);
+    return ans;
+}
+
 SEXP am_short_scope(SEXP state, SEXP wrap, SEXP keep, SEXP code, SEXP caller) {
     if (TYPEOF(state) != ENVSXP || TYPEOF(caller) != ENVSXP ||
         !scope_flag(wrap) || !scope_flag(keep) || LOGICAL(wrap)[0] == LOGICAL(keep)[0] ||
@@ -234,7 +294,10 @@ SEXP am_short_scope(SEXP state, SEXP wrap, SEXP keep, SEXP code, SEXP caller) {
     s.precision = PROTECT(scope_binding(state, s_precision));
     s.policy = PROTECT(scope_binding(state, s_policy));
     SEXP tmpl = PROTECT(short_template(&s, LOGICAL(keep)[0]));
-    if (!prepare_scope(&s, tmpl)) {
+    if (!prepare_scope(&s, tmpl) ||
+        (LOGICAL(keep)[0] && STRING_ELT(s.precision, 0) == s_fast &&
+         (s.route == R_NilValue ||
+          !R_compute_identical(am_first_fast(state), VECTOR_ELT(tmpl, 3), 0)))) {
         UNPROTECT(3);
         return R_NilValue;
     }

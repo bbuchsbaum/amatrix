@@ -9,11 +9,13 @@
   # the live registry, and the caller's bindings are checked on entry.
   cache <- .amatrix_state$matrix_scopes
   strict <- identical(precision, "strict") && is.null(attributes(policy))
-  key <- if (strict) policy else paste0(policy, "/", precision)
+  automatic <- identical(precision, "fast") && identical(policy, "auto")
+  key <- if (strict) policy else if (automatic) "auto/fast" else paste0(policy, "/", precision)
   existing <- cache[[key]]
   if (strict && !is.null(existing)) return(existing)
   # Fast automatic selection depends on current registration and health.
-  preferred <- .amatrix_default_preferred_backend(policy, precision)
+  preferred <- if (automatic) .amatrix_default_fast_backend() else
+    .amatrix_default_preferred_backend(policy, precision)
   if (identical(existing$preferred, preferred)) return(existing)
   route <- list(preferred = preferred, policy = policy, precision = precision)
   cache[[key]] <- .amatrix_make_matrix_bindings(route)
