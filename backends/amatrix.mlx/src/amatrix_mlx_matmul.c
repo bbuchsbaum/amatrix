@@ -2113,7 +2113,32 @@ static SEXP amatrix_mlx_sum_axis_real(SEXP x, SEXP axis, bool resident) {
   return result;
 }
 
+static R_altrep_class_t mlx_result_class;
+
 static SEXP amatrix_mlx_resident_store_real(SEXP key, SEXP x) {
+  /* A plain Matrix returned by a previous product can still own its
+   * immutable MLX array. A read, edit or reshape invalidates this path. */
+  if (Rf_isS4(x) && inherits(x, "dgeMatrix")) {
+    SEXP data = getAttrib(x, install("x"));
+    SEXP dim = getAttrib(x, install("Dim"));
+    if (ALTREP(data) && R_altrep_inherits(data, mlx_result_class) &&
+        R_altrep_data2(data) == R_NilValue && TYPEOF(dim) == INTSXP && XLENGTH(dim) == 2) {
+      int nr = INTEGER(dim)[0], nc = INTEGER(dim)[1];
+      mlx_array* held = R_ExternalPtrAddr(R_altrep_data1(data));
+      if (held && mlx_array_ndim(*held) == 2 && mlx_array_dim(*held, 0) == nr &&
+          mlx_array_dim(*held, 1) == nc) {
+        amatrix_mlx_require_device();
+        mlx_array copy = mlx_array_new();
+        if (mlx_array_set(&copy, *held) != 0) {
+          amatrix_mlx_free_array_if_needed(copy);
+          error("resident_store: failed to retain MLX array");
+        }
+        amatrix_mlx_resident_entry* entry = amatrix_mlx_registry_reserve(CHAR(asChar(key)));
+        entry->array = copy;
+        return ScalarLogical(1);
+      }
+    }
+  }
   /* R already stores rows of the transpose contiguously. Cast the linear
    * buffer once, then represent the original orientation as an MLX view. */
   mlx_array storage = amatrix_mlx_matrix_from_r_layout(x, true);
@@ -2152,8 +2177,6 @@ static SEXP amatrix_mlx_resident_materialize_real(SEXP key) {
 /* An ordinary Matrix slot can outlive the wrapper and its registry entry.
  * Retain a separate MLX array handle until first access or garbage collection.
  * No R callbacks, pointers into the registry or serialized keys are needed. */
-static R_altrep_class_t mlx_result_class;
-
 static void mlx_view_release(SEXP ref) {
   mlx_array* held = R_ExternalPtrAddr(ref);
   if (held) {

@@ -42,6 +42,9 @@ General products, cross-products, sums and means, arithmetic, column
 extraction and \code{as.matrix()} can use accelerated kernels. The
 block captures the current device preference and precision. Large
 eligible operations can use a GPU with \code{precision = "fast"}.
+With automatic host reads, a dense result can pass directly to
+another product on the same MLX or Metal device. Reading its values,
+editing the data or changing dimensions ends this reuse.
 Constructors, specialized matrices and explicitly qualified functions
 retain their usual behavior. Use \code{wrap = FALSE} (the default).
 Assignments are local to the block. Functions defined elsewhere

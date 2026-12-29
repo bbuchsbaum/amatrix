@@ -266,7 +266,7 @@
   length(keys)
 }
 
-.amatrix_release_resident <- function(x) {
+.amatrix_release_resident <- function(x, keep_view = FALSE) {
   if (!inherits(x, "aMatrix")) {
     return(invisible(FALSE))
   }
@@ -283,7 +283,7 @@
     if (isTRUE(fenv$cache_state$modified) ||
         (isTRUE(fenv$host_deferred) && is.null(fenv$host_x))) {
       amatrix_materialize_dense(x)
-    } else if (isTRUE(fenv$host_view)) {
+    } else if (!keep_view && isTRUE(fenv$host_view)) {
       .amatrix_force_host_view(x)
     }
   }

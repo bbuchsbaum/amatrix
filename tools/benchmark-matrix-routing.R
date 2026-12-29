@@ -7,10 +7,34 @@
 # expansion of any symmetric storage. Otherwise read their numeric slots.
 # AMATRIX_ROUTE_NAMED=1 includes a new with_amatrix() block, input wrapping
 # and as.matrix() in every timing. Reuse across blocks is intentionally off.
+# AMATRIX_ROUTE_KEEP_CLASSES=1 times a function defined in a single
+# class-preserving block. Each call starts with ordinary Matrix inputs.
 # AMATRIX_ROUTE_SOLVE=1 measures well-conditioned general systems, including
 # one-column, narrow and wide matrices. Matrix can reuse its factors.
 suppressPackageStartupMessages(library(amatrix))
 if (!requireNamespace("bench", quietly = TRUE)) stop("Install bench to run this script")
+
+# Plain results carry no backend metadata. Confirm the planned device
+# actually ran during preflight, then restore the driver before timing.
+check_matrix_route <- function(run, device, chain) {
+  if (device == "cpu") return(run())
+  backend <- get(".amatrix_get_backend", asNamespace("amatrix"))(device)
+  calls <- 0L
+  count <- function(fun) {
+    force(fun)
+    function(...) {
+      calls <<- calls + 1L
+      fun(...)
+    }
+  }
+  methods <- c("matmul", "matmul_resident", "crossprod", "crossprod_resident",
+               "spmm", "spmm_resident", "spmm_resident_key")
+  for (method in intersect(methods, names(backend)))
+    if (is.function(backend[[method]])) backend[[method]] <- count(backend[[method]])
+  ans <- amatrix_with_test_backend(run(), backend = backend, name = device)
+  stopifnot(calls >= 1L + chain)
+  ans
+}
 
 measure_route <- function(n, scenario, repetitions, width = n, sparse_nnz = 0L) {
   is_solve <- scenario %in% c("solve", "solve-reuse")
@@ -35,7 +59,8 @@ measure_route <- function(n, scenario, repetitions, width = n, sparse_nnz = 0L) 
   gram <- scenario == "gram"
   cold <- scenario %in% c("cold", "gram", "solve")
   named <- identical(Sys.getenv("AMATRIX_ROUTE_NAMED"), "1")
-  full <- is_solve || named || identical(Sys.getenv("AMATRIX_ROUTE_AS_MATRIX"), "1")
+  keep <- identical(Sys.getenv("AMATRIX_ROUTE_KEEP_CLASSES"), "1")
+  full <- is_solve || named || keep || identical(Sys.getenv("AMATRIX_ROUTE_AS_MATRIX"), "1")
   plan_product <- function() {
     if (gram) amatrix_backend_plan(x, "crossprod") else amatrix_backend_plan(x, "matmul", y)
   }
@@ -82,13 +107,22 @@ measure_route <- function(n, scenario, repetitions, width = n, sparse_nnz = 0L) 
       if (!gram) amatrix_release_resident(z$right)
     }
   }
+  if (keep) {
+    stopifnot(!named, !is_solve, scenario != "reuse")
+    run <- with_amatrix(keep_classes = TRUE, code = function() {
+      z <- if (gram) crossprod(a) else a %*% b
+      if (chain) z <- z %*% a
+      list(result = z, data = as.matrix(z))
+    })
+  }
   amatrix_fallback_log_reset()
   initial <- plan_product()
   # Matrix need only fill one triangle of a symmetric self-product.
   ref <- if (!full && gram) as.vector(as.matrix(reference()$result)) else reference()$data
-  warm <- run()
+  warm <- if (keep) check_matrix_route(run, initial$chosen, chain) else run()
+  if (keep) stopifnot(identical(class(warm$result), class(reference()$result)))
   relative_error <- sqrt(sum((warm$data - ref)^2) / sum(ref^2))
-  device <- amatrix_residency_info(warm$result)$pinned_backend
+  device <- if (keep) initial$chosen else amatrix_residency_info(warm$result)$pinned_backend
   tolerance <- if (is.na(device) || device == "cpu") 1e-10 else 1e-4
   stopifnot(is.finite(relative_error), relative_error < tolerance,
             identical(dim(warm$data), dim(ref)), identical(dimnames(warm$data), dimnames(ref)))
@@ -104,6 +138,7 @@ measure_route <- function(n, scenario, repetitions, width = n, sparse_nnz = 0L) 
     if (cold) release()
   }
   if (named) scenario <- paste0("named-", scenario)
+  if (keep) scenario <- paste0("keep-", scenario)
   data.frame(n, width, scenario, precision = x@precision, first = initial$chosen,
              planned = plan$chosen, path = plan$chosen_path, result_device = device,
              fallbacks = nrow(amatrix_fallback_log()), relative_error,
@@ -131,7 +166,7 @@ benchmark_routing <- function() {
     if (!length(widths)) widths <- c(1L, 128L, 4096L, 8192L)
   }
   scenarios <- c("cold", "reuse", "chain", "gram")
-  if (identical(Sys.getenv("AMATRIX_ROUTE_NAMED"), "1"))
+  if (any(Sys.getenv(c("AMATRIX_ROUTE_NAMED", "AMATRIX_ROUTE_KEEP_CLASSES")) == "1"))
     scenarios <- setdiff(scenarios, "reuse")
   stopifnot(all(sizes > 1L), all(widths > 0L), sparse_nnz >= 0L,
             all(sparse_nnz <= as.double(sizes)^2))

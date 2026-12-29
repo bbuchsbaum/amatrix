@@ -850,10 +850,15 @@ static bool run_transpose_pipeline(const DenseEntry* input,
 // A shared Metal buffer already is CPU-accessible storage. Write into it
 // directly, retaining a separate host vector only for the CPU fallback.
 static DenseEntry* dense_entry_from_matrix(const char* key, SEXP x_r) {
-  if (!isReal(x_r) || !isMatrix(x_r)) {
+  const bool dense = Rf_isS4(x_r) && Rf_inherits(x_r, "dgeMatrix");
+  SEXP dim = getAttrib(x_r, dense ? install("Dim") : R_DimSymbol);
+  if (dense) x_r = getAttrib(x_r, install("x"));
+  if (!isReal(x_r) || TYPEOF(dim) != INTSXP || XLENGTH(dim) != 2 ||
+      INTEGER(dim)[0] < 0 || INTEGER(dim)[1] < 0 ||
+      static_cast<double>(INTEGER(dim)[0]) * INTEGER(dim)[1] != XLENGTH(x_r)) {
     Rf_error("dense_store: expected numeric matrix");
   }
-  const int nr = Rf_nrows(x_r), nc = Rf_ncols(x_r);
+  const int nr = INTEGER(dim)[0], nc = INTEGER(dim)[1];
   const double* src = REAL_RO(x_r);
 #ifdef HAVE_METAL
   if (metal_runtime_ready()) {
@@ -1214,6 +1219,21 @@ extern "C" SEXP amatrix_metal_dense_store_bridge(SEXP key_r, SEXP x_r) {
   }
 
   const char* key = CHAR(asChar(key_r));
+  // The R view and registry can share an immutable result. Once R has
+  // read the slot, or replaced the shape, its host layout is authoritative.
+  if (Rf_isS4(x_r) && Rf_inherits(x_r, "dgeMatrix")) {
+    SEXP data = getAttrib(x_r, install("x"));
+    SEXP dim = getAttrib(x_r, install("Dim"));
+    if (ALTREP(data) && R_altrep_inherits(data, metal_result_class) &&
+        R_altrep_data2(data) == R_NilValue && TYPEOF(dim) == INTSXP && XLENGTH(dim) == 2) {
+      const int nr = INTEGER(dim)[0], nc = INTEGER(dim)[1];
+      auto* held = static_cast<DenseRef*>(R_ExternalPtrAddr(R_altrep_data1(data)));
+      if (held && *held && (*held)->nrow == nr && (*held)->ncol == nc) {
+        dense_registry[key] = *held;
+        return ScalarLogical(1);
+      }
+    }
+  }
   DenseEntry* entry = dense_entry_from_matrix(key, x_r);
   dense_registry_store(key, entry);
   return ScalarLogical(1);

@@ -109,8 +109,8 @@
 
 # The native paths return ordinary results, NULL for the live generic,
 # or the route list when a supported operation needs the full planner.
-# Only fresh temporary wrappers own handles. Materialize the final value
-# before releasing them, even when the session defers host reads.
+# Only fresh temporary wrappers own registry keys. A read-through slot
+# owns its own device reference and can leave this scope without a key.
 .amatrix_matrix_input <- function(x, route) {
   if (!isS4(x)) return(x)
   .amatrix_scope_inputs(list(x), route$policy, route$precision, route$preferred)[[1L]]
@@ -123,8 +123,9 @@
   a <- .amatrix_matrix_input(x, route)
   b <- .amatrix_matrix_input(y, route)
   result <- NULL
+  keep_view <- FALSE
   on.exit({
-    amatrix_release_resident(result)
+    .amatrix_release_resident(result, keep_view = keep_view)
     amatrix_release_resident(b)
     amatrix_release_resident(a)
   })
@@ -134,6 +135,11 @@
     tcrossprod = am_tcrossprod(a, b),
     am_ewise(op, a, b)
   )
+  if (!is.null(y) && inherits(result, "adgeMatrix") &&
+      isTRUE(result@finalizer_env$host_view) && !.amatrix_host_slot_stale(result)) {
+    keep_view <- TRUE
+    return(.amatrix_plain_dge(result@x, result@Dim, result@Dimnames, result@factors))
+  }
   host <- amatrix_materialize_host(result)
   if (is.null(y)) .Call(am_matrix_upper, .amatrix_state, host) else host
 }

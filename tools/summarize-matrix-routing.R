@@ -2,7 +2,8 @@
 # Validate one of the complete routing comparisons in quality-tracking.md.
 # Supply every CSV for one output mode, with each group run in three fresh
 # processes. Matrix_ms and amatrix_ms are medians, not a raw timing pair.
-routing_grid <- function(named) {
+routing_grid <- function(mode) {
+  named <- mode %in% c("named", "keep")
   square <- if (named) c(32, 512, 1024, 1280, 1536, 2048) else
     c(32, 512, 1024, 1152, 1280, 1408, 1536, 2048, 3072)
   scenarios <- if (named) c("cold", "chain", "gram") else c("cold", "reuse", "chain", "gram")
@@ -19,12 +20,12 @@ routing_grid <- function(named) {
                         width = c(1, 16, 64, 128, 256, 512), sparse_nnz = 1000000,
                         stringsAsFactors = FALSE)
   grid <- rbind(dense, sparse)
-  if (named) grid$scenario <- paste0("named-", grid$scenario)
+  if (named) grid$scenario <- paste0(mode, "-", grid$scenario)
   grid
 }
 
 summarize_routes <- function(files, mode = "matrix") {
-  if (!mode %in% c("matrix", "slot", "named", "solve")) stop("Unknown output mode")
+  if (!mode %in% c("matrix", "slot", "named", "keep", "solve")) stop("Unknown output mode")
   if (!length(files) || anyDuplicated(normalizePath(files, mustWork = TRUE)))
     stop("Supply each routing file exactly once")
   output <- if (mode == "slot") "slot" else "matrix"
@@ -33,7 +34,7 @@ summarize_routes <- function(files, mode = "matrix") {
     expand.grid(n = c(256, 512, 768, 1024, 1536, 2048),
                 width = c(1, 128, 4096, 8192), sparse_nnz = 0,
                 scenario = c("solve", "solve-reuse"), stringsAsFactors = FALSE)
-  } else routing_grid(mode == "named")
+  } else routing_grid(mode)
   measures <- c("Matrix_ms", "amatrix_ms", "speedup")
   required <- c(names(grid), "precision", "output", "result_device", "fallbacks",
                 "relative_error", "repetitions", "wins", measures)
@@ -75,7 +76,7 @@ if (sys.nframe() == 0L) {
   args <- commandArgs(trailingOnly = TRUE)
   flags <- startsWith(args, "--")
   if (sum(flags) != sum(args == "--require-faster") || sum(!flags) < 2L)
-    stop("Usage: summarize-matrix-routing.R [--require-faster] matrix|slot|named|solve run1.csv ...")
+    stop("Usage: summarize-matrix-routing.R [--require-faster] matrix|slot|named|keep|solve run1.csv ...")
   inputs <- args[!flags]
   results <- summarize_routes(inputs[-1L], inputs[1L])
   write.csv(results, row.names = FALSE)

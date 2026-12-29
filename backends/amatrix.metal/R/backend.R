@@ -248,12 +248,12 @@ amatrix_metal_sparse_resident_drop <- function(key) {
 
 amatrix_metal_resident_store <- function(key, x) {
   key <- as.character(key)
-  x_mat <- .amatrix_metal_dense_host(x)
-
   if (isTRUE(amatrix_metal_native_available())) {
-    .Call("amatrix_metal_dense_store_bridge", key, x_mat, PACKAGE = "amatrix.metal")
+    if (!isS4(x) || !identical(class(x)[[1L]], "dgeMatrix"))
+      x <- .amatrix_metal_dense_host(x)
+    .Call("amatrix_metal_dense_store_bridge", key, x, PACKAGE = "amatrix.metal")
   } else {
-    assign(key, x_mat, envir = .amatrix_metal_host_resident)
+    assign(key, .amatrix_metal_dense_host(x), envir = .amatrix_metal_host_resident)
   }
   invisible(TRUE)
 }
@@ -480,7 +480,6 @@ amatrix_metal_backend <- function() {
   )
   # Cold sparse support is limited to binary products above these bounds.
   attr(backend$supports, "amatrix.sparse_min_nnz") <- sparse_min_nnz
-  attr(backend$resident_store, "amatrix.base_matrix") <- TRUE
   backend
 }
 
