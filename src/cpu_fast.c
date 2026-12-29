@@ -23,7 +23,8 @@
     F(backends) F(builtin_cpu) F(cpu) F(backend_health) F(policies) F(precisions) F(auto_spmm) \
     F(residency_generation) F(host_only) F(src_id) F(cache_state) F(modified) \
     F(dge_prototype) F(dgc_prototype) F(factors) F(host_view) \
-    F(dense_prototype) F(sparse_prototype) F(default_policy) F(cold_limits) F(cpu_buffers) \
+    F(dense_prototype) F(sparse_prototype) F(transpose_prototype) F(source) \
+    F(default_policy) F(cold_limits) F(cpu_buffers) \
     F(calibration) F(calibration_absent_key) F(host_blas_class) F(accelerate_narrow) \
     F(product_labels) F(solve_cache) F(unnamed_inverse) F(solve_rhs_names) \
     F(matmul) F(crossprod) F(tcrossprod) F(ewise) F(rowSums) F(colSums) \
@@ -496,9 +497,7 @@ SEXP am_object_id(SEXP state) {
 
 /* Start from an empty prototype so factors, external attributes, authorship
  * and deferred state never leak from the input. Caller protects all slots. */
-static SEXP wrap(SEXP state, SEXP data, SEXP dim, SEXP names, SEXP i, SEXP p,
-                 SEXP preferred, SEXP policy, SEXP precision, SEXP src_id) {
-    SEXP proto = binding(state, p == R_NilValue ? s_dense_prototype : s_sparse_prototype);
+static SEXP new_identity(SEXP state, SEXP proto) {
     if (!Rf_isS4(proto)) return R_NilValue;
     SEXP result = PROTECT(Rf_shallow_duplicate(proto));
     SEXP id = PROTECT(am_object_id(state));
@@ -510,6 +509,18 @@ static SEXP wrap(SEXP state, SEXP data, SEXP dim, SEXP names, SEXP i, SEXP p,
     if (TYPEOF(generation) == ENVSXP) Rf_defineVar(s_host_only, generation, env);
     Rf_setAttrib(result, s_object_id, id);
     Rf_setAttrib(result, s_finalizer_env, env);
+    UNPROTECT(3);
+    return result;
+}
+
+static SEXP wrap(SEXP state, SEXP data, SEXP dim, SEXP names, SEXP i, SEXP p,
+                 SEXP preferred, SEXP policy, SEXP precision, SEXP src_id) {
+    SEXP proto = binding(state, p == R_NilValue ? s_dense_prototype : s_sparse_prototype);
+    SEXP result = PROTECT(new_identity(state, proto));
+    if (result == R_NilValue) {
+        UNPROTECT(1);
+        return R_NilValue;
+    }
     Rf_setAttrib(result, s_preferred_backend, preferred);
     Rf_setAttrib(result, s_policy, policy);
     Rf_setAttrib(result, s_precision, precision);
@@ -521,7 +532,7 @@ static SEXP wrap(SEXP state, SEXP data, SEXP dim, SEXP names, SEXP i, SEXP p,
         Rf_setAttrib(result, s_i, i);
         Rf_setAttrib(result, s_p, p);
     }
-    UNPROTECT(3);
+    UNPROTECT(1);
     return result;
 }
 
@@ -769,6 +780,79 @@ static SEXP shape(int m, int n) {
     INTEGER(dims)[0] = m;
     INTEGER(dims)[1] = n;
     return dims;
+}
+
+static SEXP reversed_axes(SEXP names) {
+    if (TYPEOF(names) != VECSXP || XLENGTH(names) != 2 || Rf_isObject(names))
+        return R_NilValue;
+    SEXP labels = Rf_getAttrib(names, R_NamesSymbol);
+    if (labels != R_NilValue && (TYPEOF(labels) != STRSXP || XLENGTH(labels) != 2))
+        return R_NilValue;
+    SEXP dn = PROTECT(Rf_allocVector(VECSXP, 2));
+    SET_VECTOR_ELT(dn, 0, VECTOR_ELT(names, 1));
+    SET_VECTOR_ELT(dn, 1, VECTOR_ELT(names, 0));
+    if (labels != R_NilValue) {
+        SEXP reversed = PROTECT(Rf_allocVector(STRSXP, 2));
+        SET_STRING_ELT(reversed, 0, STRING_ELT(labels, 1));
+        SET_STRING_ELT(reversed, 1, STRING_ELT(labels, 0));
+        Rf_setAttrib(dn, R_NamesSymbol, reversed);
+        UNPROTECT(1);
+    }
+    UNPROTECT(1);
+    return dn;
+}
+
+/* Return the ordinary matrix underlying a pending transpose for device
+ * planning. A user call to t() also accepts a regular, non-view input. */
+SEXP am_matrix_transpose(SEXP state, SEXP x, SEXP inverse_only) {
+    am_view a;
+    if (!matrix_view(x, &a) || a.p != R_NilValue) return R_NilValue;
+#if R_VERSION >= R_Version(4, 5, 0)
+    if (ANY_ATTRIB(a.data) || ANY_ATTRIB(a.dim)) return R_NilValue;
+#else
+    if (ATTRIB(a.data) != R_NilValue || ATTRIB(a.dim) != R_NilValue) return R_NilValue;
+#endif
+    int reversed = am_untranspose(&a);
+    if (!reversed && Rf_asLogical(inverse_only) != FALSE) return R_NilValue;
+    SEXP dn = PROTECT(reversed_axes(a.names));
+    if (dn == R_NilValue) {
+        UNPROTECT(1);
+        return R_NilValue;
+    }
+    SEXP dim = PROTECT(reversed ? a.dim : shape(a.nc, a.nr));
+    SEXP data = PROTECT(reversed ? a.data : am_transpose_data(a.data, a.dim));
+    SEXP out = am_matrix_result(state, data, dim, dn, R_NilValue, R_NilValue, 0, R_NilValue);
+    UNPROTECT(3);
+    return out;
+}
+
+/* The public wrapper class already has a transpose representation. It
+ * keeps the source, including a resident key or an unread device view. */
+SEXP am_transpose_view(SEXP state, SEXP x) {
+    if (!Rf_isS4(x) || string_value(Rf_getAttrib(x, R_ClassSymbol)) != cls_dense)
+        return R_NilValue;
+    SEXP dim = Rf_getAttrib(x, s_Dim);
+    if (TYPEOF(dim) != INTSXP || XLENGTH(dim) != 2 ||
+        Rf_getAttrib(dim, R_NamesSymbol) != R_NilValue) return R_NilValue;
+    SEXP dn = PROTECT(reversed_axes(Rf_getAttrib(x, s_Dimnames)));
+    if (dn == R_NilValue) {
+        UNPROTECT(1);
+        return R_NilValue;
+    }
+    SEXP out = PROTECT(new_identity(state, binding(state, s_transpose_prototype)));
+    if (out != R_NilValue) {
+        SEXP dims = PROTECT(shape(INTEGER(dim)[1], INTEGER(dim)[0]));
+        Rf_setAttrib(out, s_source, x);
+        Rf_setAttrib(out, s_Dim, dims);
+        Rf_setAttrib(out, s_Dimnames, dn);
+        Rf_setAttrib(out, s_src_id, Rf_getAttrib(x, s_object_id));
+        Rf_setAttrib(out, s_preferred_backend, Rf_getAttrib(x, s_preferred_backend));
+        Rf_setAttrib(out, s_policy, Rf_getAttrib(x, s_policy));
+        Rf_setAttrib(out, s_precision, Rf_getAttrib(x, s_precision));
+        UNPROTECT(1);
+    }
+    UNPROTECT(2);
+    return out;
 }
 
 /* Match adgeMatrix(value, preferred_backend = qr$backend,
@@ -1020,6 +1104,15 @@ static SEXP cpu_product(SEXP state, SEXP x, SEXP y, SEXP op, int planned, SEXP r
         UNPROTECT(2 + converted);
         return ans;
     }
+    /* Shape and labels above use the logical operands. From here on the
+     * BLAS flags describe the underlying buffers and leading dimensions. */
+    if (plain) {
+        if (ALTREP(a.data) && am_untranspose(&a)) {
+            ta = !ta;
+            if (self) tb = !tb;
+        }
+        if (!self && ALTREP(b.data) && am_untranspose(&b)) tb = !tb;
+    }
     SEXP data;
     if (self) {
         data = PROTECT(am_gram_data(state, a.data, a.dim, tb, plain));
@@ -1040,7 +1133,7 @@ static SEXP cpu_product(SEXP state, SEXP x, SEXP y, SEXP op, int planned, SEXP r
 #if defined(__APPLE__) && defined(__aarch64__)
                     /* Smaller products already fit in cache on the host
                      * and don't reliably repay the cost of dispatch. */
-                    handled = handled || (!kind && m >= 1792 && m <= 4096 && k >= 1024 && k <= 4096 &&
+                    handled = handled || (!ta && !tb && m >= 1792 && m <= 4096 && k >= 1024 && k <= 4096 &&
                               m * k >= 2048 * 2048 &&
                               Rf_asLogical(binding(state, s_accelerate_narrow)) == TRUE &&
                               am_parallel_gemv(a.data, b.data, out, m, k));
@@ -1049,7 +1142,7 @@ static SEXP cpu_product(SEXP state, SEXP x, SEXP y, SEXP op, int planned, SEXP r
                         F77_CALL(dgemv)(ta ? "T" : "N", &a.nr, &a.nc, &one, REAL_RO(a.data),
                                         &a.nr, REAL_RO(b.data), &inc, &zero, out, &inc FCONE);
                 }
-            } else if (!kind && n <= 8 && m >= 1024 && m <= 4096 && k >= 1024 && k <= 4096 &&
+            } else if (!ta && !tb && n <= 8 && m >= 1024 && m <= 4096 && k >= 1024 && k <= 4096 &&
                        Rf_asLogical(binding(state, s_accelerate_narrow)) == TRUE) {
                 /* For these shapes Accelerate runs B' A' faster than A B.
                  * BLAS reads both inputs in place. Only the narrow output
@@ -1341,6 +1434,9 @@ static SEXP cpu_reduce(SEXP state, SEXP x, int kind, int remove, SEXP route) {
         return R_NilValue;
     if (!a.nr || !a.nc) return R_NilValue;
     int cols = kind & 1, len = cols ? a.nc : a.nr, count = cols ? a.nr : a.nc;
+    /* Keep the visible names and output length. The physical margin is
+     * opposite for an unread transpose, including when dropping NAs. */
+    if (route != R_NilValue && ALTREP(a.data) && am_untranspose(&a)) cols = !cols;
     if (a.p == R_NilValue && len == 1 && count == 1 &&
         VECTOR_ELT(a.names, cols) == R_NilValue) {
         double value = REAL_RO(a.data)[0];
@@ -1348,7 +1444,10 @@ static SEXP cpu_reduce(SEXP state, SEXP x, int kind, int remove, SEXP route) {
     }
     SEXP ans = PROTECT(Rf_allocVector(REALSXP, len));
     double *restrict out = REAL(ans);
-    const double *upper = ALTREP(a.data) ? am_gram_upper(a.data, a.nr) : NULL;
+    /* A user may reuse a dense result vector as the values of a CSC
+     * matrix. Its original shape has no bearing on the sparse indices. */
+    const double *upper = ALTREP(a.data) && a.p == R_NilValue && a.nr == a.nc ?
+                          am_gram_upper(a.data, a.nr) : NULL;
     const double *data = upper ? upper : REAL_RO(a.data);
     if (upper) {
         /* Every off-diagonal contribution belongs to two sums. Give
@@ -1431,7 +1530,7 @@ static SEXP cpu_reduce(SEXP state, SEXP x, int kind, int remove, SEXP route) {
         if (kind >= 2)
             for (int i = 0; i < len; ++i) out[i] /= count;
     }
-    SEXP names = VECTOR_ELT(a.names, cols);
+    SEXP names = VECTOR_ELT(a.names, kind & 1);
     if (names != R_NilValue) Rf_setAttrib(ans, R_NamesSymbol, names);
     UNPROTECT(1);
     return ans;

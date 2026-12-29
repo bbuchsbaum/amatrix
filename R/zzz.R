@@ -98,6 +98,7 @@
   .amatrix_state$policies <- .amatrix_valid_policies
   .amatrix_state$precisions <- .amatrix_valid_precisions
   .amatrix_state$dense_prototype <- new("adgeMatrix")
+  .amatrix_state$transpose_prototype <- new("aTransposeView")
   .amatrix_state$sparse_prototype <- new("adgCMatrix")
   .amatrix_state$dgc_prototype <- new("dgCMatrix")
   .amatrix_state$dpo_prototype <- new("dpoMatrix", uplo = "U")

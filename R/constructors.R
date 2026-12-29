@@ -695,6 +695,8 @@ as_adgCMatrix <- function(
 # Always creates a new object_id distinct from the source so caches and
 # the residency registry remain independent.
 .new_aTransposeView <- function(source) {
+  view <- .Call(am_transpose_view, .amatrix_state, source)
+  if (!is.null(view)) return(view)
   oid <- .amatrix_next_object_id()
   dn <- source@Dimnames
   new(

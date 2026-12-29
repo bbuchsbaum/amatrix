@@ -18,6 +18,7 @@ on:
       - 'tools/check-matrix-runtime.R'
       - 'tools/benchmark-matrix-core.R'
       - 'tools/benchmark-matrix-arithmetic.R'
+      - 'tools/benchmark-matrix-transpose.R'
       - 'tools/benchmark-matrix-factors.R'
       - 'tools/benchmark-matrix-mixed.R'
       - 'tools/summarize-matrix-core.R'
@@ -152,6 +153,8 @@ jobs:
           cat paired/factors-matrix.csv
           Rscript --vanilla tools/benchmark-matrix-factors.R --keep-classes --named > paired/factors-matrix-named.csv
           cat paired/factors-matrix-named.csv
+          Rscript --vanilla tools/benchmark-matrix-transpose.R > paired/transpose.csv
+          cat paired/transpose.csv
       - name: Save paired timings and summaries
         if: steps.time.outcome == 'success'
         uses: actions/upload-artifact@v4

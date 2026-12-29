@@ -21,6 +21,7 @@
   # block, never a driver, device handle or native address.
   force(route)
   original <- list(
+    t = Matrix::t,
     solve = Matrix::solve,
     qr = Matrix::qr, qr.Q = Matrix::qr.Q, qr.R = Matrix::qr.R, qr.solve = qr.solve,
     qr.qy = Matrix::qr.qy, qr.qty = Matrix::qr.qty, qr.coef = Matrix::qr.coef,
@@ -31,6 +32,11 @@
     `+` = base::`+`, `-` = base::`-`, `*` = base::`*`, `[` = base::`[`, as.matrix = Matrix::as.matrix
   )
   local <- list(
+    t = function(x) {
+      value <- .Call(am_matrix_transpose, .amatrix_state, x, FALSE)
+      if (!is.null(value)) return(value)
+      Matrix::t(x)
+    },
     qr = function(x, ...) {
       if (!...length()) {
         value <- .Call(am_matrix_qr, .amatrix_state, x)
@@ -204,6 +210,25 @@
   # Cold sparse accelerators require a dense right-hand side. The
   # wrapped sparse pair may densify or return general storage.
   if (.amatrix_plain_csc(x) && (is.null(y) || .amatrix_plain_csc(y))) return(NULL)
+  # Fold an unread transpose into the operation before creating the
+  # device inputs. This also preserves a previous MLX or Metal result.
+  if (op %in% c("%*%", "crossprod", "tcrossprod") && identical(class(x), .amatrix_dge_class) &&
+      (is.null(y) || identical(class(y), .amatrix_dge_class))) {
+    source <- if (is.null(y) || op != "tcrossprod")
+      .Call(am_matrix_transpose, .amatrix_state, x, TRUE)
+    if (!is.null(source)) {
+      x <- source
+      op <- if (is.null(y)) {
+        if (op == "crossprod") "tcrossprod" else "crossprod"
+      } else if (op == "%*%") "crossprod" else "%*%"
+    } else if (!is.null(y) && op != "crossprod") {
+      source <- .Call(am_matrix_transpose, .amatrix_state, y, TRUE)
+      if (!is.null(source)) {
+        y <- source
+        op <- if (op == "%*%") "tcrossprod" else "%*%"
+      }
+    }
+  }
   if (isS4(x) && isS4(y)) {
     pair <- .amatrix_scope_inputs(list(x, y), route$policy, route$precision, route$preferred)
     a <- pair[[1L]]

@@ -57,10 +57,14 @@ expressions <- quote({
                      dimnames = list(row = letters[1:3], col = LETTERS[1:3])), sparse = FALSE)
   Y <- matrix(1:6 + 0, 3L, dimnames = list(row = letters[1:3], rhs = c("u", "v")))
   Q <- qr(H)
+  D <- new("dgeMatrix", Dim = c(29L, 17L), x = as.double(seq_len(29L * 17L)),
+           Dimnames = list(rows = as.character(seq_len(29L)), cols = NULL))
   Z <- sparse.model.matrix(~ 0 + f, data.frame(f = factor(rep(letters[1:3], 2))))
   v <- sparseVector(i = c(1L, 3L), x = c(1, 2), length = 6L)
   results <- list(
     dense = crossprod(M), sparse = A, solve = solve(A, b),
+    dense_t = t(D), dense_tt = t(t(D)), dense_t_left = t(D) %*% D,
+    dense_t_right = D %*% t(D), dense_t_gram = crossprod(t(D)),
     dense_inverse = solve(H), dense_rhs = solve(H, Y), vector_rhs = solve(H, Y[, 1L]),
     dense_qr = Q, dense_Q = qr.Q(Q), dense_R = qr.R(Q), dense_coef = qr.coef(Q, Y),
     dense_qy = qr.qy(Q, Y), dense_qty = qr.qty(Q, Y), dense_qr_solve = qr.solve(Q, Y),

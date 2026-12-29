@@ -24,6 +24,10 @@ SEXP am_cpu_wrap(SEXP state, SEXP from, SEXP data, SEXP dim, SEXP names, SEXP i,
 SEXP am_matrix_result(SEXP state, SEXP data, SEXP dim, SEXP names, SEXP i, SEXP p,
                       int symmetric, SEXP factors);
 SEXP am_matrix_product(SEXP state, SEXP x, SEXP y, SEXP op, SEXP route);
+SEXP am_matrix_transpose(SEXP state, SEXP x, SEXP inverse_only);
+SEXP am_transpose_view(SEXP state, SEXP x);
+SEXP am_transpose_data(SEXP data, SEXP dim);
+int am_untranspose(am_view *v);
 SEXP am_matrix_arith(SEXP state, SEXP x, SEXP y, SEXP op, SEXP route);
 SEXP am_matrix_reduce(SEXP state, SEXP x, SEXP op, SEXP remove, SEXP route);
 SEXP am_matrix_upper(SEXP state, SEXP x);

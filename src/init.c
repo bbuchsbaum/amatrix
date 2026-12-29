@@ -7,6 +7,7 @@ extern void am_deferred_init(DllInfo *dll);
 extern void am_buffer_init(DllInfo *dll);
 extern void am_host_matrix_init(DllInfo *dll);
 extern void am_gram_init(DllInfo *dll);
+extern void am_transpose_init(DllInfo *dll);
 extern SEXP am_deferred_placeholder(SEXP length);
 extern SEXP am_force_host(SEXP data);
 extern SEXP am_scope_masked(SEXP inputs, SEXP keys);
@@ -35,6 +36,8 @@ static const R_CallMethodDef call_methods[] = {
   {"am_object_id", (DL_FUNC) &am_object_id, 1},
   {"am_adopt_checked", (DL_FUNC) &am_adopt_checked, 11},
   {"am_scope_matrix", (DL_FUNC) &am_scope_matrix, 6},
+  {"am_matrix_transpose", (DL_FUNC) &am_matrix_transpose, 3},
+  {"am_transpose_view", (DL_FUNC) &am_transpose_view, 2},
   {"am_matrix_product", (DL_FUNC) &am_matrix_product, 5},
   {"am_matrix_arith", (DL_FUNC) &am_matrix_arith, 5},
   {"am_matrix_reduce", (DL_FUNC) &am_matrix_reduce, 5},
@@ -73,6 +76,7 @@ void R_init_amatrix(DllInfo *dll) {
   am_cpu_init();
   am_deferred_init(dll);
   am_gram_init(dll);
+  am_transpose_init(dll);
   am_buffer_init(dll);
   am_host_matrix_init(dll);
   R_registerRoutines(dll, NULL, call_methods, NULL, NULL);
