@@ -3665,7 +3665,7 @@ am_batch_crossprod <- function(A) {
       !is.null(dn[[2L]]) && length(dn[[2L]]) != ncol(result)) return(result)
   # An equal-shaped deferred result can inherit the wrong inner margin.
   # Assigning only its Dimnames slot keeps the data on the device.
-  if (inherits(result, "aMatrix")) {
+  if (inherits(result, c("aMatrix", "dgeMatrix"))) {
     if (!identical(result@Dimnames, dn)) result@Dimnames <- dn
   } else if (is.matrix(result) && !identical(dn, list(NULL, NULL))) {
     dimnames(result) <- dn

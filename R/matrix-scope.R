@@ -225,6 +225,39 @@
   .amatrix_scope_inputs(list(x), route$policy, route$precision, route$preferred)[[1L]]
 }
 
+# The MLX view holds its own reference to the evaluated array. For ordinary
+# dense inputs the three registry keys need only live through this call.
+# Consult the same policy, calibration and health checks as a wrapped product.
+.amatrix_matrix_product_view <- function(x, y, a, b, op) {
+  method <- if (op == "%*%") "matmul" else op
+  choice <- .amatrix_backend_for(a, method, b)
+  backend <- choice$backend
+  if (!identical(choice$name, "mlx") ||
+      !isTRUE(attr(backend$supports, "amatrix.mlx.managed_upload")) ||
+      !is.function(backend$reusable_view) || !is.function(backend$resident_view) ||
+      !.amatrix_backend_supports_resident_op(backend, method, a, b)) return(NULL)
+  i <- if (op == "crossprod") 2L else 1L
+  j <- if (op == "tcrossprod") 1L else 2L
+  dims <- c(x@Dim[[i]], y@Dim[[j]])
+  lhs <- .amatrix_next_resident_key("mlx")
+  rhs <- .amatrix_next_resident_key("mlx")
+  out <- .amatrix_next_resident_key("mlx")
+  on.exit({
+    try(backend$resident_drop(out), silent = TRUE)
+    try(backend$resident_drop(rhs), silent = TRUE)
+    try(backend$resident_drop(lhs), silent = TRUE)
+  })
+  data <- tryCatch({
+    backend$resident_store(lhs, x)
+    backend$resident_store(rhs, y)
+    backend[[paste0(method, "_resident")]](lhs, rhs, out, defer = TRUE)
+    backend$resident_view(out, dims)
+  }, error = function(e) NULL)
+  if (!is.double(data) || !is.null(dim(data)) || length(data) != prod(dims)) return(NULL)
+  result <- .amatrix_plain_dge(data, dims, list(NULL, NULL))
+  .amatrix_with_product_dimnames(result, x, i, y, j)
+}
+
 .amatrix_matrix_compute <- function(route, x, y, op) {
   # Cold sparse accelerators require a dense right-hand side. The
   # wrapped sparse pair may densify or return general storage.
@@ -252,6 +285,13 @@
     pair <- .amatrix_scope_inputs(list(x, y), route$policy, route$precision, route$preferred)
     a <- pair[[1L]]
     b <- pair[[2L]]
+    if (identical(route$preferred, "mlx") && identical(route$precision, "fast") &&
+        is.null(getOption("amatrix.defer_host")) &&
+        op %in% c("%*%", "crossprod", "tcrossprod") &&
+        identical(class(x), .amatrix_dge_class) && identical(class(y), .amatrix_dge_class)) {
+      view <- .amatrix_matrix_product_view(x, y, a, b, op)
+      if (!is.null(view)) return(view)
+    }
   } else {
     a <- .amatrix_matrix_input(x, route)
     b <- .amatrix_matrix_input(y, route)
