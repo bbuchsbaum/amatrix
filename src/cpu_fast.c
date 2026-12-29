@@ -24,7 +24,8 @@
     F(calibration) F(calibration_absent_key) F(host_blas_class) F(accelerate_narrow) \
     F(product_labels) F(solve_cache) F(unnamed_inverse) F(solve_rhs_names) \
     F(matmul) F(crossprod) F(tcrossprod) F(ewise) F(rowSums) F(colSums) \
-    F(margin_fallback) F(empty_mean) F(nan_as_missing) F(resident_entry) F(cold_support) F(auto)
+    F(margin_fallback) F(empty_mean) F(nan_as_missing) F(resident_entry) F(cold_support) F(auto) \
+    F(sparse_qr)
 
 #define DECLARE(name) static SEXP s_##name;
 AM_SYMBOLS(DECLARE)
@@ -60,6 +61,41 @@ static inline SEXP binding(SEXP env, SEXP sym) {
 static inline int string_is(SEXP value, const char *s) {
     return TYPEOF(value) == STRSXP && XLENGTH(value) == 1 &&
         strcmp(CHAR(STRING_ELT(value, 0)), s) == 0;
+}
+
+/* Memoize just the wrapper of an actual Matrix-cached default QR.
+ * Compare the live slots, not a saved object id: a replacement can
+ * share its parent's environment or drop the factors independently.
+ * Old Matrix versions without a factor cache never take this path. */
+SEXP am_sparse_qr_cache(SEXP x, SEXP result) {
+    SEXP env = Rf_getAttrib(x, s_finalizer_env);
+    SEXP factors = Rf_getAttrib(x, s_factors);
+    if (TYPEOF(env) != ENVSXP || TYPEOF(factors) != VECSXP || !XLENGTH(factors))
+        return R_NilValue;
+    SEXP keys[] = {s_factors, s_x, s_i, s_p, s_Dim, s_Dimnames, s_preferred_backend,
+                   s_precision, R_ClassSymbol};
+    const int n = (int) (sizeof(keys) / sizeof(keys[0]));
+    SEXP cached = result == R_NilValue ? binding(env, s_sparse_qr) : R_NilValue;
+    if (result == R_NilValue) {
+        if (TYPEOF(cached) != VECSXP || XLENGTH(cached) != n + 1) return R_NilValue;
+        for (int j = 0; j < n; ++j)
+            if (VECTOR_ELT(cached, j) != Rf_getAttrib(x, keys[j])) return R_NilValue;
+        result = VECTOR_ELT(cached, n);
+    }
+    /* Even an in-place edit to the factors list must not revive old QR. */
+    if (TYPEOF(result) != VECSXP || !XLENGTH(result)) return R_NilValue;
+    SEXP raw = VECTOR_ELT(result, 0);
+    R_xlen_t k = 0;
+    while (k < XLENGTH(factors) && VECTOR_ELT(factors, k) != raw) ++k;
+    if (k == XLENGTH(factors)) return R_NilValue;
+    if (cached == R_NilValue) {
+        cached = PROTECT(Rf_allocVector(VECSXP, n + 1));
+        for (int j = 0; j < n; ++j) SET_VECTOR_ELT(cached, j, Rf_getAttrib(x, keys[j]));
+        SET_VECTOR_ELT(cached, n, result);
+        Rf_defineVar(s_sparse_qr, cached, env);
+        UNPROTECT(1);
+    }
+    return result;
 }
 
 static inline SEXP string_value(SEXP x) {
@@ -612,6 +648,21 @@ static SEXP shape(int m, int n) {
     INTEGER(dims)[0] = m;
     INTEGER(dims)[1] = n;
     return dims;
+}
+
+/* Match adgeMatrix(value, preferred_backend = qr$backend,
+ * precision = qr$precision) for a flat numeric result. */
+SEXP am_qr_result(SEXP state, SEXP data, int m, int n, SEXP names, SEXP backend, SEXP precision) {
+    SEXP policy = binding(state, s_default_policy);
+    if (!scalar_string(backend) || !allowed(policy, binding(state, s_policies)) ||
+        !allowed(precision, binding(state, s_precisions))) return R_NilValue;
+    SEXP dim = PROTECT(shape(m, n));
+    if (names == R_NilValue) names = Rf_allocVector(VECSXP, 2);
+    PROTECT(names);
+    SEXP ans = wrap(state, data, dim, names, R_NilValue, R_NilValue,
+                    backend, policy, precision, R_NilValue);
+    UNPROTECT(2);
+    return ans;
 }
 
 /* Keep the axis labels as well as the names of individual rows and columns. */

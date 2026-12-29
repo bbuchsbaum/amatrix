@@ -112,3 +112,21 @@ am_tcrossprod <- function(x, y = NULL, ...) {
   if (!is.null(value)) return(value)
   .am_colmeans_impl(x, na.rm)
 }
+
+.amatrix_sparse_qr <- function(x, ...) {
+  if (nargs() == 1L) {
+    cached <- .Call(am_sparse_qr_cache, x, NULL)
+    if (!is.null(cached)) return(cached)
+  }
+  # Matrix owns the cache and all its order, warning and invalidation
+  # rules. Calling its dgCMatrix method on the actual subclass lets the
+  # running version populate x@factors instead of a temporary copy.
+  raw <- .amatrix_state$sparse_qr(x, ...)
+  f <- .amatrix_wrap_sparse_qr(raw, x)
+  # Matrix warns on each use of a structurally deficient factor.
+  if (nargs() == 1L && length(x@factors) && !is.na(f$rank) &&
+      raw@V@Dim[1L] == raw@Dim[1L]) {
+    .Call(am_sparse_qr_cache, x, f)
+  }
+  f
+}

@@ -302,7 +302,7 @@ setMethod("solve", signature(a = "adgCMatrix", b = "ANY"), function(a, b, ...) a
 #' @aliases chol,adgCMatrix-method
 setMethod("chol", "adgCMatrix", function(x, ...) am_chol(x, ...))
 #' @noRd
-setMethod("qr", "adgCMatrix", function(x, ...) am_qr(x, ...))
+setMethod("qr", "adgCMatrix", .amatrix_sparse_qr)
 
 #' Singular value decomposition for adgCMatrix
 #'

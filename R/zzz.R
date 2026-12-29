@@ -241,6 +241,7 @@
   if (".__T__qr.X:base" %in% keys) {
     methods::setMethod("qr.X", "amQR", .amatrix_qr_X, where = ns)
   }
+  .amatrix_state$sparse_qr <- methods::selectMethod("qr", "dgCMatrix", fdef = Matrix::qr)
   .amatrix_state$matrix_tables <- keys
   invisible(NULL)
 }

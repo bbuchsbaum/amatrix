@@ -1493,8 +1493,7 @@ am_qr <- function(x, ...) {
   x <- .amatrix_qr_arg(x)
 
   if (inherits(x, "adgCMatrix")) {
-    host <- amatrix_materialize_host(x)
-    return(.amatrix_wrap_sparse_qr(Matrix::qr(host, ...), x, method = "cpu"))
+    return(.amatrix_sparse_qr(x, ...))
   }
   # Native device QR implements an unpivoted thin decomposition. In
   # particular it cannot implement LINPACK's tol or LAPACK's pivoting.
@@ -1504,7 +1503,11 @@ am_qr <- function(x, ...) {
       (...length() || x@preferred_backend == "cpu" || x@policy == "cpu")) {
     host <- .Call(am_cpu_read, .amatrix_state, x, NULL)
     if (is.null(host) && ...length()) host <- as.matrix(amatrix_materialize_host(x))
-    if (!is.null(host)) return(.amatrix_wrap_qr(base::qr(host, ...), x))
+    if (!is.null(host)) {
+      f <- if (!...length()) .Call(am_qr_factor, host)
+      if (is.null(f)) f <- base::qr(host, ...)
+      return(.amatrix_wrap_qr(f, x))
+    }
   }
   qr_value <- amatrix_dispatch_op(
     x = x,

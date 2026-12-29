@@ -884,8 +884,10 @@ am_lu_solve <- function(factor, B) {
     .amatrix_abort_bad_arg("factor must be an amLU object")
   }
   scalar_out <- is.vector(B) || (is.matrix(B) && ncol(B) == 1L)
-  B_mat <- if (is.vector(B)) matrix(B, ncol = 1L) else as.matrix(B)
-  if (nrow(B_mat) != nrow(factor@A)) {
+  B_mat <- if (is.matrix(B) && !is.object(B)) B else if (is.vector(B)) {
+    matrix(B, ncol = 1L)
+  } else as.matrix(B)
+  if (dim(B_mat)[1L] != dim(factor@A)[1L]) {
     .amatrix_abort_bad_arg(sprintf(
       "B must have %d row(s) to match the factor, not %d", nrow(factor@A), nrow(B_mat)
     ))
@@ -897,8 +899,9 @@ am_lu_solve <- function(factor, B) {
   } else {
     if (!is.double(B_mat)) storage.mode(B_mat) <- "double"
     out <- .Call(am_lu_apply, lu_fac@x, lu_fac@perm, lu_fac@Dim, B_mat)
-    dn <- list(colnames(factor@A), colnames(B_mat))
-    dimnames(out) <- if (is.null(dn[[1L]]) && is.null(dn[[2L]])) NULL else dn
+    rows <- dimnames(factor@A)[[2L]]
+    cols <- dimnames(B_mat)[[2L]]
+    if (!is.null(rows) || !is.null(cols)) dimnames(out) <- list(rows, cols)
     out
   }
   if (scalar_out && ncol(x) == 1L) drop(x) else x

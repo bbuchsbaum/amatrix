@@ -17,6 +17,7 @@ on:
       - 'tools/check-matrix-compatibility.R'
       - 'tools/check-matrix-runtime.R'
       - 'tools/benchmark-matrix-core.R'
+      - 'tools/benchmark-matrix-factors.R'
       - 'tools/benchmark-matrix-mixed.R'
       - 'tools/summarize-matrix-core.R'
       - 'tools/matrix-client/**'
@@ -139,6 +140,10 @@ jobs:
           cat paired/mixed.csv
           Rscript --vanilla tools/benchmark-matrix-mixed.R --plain > paired/plain.csv
           cat paired/plain.csv
+          Rscript --vanilla tools/benchmark-matrix-factors.R > paired/factors.csv
+          cat paired/factors.csv
+          Rscript --vanilla tools/benchmark-matrix-factors.R --named > paired/factors-named.csv
+          cat paired/factors-named.csv
       - name: Save paired timings and summaries
         if: steps.time.outcome == 'success'
         uses: actions/upload-artifact@v4

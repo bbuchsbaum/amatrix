@@ -245,7 +245,9 @@ setOldClass(c("amQR", "amDenseQR"))
       thin = TRUE,
       pivoted = pivoted,
       pivot = pivot,
-      state = .amatrix_qr_state(factor = qr_obj, factor_source = "native"),
+      # A cached sparse result has no lazy device state. A plain list
+      # keeps changes to one returned wrapper private to that caller.
+      state = list(factor = qr_obj, factor_source = "native"),
       q_materialized = FALSE,
       r_materialized = FALSE
     ),
@@ -979,6 +981,8 @@ dim.amDenseQR <- function(x) {
 #' @exportMethod qr.Q
 setMethod("qr.Q", signature(qr = "amQR"), function(qr, complete = FALSE, Dvec) {
   if (missing(Dvec)) {
+    ans <- .Call(am_qr_apply, .amatrix_state, qr, NULL, 1L, complete)
+    if (!is.null(ans)) return(ans)
     q <- .amatrix_qr_q(qr, complete = complete)
   } else if (identical(qr$representation, "base_qr")) {
     q <- qr.Q(.amatrix_qr_factor(qr), complete = complete, Dvec = Dvec)
@@ -992,6 +996,8 @@ setMethod("qr.Q", signature(qr = "amQR"), function(qr, complete = FALSE, Dvec) {
 
 #' @exportMethod qr.R
 setMethod("qr.R", signature(qr = "amQR"), function(qr, complete = FALSE) {
+  ans <- .Call(am_qr_apply, .amatrix_state, qr, NULL, 0L, complete)
+  if (!is.null(ans)) return(ans)
   .amatrix_rewrap_qr_result(qr, .amatrix_qr_r(qr, complete = complete))
 })
 
@@ -1022,11 +1028,15 @@ setMethod("qr.solve", signature(a = "amQR", b = "missing"), function(a, b, tol =
 
 #' @exportMethod qr.solve
 setMethod("qr.solve", signature(a = "amQR", b = "ANY"), function(a, b, tol = 1e-07) {
+  ans <- .Call(am_qr_apply, .amatrix_state, a, b, 7L, FALSE)
+  if (!is.null(ans)) return(ans)
   .amatrix_qr_rhs(a, b, .amatrix_qr_solve_value, tol = tol)
 })
 
 #' @exportMethod qr.coef
 setMethod("qr.coef", signature(qr = "amQR", y = "ANY"), function(qr, y) {
+  ans <- .Call(am_qr_apply, .amatrix_state, qr, y, 4L, FALSE)
+  if (!is.null(ans)) return(ans)
   .amatrix_qr_rhs(qr, y, .amatrix_qr_coef_value)
 })
 
@@ -1049,20 +1059,30 @@ setMethod("qr.coef", signature(qr = "amQR", y = "ANY"), function(qr, y) {
 
 #' @exportMethod qr.qty
 setMethod("qr.qty", signature(qr = "amQR", y = "ANY"), function(qr, y) {
+  ans <- .Call(am_qr_apply, .amatrix_state, qr, y, 3L, FALSE)
+  if (!is.null(ans)) return(ans)
   .amatrix_qr_rhs(qr, y, .amatrix_qr_apply_q, transpose = TRUE)
 })
 
 #' @exportMethod qr.qy
 setMethod("qr.qy", signature(qr = "amQR", y = "ANY"), function(qr, y) {
+  ans <- .Call(am_qr_apply, .amatrix_state, qr, y, 2L, FALSE)
+  if (!is.null(ans)) return(ans)
   .amatrix_qr_rhs(qr, y, .amatrix_qr_apply_q, transpose = FALSE)
 })
 
 #' @exportMethod qr.fitted
 setMethod("qr.fitted", signature(qr = "amQR", y = "ANY"), function(qr, y, k = NULL) {
+  if (is.null(k)) {
+    ans <- .Call(am_qr_apply, .amatrix_state, qr, y, 5L, FALSE)
+    if (!is.null(ans)) return(ans)
+  }
   .amatrix_qr_rhs(qr, y, .amatrix_qr_fitted_value, k = k)
 })
 
 #' @exportMethod qr.resid
 setMethod("qr.resid", signature(qr = "amQR", y = "ANY"), function(qr, y) {
+  ans <- .Call(am_qr_apply, .amatrix_state, qr, y, 6L, FALSE)
+  if (!is.null(ans)) return(ans)
   .amatrix_qr_rhs(qr, y, .amatrix_qr_resid_value)
 })
