@@ -2148,21 +2148,24 @@ static SEXP amatrix_mlx_resident_store_real(SEXP key, SEXP x) {
     amatrix_mlx_free_array_if_needed(storage);
     error("mlx GPU stream is unavailable");
   }
-  int failed = storage.ctx == NULL || mlx_transpose(&arr, storage, stream) != 0 ||
-               mlx_array_eval(arr) != 0;
+  /* MLX owns the converted buffer. Keep the transpose in the graph so
+   * both operands can be evaluated with the first operation that uses
+   * them. No live R pointer is needed after this call. */
+  int failed = storage.ctx == NULL || mlx_transpose(&arr, storage, stream) != 0;
   mlx_stream_free(stream);
   amatrix_mlx_free_array_if_needed(storage);
   if (failed) {
     amatrix_mlx_free_array_if_needed(arr);
-    error("resident_store: mlx_array_eval failed");
+    error("resident_store: cannot build the MLX input");
   }
   amatrix_mlx_resident_entry* entry = amatrix_mlx_registry_reserve(CHAR(asChar(key)));
   entry->array = arr;
   return ScalarLogical(1);
 }
 
-/* Complete the computation in both modes. Only eager callers need the
- * extra allocation, cast and transpose into a host double matrix. */
+/* Both paths evaluate the output synchronously. A stream barrier before
+ * this point would wait on earlier work without scheduling the product.
+ * Only eager callers need the cast and copy into a host double matrix. */
 static SEXP amatrix_mlx_resident_result(mlx_array arr, SEXP defer) {
   if (asLogical(defer) != TRUE) return amatrix_mlx_result_to_r_matrix(arr);
   if (mlx_array_eval(arr) != 0) error("mlx deferred evaluation failed");
@@ -2281,7 +2284,6 @@ static SEXP amatrix_mlx_matmul_resident_real(SEXP x_key, SEXP y_key, SEXP out_ke
   mlx_array ax = amatrix_mlx_array_from_resident_key(x_key);
   mlx_array ay = amatrix_mlx_array_from_resident_key(y_key);
   mlx_array out = mlx_array_new();
-  SEXP result = R_NilValue;
   amatrix_mlx_resident_entry* entry = NULL;
 
   amatrix_mlx_install_error_handler();
@@ -2295,17 +2297,10 @@ static SEXP amatrix_mlx_matmul_resident_real(SEXP x_key, SEXP y_key, SEXP out_ke
     error("mlx resident matmul failed");
   }
 
-  if (mlx_synchronize(stream) != 0) {
-    mlx_stream_free(stream);
-    amatrix_mlx_free_array_if_needed(out);
-    error("mlx resident matmul synchronize failed");
-  }
-
+  mlx_stream_free(stream);
   entry = amatrix_mlx_registry_reserve(CHAR(asChar(out_key)));
   entry->array = out;
-  result = amatrix_mlx_resident_result(entry->array, defer);
-  mlx_stream_free(stream);
-  return result;
+  return amatrix_mlx_resident_result(entry->array, defer);
 }
 
 static SEXP amatrix_mlx_matmul_resident_host_real(SEXP x_key, SEXP y) {
@@ -2343,7 +2338,6 @@ static SEXP amatrix_mlx_crossprod_resident_real(SEXP x_key, SEXP y_key, SEXP out
   mlx_array ay = isNull(y_key) ? ax : amatrix_mlx_array_from_resident_key(y_key);
   mlx_array at = mlx_array_new();
   mlx_array out = mlx_array_new();
-  SEXP result = R_NilValue;
   amatrix_mlx_resident_entry* entry = NULL;
 
   amatrix_mlx_install_error_handler();
@@ -2365,20 +2359,11 @@ static SEXP amatrix_mlx_crossprod_resident_real(SEXP x_key, SEXP y_key, SEXP out
     error("mlx resident crossprod matmul failed");
   }
 
-  if (mlx_synchronize(stream) != 0) {
-    mlx_stream_free(stream);
-    amatrix_mlx_free_array_if_needed(at);
-    amatrix_mlx_free_array_if_needed(out);
-    error("mlx resident crossprod synchronize failed");
-  }
-
-  entry = amatrix_mlx_registry_reserve(CHAR(asChar(out_key)));
-  entry->array = out;
-  result = amatrix_mlx_resident_result(entry->array, defer);
-
   mlx_stream_free(stream);
   amatrix_mlx_free_array_if_needed(at);
-  return result;
+  entry = amatrix_mlx_registry_reserve(CHAR(asChar(out_key)));
+  entry->array = out;
+  return amatrix_mlx_resident_result(entry->array, defer);
 }
 
 static SEXP amatrix_mlx_tcrossprod_resident_real(SEXP x_key, SEXP y_key, SEXP out_key, SEXP defer) {
@@ -2387,7 +2372,6 @@ static SEXP amatrix_mlx_tcrossprod_resident_real(SEXP x_key, SEXP y_key, SEXP ou
   mlx_array ay = isNull(y_key) ? ax : amatrix_mlx_array_from_resident_key(y_key);
   mlx_array bt = mlx_array_new();
   mlx_array out = mlx_array_new();
-  SEXP result = R_NilValue;
   amatrix_mlx_resident_entry* entry = NULL;
 
   amatrix_mlx_install_error_handler();
@@ -2409,20 +2393,11 @@ static SEXP amatrix_mlx_tcrossprod_resident_real(SEXP x_key, SEXP y_key, SEXP ou
     error("mlx resident tcrossprod matmul failed");
   }
 
-  if (mlx_synchronize(stream) != 0) {
-    mlx_stream_free(stream);
-    amatrix_mlx_free_array_if_needed(bt);
-    amatrix_mlx_free_array_if_needed(out);
-    error("mlx resident tcrossprod synchronize failed");
-  }
-
-  entry = amatrix_mlx_registry_reserve(CHAR(asChar(out_key)));
-  entry->array = out;
-  result = amatrix_mlx_resident_result(entry->array, defer);
-
   mlx_stream_free(stream);
   amatrix_mlx_free_array_if_needed(bt);
-  return result;
+  entry = amatrix_mlx_registry_reserve(CHAR(asChar(out_key)));
+  entry->array = out;
+  return amatrix_mlx_resident_result(entry->array, defer);
 }
 
 static SEXP amatrix_mlx_ewise_resident_real(SEXP lhs_key, SEXP rhs, SEXP op, SEXP out_key, SEXP defer) {

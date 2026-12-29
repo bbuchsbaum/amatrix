@@ -42,6 +42,28 @@ test_that("large uploads own their data until the last MLX view is read", {
   }
 })
 
+test_that("deferred input views own both buffers through the first evaluation", {
+  skip_if_not(amatrix_mlx_is_available(), "MLX GPU unavailable")
+  b <- amatrix_mlx_backend()
+  keys <- paste0("first-eval-", c("a", "b", "out"))
+  on.exit(for (key in keys) b$resident_drop(key), add = TRUE)
+  set.seed(3045)
+  # Test both copied and managed buffers, including a partial final page.
+  for (n in c(13L, 256L, 257L)) {
+    a <- matrix(rnorm(n * 256L), n)
+    y <- matrix(rnorm(256L * (n + 2L)), 256L)
+    expected <- a %*% y
+    b$resident_store(keys[1L], a)
+    b$resident_store(keys[2L], y)
+    a[] <- y[] <- 0
+    invisible(gc())
+    expect_null(b$matmul_resident(keys[1L], keys[2L], keys[3L], defer = TRUE))
+    for (key in keys[1:2]) b$resident_drop(key)
+    expect_equal(b$resident_materialize(keys[3L]), expected, tolerance = 1e-4)
+    b$resident_drop(keys[3L])
+  }
+})
+
 test_that("large contiguous transfers round-trip all stripes and the final partial page", {
   skip_if_not(amatrix_mlx_is_available(), "MLX GPU unavailable")
   b <- amatrix_mlx_backend()
