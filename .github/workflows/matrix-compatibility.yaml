@@ -253,6 +253,9 @@ jobs:
           done
           Rscript --vanilla tools/benchmark-matrix-mixed.R > paired/mixed.csv
           cat paired/mixed.csv
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            Rscript --vanilla tools/benchmark-matrix-mixed.R --wide > paired/wide.csv
+          fi
           Rscript --vanilla tools/benchmark-matrix-arithmetic.R > paired/arithmetic.csv
           cat paired/arithmetic.csv
           Rscript --vanilla tools/benchmark-matrix-mixed.R --plain > paired/plain.csv

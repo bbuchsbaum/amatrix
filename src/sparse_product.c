@@ -15,7 +15,7 @@
 #define AM_FIXED_WIDTH static inline
 #endif
 
-#if defined(__APPLE__) && defined(__aarch64__)
+#if defined(__APPLE__) && defined(__aarch64__) && defined(__ARM_NEON)
 # define AM_SCATTER_WIDTH 16
 #else
 # define AM_SCATTER_WIDTH 8
@@ -282,7 +282,23 @@ static inline void store_panel_row(const product *p, int i, int j, int width, co
  * ranges of columns of A can then read the same packed rows. For wider
  * results each worker packs its own panel instead. */
 static inline void pack_rhs(const product *p, double *panel, int first, int width, int pitch) {
-    for (int l = 0; l < p->k; ++l)
+    int l = 0;
+#if AM_SCATTER_WIDTH == 16
+    /* Transpose pairs of adjacent rows with contiguous loads and stores.
+     * Leave odd rows, partial panels and larger working sets to the
+     * original loop. Eight doubles per row fit 1024 rows in 64 KiB. */
+    if (pitch == 8 && width == 8 && p->k <= 1024) {
+        for (; l + 1 < p->k; l += 2) {
+            for (int c = 0; c < 8; c += 2) {
+                const double *a = p->b + (R_xlen_t)(first+c)*p->k + l;
+                float64x2_t u = vld1q_f64(a), v = vld1q_f64(a + p->k);
+                vst1q_f64(panel + 8*l + c, vzip1q_f64(u, v));
+                vst1q_f64(panel + 8*(l+1) + c, vzip2q_f64(u, v));
+            }
+        }
+    }
+#endif
+    for (; l < p->k; ++l)
         for (int c = 0; c < pitch; ++c)
             panel[pitch*l+c] = c < width ? p->b[(R_xlen_t)(first+c)*p->k+l] : 0;
 }
@@ -513,7 +529,21 @@ static void mixed_product(product *p, int dense_left) {
         run_blocks(p, n, m <= 8 ? 32768 : 1024, dense_by_sparse);
         return;
     }
-    int j = 0;
+    int j = 0, batch = 32;
+#if AM_SCATTER_WIDTH == 16
+    /* For wide S %*% X, a bounded CSC transpose lets the existing dot
+     * kernel write each result once. The transpose visits columns in
+     * order, preserving the original sequence of additions in every row.
+     * Avoid packing mostly empty inputs and long dot products. */
+    if (p->kind == 0 && n >= 64 && m >= 64 && k >= 64 &&
+        m <= 2048 && k <= 1024 && work >= 65536 &&
+        nnz >= m && nnz >= k && nnz <= 24*m && nnz <= 32*k) {
+        p->a = transpose(a, m, k);
+        p->kind = 1;
+        /* At most 32768 entries x 1024 columns between interrupt checks. */
+        batch = 128;
+    }
+#endif
     const int rows = p->kind == 1 ? k : m;
     if ((n >= 4 || (p->kind != 1 && n >= 2 && nnz >= 65536)) && rows <= 32768) {
         int pitch = 8;
@@ -537,7 +567,7 @@ static void mixed_product(product *p, int dense_left) {
         else
 #endif
             p->scratch = need <= 8 * 128 ? small : (double *)R_alloc(need, sizeof(double));
-        run_blocks(p, blocks, 32, sparse_panels);
+        run_blocks(p, blocks, batch, sparse_panels);
         return;
     }
     const R_xlen_t stride = p->flip ? n : 1;

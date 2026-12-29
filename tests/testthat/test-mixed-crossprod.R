@@ -184,3 +184,42 @@ test_that("wide dense lanes preserve both sparse orientations and partial panels
     }
   }
 })
+
+test_that("wide dense right sides preserve CSC term order and the last partial panel", {
+  withr::local_seed(48717L)
+  m <- 129L
+  k <- 131L
+  a <- Matrix::rsparsematrix(m - 1L, k, nnz = 1600L)
+  # Exactly one nonzero in each of the first three columns of the first
+  # row. Combining the cancelling pair before the prefix would give three.
+  s <- rbind(Matrix::sparseMatrix(i = rep(1L, 3L), j = 1:3,
+                                  x = c(3, 1e20, -1e20), dims = c(1L, k)), a)
+  rownames(s) <- paste0("r", seq_len(m))
+  x <- adgCMatrix(s, mode = "exact")
+  for (n in c(63L, 64L, 65L, 257L, 1025L)) {
+    b <- matrix(rnorm(k * n), k, dimnames = list(NULL, paste0("c", seq_len(n))))
+    b[1:3, ] <- 1
+    b[5:7, n] <- c(NA_real_, NaN, Inf)
+    h <- new("dgeMatrix", Dim = dim(b), x = as.double(b), Dimnames = dimnames(b))
+    y <- adgeMatrix(h, mode = "exact")
+    expected <- s %*% h
+    serial <- withr::with_options(list(amatrix.cpu_threads = 1L), x %*% y)
+    parallel <- withr::with_options(list(amatrix.cpu_threads = 6L), x %*% y)
+    expect_identical(parallel@x, serial@x)
+    expect_identical(dimnames(parallel), dimnames(expected))
+    expect_identical(parallel@x[seq.int(1L, m * n, m)], numeric(n))
+    expect_equal(as.matrix(parallel), as.matrix(expected), tolerance = 1e-10)
+    ordinary <- with_amatrix(keep_classes = TRUE, code = s %*% h)
+    expect_identical(class(ordinary), class(expected))
+    expect_identical(dimnames(ordinary), dimnames(expected))
+    expect_identical(ordinary@x, serial@x)
+  }
+  # The transpose indexes both arrays. Reject malformed offsets and rows
+  # before allocating or writing the transposed representation.
+  bad <- x
+  bad@p[17L] <- -1L
+  expect_null(.Call(am_cpu_product, .amatrix_state, bad, y, 0L))
+  bad <- x
+  bad@i[7L] <- m
+  expect_null(.Call(am_cpu_product, .amatrix_state, bad, y, 0L))
+})
