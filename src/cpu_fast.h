@@ -68,7 +68,7 @@ SEXP am_host_matrix(SEXP data, SEXP dim, SEXP names);
 SEXP am_host_vector(SEXP data);
 SEXP am_buffer_pool(void);
 SEXP am_buffer_stats(SEXP pool, SEXP clear);
-SEXP am_buffer_acquire(SEXP pool, R_xlen_t n);
+SEXP am_buffer_acquire(SEXP pool, R_xlen_t n, int *reused);
 SEXP am_cpu_alloc(SEXP state, R_xlen_t n);
 SEXP am_all_finite(SEXP x);
 int am_reference_blas(SEXP state);

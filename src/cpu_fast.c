@@ -764,9 +764,16 @@ SEXP am_matrix_result(SEXP state, SEXP data, SEXP dim, SEXP names, SEXP i, SEXP 
 
 /* Keep tiny results allocation-only. Large results cannot crowd out
  * frequently reused workspaces or reserve more memory than the cap. */
+static SEXP alloc_output(SEXP state, R_xlen_t n, int *reused) {
+    if (n < 65536 || n > 1048576) {
+        if (reused) *reused = 0;
+        return Rf_allocVector(REALSXP, n);
+    }
+    return am_buffer_acquire(binding(state, s_cpu_buffers), n, reused);
+}
+
 SEXP am_cpu_alloc(SEXP state, R_xlen_t n) {
-    if (n < 65536 || n > 1048576) return Rf_allocVector(REALSXP, n);
-    return am_buffer_acquire(binding(state, s_cpu_buffers), n);
+    return alloc_output(state, n, NULL);
 }
 
 static SEXP shape(int m, int n) {
@@ -1292,15 +1299,18 @@ static SEXP cpu_arith(SEXP state, SEXP x, SEXP y, SEXP op, SEXP route) {
      * be unread results that the device can consume without a transfer. */
     const double *u = REAL_RO(a.data), *v = second == R_NilValue ? NULL : REAL_RO(second);
     R_xlen_t len = XLENGTH(a.data);
-    SEXP data = PROTECT(a.p == R_NilValue ? am_cpu_alloc(state, len) : Rf_allocVector(REALSXP, len));
+    int reused = 0;
+    SEXP data = PROTECT(a.p == R_NilValue ? alloc_output(state, len, &reused) :
+                        Rf_allocVector(REALSXP, len));
     double *restrict out = REAL(data);
     /* Materialize ALTREP input and output pointers on the R thread.
      * The workers only visit disjoint ranges of plain doubles. */
     int workers = 1;
 #if defined(__APPLE__) && defined(__aarch64__)
-    /* A second input makes the parallel pass pay off earlier. For
-     * scalar operations keep a single worker through 2 MiB. */
-    if (len >= (v ? 262144 : 393216)) workers = am_cpu_workers(4);
+    /* A second input or a first write to newly allocated pages makes
+     * a parallel pass pay off earlier than for a recycled buffer. */
+    const R_xlen_t threshold = !reused ? 131072 : (v ? 262144 : 393216);
+    if (len >= threshold) workers = am_cpu_workers(4);
 #else
     if (len >= 1048576) workers = am_cpu_workers(4);
 # if defined(__linux__)

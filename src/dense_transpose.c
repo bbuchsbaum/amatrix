@@ -80,7 +80,7 @@ static void copy_columns(void *arg, size_t part) {
 static SEXP transpose_copy(SEXP data, SEXP dim, SEXP pool) {
     R_xlen_t n = XLENGTH(data);
     SEXP copy = PROTECT(pool == R_NilValue ? Rf_allocVector(REALSXP, n) :
-                        am_buffer_acquire(pool, n));
+                        am_buffer_acquire(pool, n, NULL));
     if (n) {
         int nr = INTEGER(dim)[0], nc = INTEGER(dim)[1];
         if (nr < 1 || nc < 1 || (double) nr * nc != n)

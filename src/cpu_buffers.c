@@ -92,7 +92,8 @@ SEXP am_buffer_stats(SEXP pool, SEXP clear) {
     return Rf_duplicate(R_ExternalPtrTag(pool));
 }
 
-SEXP am_buffer_acquire(SEXP pool, R_xlen_t n) {
+SEXP am_buffer_acquire(SEXP pool, R_xlen_t n, int *reused) {
+    if (reused) *reused = 0;
     if (!valid_pool(pool)) return Rf_allocVector(REALSXP, n);
     SEXP slots = R_ExternalPtrProtected(pool);
     double *stats = REAL(R_ExternalPtrTag(pool));
@@ -107,6 +108,7 @@ SEXP am_buffer_acquire(SEXP pool, R_xlen_t n) {
             data = PROTECT(VECTOR_ELT(slots, i));
             remove_slot(slots, stats, i);
             stats[REUSES]++;
+            if (reused) *reused = 1;
             break;
         }
     }
