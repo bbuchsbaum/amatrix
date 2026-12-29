@@ -3,20 +3,12 @@
 
 #if defined(__APPLE__) && defined(__aarch64__)
 #include <R_ext/BLAS.h>
-#include <dispatch/dispatch.h>
 #include <math.h>
-#include <stdlib.h>
 #include <string.h>
-#include <unistd.h>
 
 /* Split by row so each dot product stays on one worker. The product
  * dispatcher skips short, uneven stripes where the tail dominates. */
 #define PARTS 3
-static pid_t owner;
-
-void am_gemv_init(void) {
-    owner = getpid();
-}
 
 struct stripes {
     const double *a, *x;
@@ -47,12 +39,11 @@ static void multiply_rows(void *arg, size_t part) {
 }
 
 int am_parallel_gemv(SEXP data, SEXP rhs, double *out, size_t m, size_t k) {
-    if (owner != getpid() || getenv("_R_CHECK_LIMIT_CORES_") ||
-        getenv("VECLIB_MAXIMUM_THREADS") || getenv("OMP_NUM_THREADS")) return 0;
+    if (am_cpu_workers(PARTS) != PARTS) return 0;
     /* Resolve ALTREP inputs on the R thread. Workers never enter R or
      * BLAS, and dispatch_apply_f joins all of them before returning. */
     struct stripes work = {REAL_RO(data), REAL_RO(rhs), out, m, k};
-    dispatch_apply_f(PARTS, DISPATCH_APPLY_AUTO, &work, multiply_rows);
+    am_cpu_for(PARTS, &work, multiply_rows);
     /* Accelerate accumulates the final, incomplete block differently.
      * Let it compute those rows directly with the original column stride. */
     if (m % 64) {

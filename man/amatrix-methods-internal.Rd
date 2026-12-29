@@ -98,6 +98,8 @@
 \alias{crossprod,aTransposeView,ANY-method}
 \alias{crossprod,aTransposeView,missing-method}
 \alias{crossprod,adgCMatrix,vector-method}
+\alias{crossprod,adgeMatrix,adgCMatrix-method}
+\alias{crossprod,adgeMatrix,adgeMatrix-method}
 \alias{crossprod,adgeMatrix,CsparseMatrix-method}
 \alias{crossprod,adgeMatrix,denseMatrix-method}
 \alias{crossprod,adgeMatrix,matrix-method}
@@ -122,6 +124,8 @@
 \alias{tcrossprod,aTransposeView,ANY-method}
 \alias{tcrossprod,aTransposeView,missing-method}
 \alias{tcrossprod,adgCMatrix,vector-method}
+\alias{tcrossprod,adgeMatrix,adgCMatrix-method}
+\alias{tcrossprod,adgeMatrix,adgeMatrix-method}
 \alias{tcrossprod,adgeMatrix,CsparseMatrix-method}
 \alias{tcrossprod,adgeMatrix,denseMatrix-method}
 \alias{tcrossprod,adgeMatrix,matrix-method}

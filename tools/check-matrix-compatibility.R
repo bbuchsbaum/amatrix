@@ -284,6 +284,34 @@ local({
   compare(solve(x, x), solve(a, a))
 })
 message("Labelled dense vectors, inverses and systems matched Matrix")
+
+# Include partial panels, narrow columns and rows, and both operand orders.
+# The calling process compares one worker and the ordinary platform path.
+local({
+  set.seed(72841L)
+  s <- Matrix::rsparsematrix(537L, 311L, nnz = 132019L)
+  x <- adgCMatrix(s, mode = "exact")
+  for (width in c(1L, 3L, 7L, 9L, 17L, 33L)) {
+    h <- matrix(rnorm(ncol(s) * width), ncol(s))
+    g <- matrix(rnorm(nrow(s) * width), nrow(s))
+    a <- adgeMatrix(g, mode = "exact")
+    at <- adgeMatrix(t(g), mode = "exact")
+    b <- adgeMatrix(h, mode = "exact")
+    bt <- adgeMatrix(t(h), mode = "exact")
+    ref <- list(s %*% h, t(g) %*% s, crossprod(s, g), crossprod(g, s),
+                tcrossprod(s, t(h)), tcrossprod(t(h), s))
+    run <- function() list(x %*% b, at %*% x, crossprod(x, a), crossprod(a, x),
+                           tcrossprod(x, bt), tcrossprod(bt, x))
+    old <- options(amatrix.cpu_threads = 1L)
+    serial <- tryCatch(run(), finally = options(old))
+    result <- run()
+    for (i in seq_along(ref)) {
+      stopifnot(identical(result[[i]]@x, serial[[i]]@x))
+      compare(result[[i]], ref[[i]])
+    }
+  }
+})
+message("36 mixed sparse products matched Matrix and serial execution")
 for (dims in list(c(0L, 2L, 3L), c(3L, 0L, 2L), c(1L, 1L, 1L),
                   c(3L, 4L, 7L), c(65L, 31L, 17L), c(257L, 9L, 33L))) {
   m <- dims[1L]

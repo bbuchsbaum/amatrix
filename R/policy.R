@@ -494,12 +494,15 @@ with_amatrix <- function(policy = NULL, precision = NULL, code, wrap = FALSE) {
 
 .amatrix_scoped_cross <- function(generic, kind) {
   force(kind)
-  list(generic = generic, run = function(x, ...) {
+  list(generic = generic, run = function(x, y, ...) {
     if (nargs() == 1L) {
       value <- .Call(am_cpu_product, .amatrix_state, x, NULL, kind)
       if (!is.null(value)) return(value)
+    } else if (!missing(y) && !...length()) {
+      value <- .Call(am_cpu_product, .amatrix_state, x, y, kind)
+      if (!is.null(value)) return(value)
     }
-    generic(x, ...)
+    if (missing(y)) generic(x, ...) else generic(x, y, ...)
   })
 }
 

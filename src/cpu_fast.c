@@ -33,9 +33,7 @@ static SEXP cls_dense, cls_sparse, name_cpu, name_auto;
 static SEXP opt_min_elements, opt_blas, opt_cache_lu;
 
 void am_cpu_init(void) {
-#if defined(__APPLE__) && defined(__aarch64__)
-    am_gemv_init();
-#endif
+    am_workers_init();
 #define INSTALL(name) s_##name = Rf_install(#name);
     AM_SYMBOLS(INSTALL)
 #undef INSTALL
@@ -677,7 +675,8 @@ SEXP am_cpu_product(SEXP state, SEXP x, SEXP y, SEXP op) {
     }
     int n = self ? m : (tb ? b.nr : b.nc);
     int sparse = a.p != R_NilValue || b.p != R_NilValue;
-    if (sparse && kind && !self) return R_NilValue;
+    if (sparse && (left || (kind && !self && a.p != R_NilValue && b.p != R_NilValue)))
+        return R_NilValue;
     if ((double) m * n > R_XLEN_T_MAX) return R_NilValue;
     SEXP dims = PROTECT(left ? shape(1, m) : shape(m, n));
     SEXP dn = PROTECT(left ? margins(state, R_NilValue, 0, a.names, 1, 0) :

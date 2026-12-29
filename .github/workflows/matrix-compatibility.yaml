@@ -17,6 +17,7 @@ on:
       - 'tools/check-matrix-compatibility.R'
       - 'tools/check-matrix-runtime.R'
       - 'tools/benchmark-matrix-core.R'
+      - 'tools/benchmark-matrix-mixed.R'
       - 'tools/summarize-matrix-core.R'
       - 'tools/matrix-client/**'
       - 'R/**'
@@ -122,7 +123,7 @@ jobs:
         if: matrix.pair.version == 'current' && (inputs.timings || (github.event_name == 'push' && contains(github.event.head_commit.message, '[matrix-bench]')))
         shell: bash
         env:
-          AMATRIX_BENCH_ROUNDS: 6
+          AMATRIX_BENCH_ROUNDS: 12
         run: |
           Rscript -e 'if (!requireNamespace("bench", quietly = TRUE)) install.packages("bench", repos = "https://cloud.r-project.org", Ncpus = 2L)
             stopifnot(requireNamespace("bench", quietly = TRUE))'
@@ -134,6 +135,8 @@ jobs:
             Rscript --vanilla tools/summarize-matrix-core.R --tiny "paired/$mode-raw.csv" > "paired/$mode.csv"
             cat "paired/$mode.csv"
           done
+          Rscript --vanilla tools/benchmark-matrix-mixed.R > paired/mixed.csv
+          cat paired/mixed.csv
       - name: Save paired timings and summaries
         if: steps.time.outcome == 'success'
         uses: actions/upload-artifact@v4

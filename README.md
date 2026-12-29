@@ -172,6 +172,15 @@ storage after garbage collection. Check `amatrix_memory_stats()$cpu_workspace`,
 release idle storage with `amatrix_gc()`, or disable reuse with
 `options(amatrix.cpu_workspace_mb = 0)`.
 
+For larger sparse-by-dense products, the CPU backend can divide independent
+output columns or rows among up to six workers. It uses system dispatch on
+macOS and OpenMP when available elsewhere. Set
+`options(amatrix.cpu_threads = 1L)` for serial execution of these kernels
+and the Apple Silicon matrix-vector kernel. This option leaves the BLAS
+and GPU settings unchanged. Use `Rscript tools/benchmark-matrix-mixed.R`
+to compare both operand orders with Matrix, or add `--edges` to check
+narrow and partial groups of columns.
+
 For library code, the default per-object path is to wrap at the boundary with `mode = "fast"` and then keep the rest of the code generic:
 
 ```r

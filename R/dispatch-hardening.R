@@ -242,18 +242,14 @@ setMethod("tcrossprod", signature(x = "dgCMatrix", y = "adgeMatrix"), function(x
 # Matrix's class on the other, which makes the amatrix method strictly closer.
 
 for (.cls in c("adgeMatrix", "adgCMatrix")) {
-  setMethod("%*%", signature(x = .cls, y = "vector"), function(x, y) am_matmul(x, y))
-  setMethod("crossprod", signature(x = .cls, y = "vector"),
-            function(x, y = NULL, ...) am_crossprod(x, y = y, ...))
-  setMethod("tcrossprod", signature(x = .cls, y = "vector"),
-            function(x, y = NULL, ...) am_tcrossprod(x, y = y, ...))
+  setMethod("%*%", signature(x = .cls, y = "vector"), am_matmul)
+  setMethod("crossprod", signature(x = .cls, y = "vector"), am_crossprod)
+  setMethod("tcrossprod", signature(x = .cls, y = "vector"), am_tcrossprod)
 }
 
-for (.ycls in c("matrix", "denseMatrix", "CsparseMatrix")) {
-  setMethod("crossprod", signature(x = "adgeMatrix", y = .ycls),
-            function(x, y = NULL, ...) am_crossprod(x, y = y, ...))
-  setMethod("tcrossprod", signature(x = "adgeMatrix", y = .ycls),
-            function(x, y = NULL, ...) am_tcrossprod(x, y = y, ...))
+for (.ycls in c("matrix", "denseMatrix", "CsparseMatrix", "adgeMatrix", "adgCMatrix")) {
+  setMethod("crossprod", signature(x = "adgeMatrix", y = .ycls), am_crossprod)
+  setMethod("tcrossprod", signature(x = "adgeMatrix", y = .ycls), am_tcrossprod)
 }
 
 for (.pair in list(c("adgeMatrix", "denseMatrix"), c("denseMatrix", "adgeMatrix"),

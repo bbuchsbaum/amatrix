@@ -102,6 +102,8 @@
 #'   crossprod,aTransposeView,ANY-method
 #'   crossprod,aTransposeView,missing-method
 #'   crossprod,adgCMatrix,vector-method
+#'   crossprod,adgeMatrix,adgCMatrix-method
+#'   crossprod,adgeMatrix,adgeMatrix-method
 #'   crossprod,adgeMatrix,CsparseMatrix-method
 #'   crossprod,adgeMatrix,denseMatrix-method
 #'   crossprod,adgeMatrix,matrix-method
@@ -126,6 +128,8 @@
 #'   tcrossprod,aTransposeView,ANY-method
 #'   tcrossprod,aTransposeView,missing-method
 #'   tcrossprod,adgCMatrix,vector-method
+#'   tcrossprod,adgeMatrix,adgCMatrix-method
+#'   tcrossprod,adgeMatrix,adgeMatrix-method
 #'   tcrossprod,adgeMatrix,CsparseMatrix-method
 #'   tcrossprod,adgeMatrix,denseMatrix-method
 #'   tcrossprod,adgeMatrix,matrix-method

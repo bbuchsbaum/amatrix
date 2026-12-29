@@ -13,8 +13,10 @@ typedef struct {
 } am_view;
 
 void am_cpu_init(void);
+void am_workers_init(void);
+int am_cpu_workers(int requested);
+void am_cpu_for(int workers, void *context, void (*run)(void *, size_t));
 #if defined(__APPLE__) && defined(__aarch64__)
-void am_gemv_init(void);
 int am_parallel_gemv(SEXP data, SEXP rhs, double *out, size_t m, size_t k);
 #endif
 int am_valid_csc(const am_view *v);
