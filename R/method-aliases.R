@@ -161,6 +161,7 @@
 #'   qr,adgeMatrix-method
 #'   qr.Q,amQR-method
 #'   qr.R,amQR-method
+#'   qr.X,amQR-method
 #'   qr.coef,amQR,ANY-method
 #'   qr.fitted,amQR,ANY-method
 #'   qr.qty,amQR,ANY-method

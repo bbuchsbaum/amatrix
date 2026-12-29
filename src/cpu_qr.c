@@ -187,11 +187,23 @@ SEXP am_qr_apply(SEXP state, SEXP qr, SEXP y, SEXP op, SEXP complete) {
             F77_CALL(dqrqy)(work, &m, &p, qraux, rhs, &cols, out);
         else if (what == QTY)
             F77_CALL(dqrqty)(work, &m, &p, qraux, rhs, &cols, out);
-        else if (what == FITTED)
-            F77_CALL(dqrxb)(work, &m, &p, qraux, rhs, &cols, out);
-        else if (what == RESIDUAL)
-            F77_CALL(dqrrsd)(work, &m, &p, qraux, rhs, &cols, out);
-        else {
+        else if (what == FITTED || what == RESIDUAL) {
+            /* In Q coordinates, the first p rows span the fitted space.
+             * Project there or onto its complement, then transform back.
+             * This keeps the LINPACK order without R's private wrappers. */
+            F77_CALL(dqrqty)(work, &m, &p, qraux, rhs, &cols, out);
+            for (int j = 0; j < cols; ++j) {
+                R_xlen_t offset = (R_xlen_t)j * m;
+                if (what == FITTED) {
+                    memcpy(rhs + offset, out + offset, (size_t)p * sizeof(double));
+                    memset(rhs + offset + p, 0, (size_t)(m - p) * sizeof(double));
+                } else {
+                    memset(rhs + offset, 0, (size_t)p * sizeof(double));
+                    memcpy(rhs + offset + p, out + offset + p, (size_t)(m - p) * sizeof(double));
+                }
+            }
+            F77_CALL(dqrqy)(work, &m, &p, qraux, rhs, &cols, out);
+        } else {
             int info = 0;
             F77_CALL(dqrcf)(work, &m, &p, qraux, rhs, &cols, out, &info);
             if (info) goto slow;

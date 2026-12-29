@@ -296,15 +296,16 @@ amatrix_set_default_precision <- function(precision) {
 #'   precision. Other Matrix classes keep their original storage and methods.
 #' @param keep_classes Use local operators on ordinary \code{dgeMatrix} and
 #'   \code{dgCMatrix} inputs, preserving Matrix classes at intermediate steps.
-#'   General products, cross-products, sums and means, arithmetic, column
-#'   extraction, dense solves, QR helpers and \code{as.matrix()} can use
-#'   accelerated kernels. Dense solves cache factors privately and need
-#'   not populate the input's \code{factors} slot. The
-#'   block captures the current device preference and precision. Large
-#'   eligible operations can use a GPU with \code{precision = "fast"}.
-#'   With automatic host reads, a dense result can pass directly to
-#'   another product on the same MLX or Metal device. Reading its values,
-#'   editing the data or changing dimensions ends this reuse.
+#'   General products, cross-products, sums, means, arithmetic, transposes,
+#'   diagonal and column extraction, dense solves, QR helpers and
+#'   \code{as.matrix()} can use accelerated kernels. Dense solves cache
+#'   factors privately and can leave the input's \code{factors} slot unchanged.
+#'   The block captures the current device preference and precision.
+#'   Large eligible operations can use a GPU with \code{precision = "fast"}.
+#'   An unread dense result can feed another product on MLX or Metal.
+#'   MLX can also reuse this result for arithmetic and summaries.
+#'   Reading the values, editing the data or changing dimensions ends this
+#'   reuse. Set \code{options(amatrix.defer_host = FALSE)} for eager reads.
 #'   Constructors, specialized matrices and explicitly qualified functions
 #'   retain their usual behavior. Use \code{wrap = FALSE} (the default).
 #'   Assignments are local to the block. Functions defined elsewhere

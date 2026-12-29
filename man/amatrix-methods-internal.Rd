@@ -157,6 +157,7 @@
 \alias{qr,adgeMatrix-method}
 \alias{qr.Q,amQR-method}
 \alias{qr.R,amQR-method}
+\alias{qr.X,amQR-method}
 \alias{qr.coef,amQR,ANY-method}
 \alias{qr.fitted,amQR,ANY-method}
 \alias{qr.qty,amQR,ANY-method}
