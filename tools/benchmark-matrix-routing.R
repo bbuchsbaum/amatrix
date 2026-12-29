@@ -1,5 +1,7 @@
 # Run in a fresh R process with an installed amatrix:
 # Rscript --vanilla -e 'source("tools/benchmark-matrix-routing.R")'
+# Add --check-auto to verify MLX and Metal in a clean Apple Silicon session
+# without amatrix_use_gpu(). It checks both drivers and exits before timing.
 # Compare normal Matrix syntax with a single session-level GPU opt-in.
 # Inputs are preconstructed on the host. Every result is read on the host
 # inside the timed region, even when intermediate products stay on device.
@@ -12,7 +14,6 @@
 # AMATRIX_ROUTE_SOLVE=1 measures well-conditioned general systems, including
 # one-column, narrow and wide matrices. Matrix can reuse its factors.
 suppressPackageStartupMessages(library(amatrix))
-if (!requireNamespace("bench", quietly = TRUE)) stop("Install bench to run this script")
 
 # Plain results carry no backend metadata. Confirm the planned device
 # actually ran during preflight, then restore the driver before timing.
@@ -148,7 +149,54 @@ measure_route <- function(n, scenario, repetitions, width = n, sparse_nnz = 0L) 
              output = if (full) "matrix" else "slot")
 }
 
+# Check automatic discovery separately from the session-wide opt-in used
+# for timing. The first products run before any driver is instrumented.
+check_automatic_gpu <- function() {
+  flags <- c("AMATRIX_MLX_PROBE_GPU", "AMATRIX_METAL_PROBE_GPU")
+  if (any(nzchar(Sys.getenv(flags))) || amatrix_default_precision() != "strict" ||
+      amatrix_default_policy() != "auto")
+    stop("Start a fresh R process with the MLX and Metal probe variables unset")
+  pkgs <- c("amatrix.mlx", "amatrix.metal")
+  if (!all(vapply(pkgs, function(p) nzchar(system.file(package = p)), logical(1))))
+    stop("This check requires both amatrix.mlx and amatrix.metal on Apple Silicon")
+
+  set.seed(752336)
+  S <- Matrix::rsparsematrix(4096L, 4096L, nnz = 1000000L)
+  X <- new("dgeMatrix", x = rnorm(4096 * 128), Dim = c(4096L, 128L))
+  A <- new("dgeMatrix", x = rnorm(1536^2), Dim = c(1536L, 1536L))
+  refs <- list(S %*% X, A %*% A)
+  multiply <- with_amatrix(keep_classes = TRUE, precision = "fast",
+                           code = function(x, y) x %*% y)
+  first <- list(multiply(S, X), multiply(A, A))
+  wrapped <- with_amatrix(wrap = c("S", "X", "A"), precision = "fast",
+                          code = list(S %*% X, A %*% A))
+  devices <- vapply(wrapped, function(x) {
+    device <- amatrix_residency_info(x)$pinned_backend
+    if (length(device) == 1L) device else "host"
+  }, character(1))
+  if (!identical(unname(devices), c("metal", "mlx")))
+    stop("Expected Metal and MLX. Observed ", paste(devices, collapse = " and "))
+  traced <- list(check_matrix_route(function() multiply(S, X), "metal", FALSE),
+                 check_matrix_route(function() multiply(A, A), "mlx", FALSE))
+  check <- function(x, ref) {
+    stopifnot(identical(class(x), class(ref)), validObject(x),
+              identical(dim(x), dim(ref)), identical(dimnames(x), dimnames(ref)))
+    error <- sqrt(sum((x@x - ref@x)^2) / sum(ref@x^2))
+    stopifnot(is.finite(error), error < 1e-4)
+    error
+  }
+  hosts <- lapply(wrapped, amatrix_materialize_host)
+  result <- data.frame(operation = c("sparse_dense", "dense_dense"), device = devices,
+                       first_error = unlist(Map(check, first, refs)),
+                       traced_error = unlist(Map(check, traced, refs)),
+                       wrapped_error = unlist(Map(check, hosts, refs)))
+  stopifnot(!nrow(amatrix_fallback_log()), amatrix_default_precision() == "strict",
+            amatrix_default_policy() == "auto")
+  write.csv(result, row.names = FALSE)
+}
+
 benchmark_routing <- function() {
+  if (!requireNamespace("bench", quietly = TRUE)) stop("Install bench to run this script")
   message(R.version.string, " / ", R.version$platform, " / Matrix ",
           packageDescription("Matrix")$Version, " / BLAS ", extSoftVersion()[["BLAS"]])
   enabled <- amatrix_use_gpu()
@@ -196,4 +244,8 @@ benchmark_routing <- function() {
   })
   write.csv(do.call(rbind, results), row.names = FALSE)
 }
-benchmark_routing()
+if ("--check-auto" %in% commandArgs(trailingOnly = TRUE)) {
+  check_automatic_gpu()
+} else {
+  benchmark_routing()
+}

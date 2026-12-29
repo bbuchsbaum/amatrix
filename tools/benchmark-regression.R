@@ -1184,7 +1184,9 @@ safe_case <- function(fun, cell_info) {
   )
 }
 
-format_backend_diagnostics <- function(backend_name, include_arrayfire = .benchmark_arrayfire_requested()) {
+format_backend_diagnostics <- function(backend_name,
+                                       include_arrayfire = .benchmark_arrayfire_requested(),
+                                       primed = TRUE) {
   parts <- c(sprintf("requested_backend=%s", backend_name))
   diagnostic_value <- function(x) {
     if (!length(x)) "<unset>" else paste(as.character(x), collapse = "|")
@@ -1192,14 +1194,14 @@ format_backend_diagnostics <- function(backend_name, include_arrayfire = .benchm
 
   spec <- .benchmark_optional_backend_specs(include_arrayfire = include_arrayfire)[[backend_name]]
   if (!is.null(spec)) {
-    if (!is.null(spec$env)) {
-      env_parts <- vapply(
-        names(spec$env),
-        function(name) sprintf("%s=%s", name, Sys.getenv(name, unset = "<unset>")),
-        character(1)
-      )
-      parts <- c(parts, env_parts)
-    }
+    # MLX reads the probe flag without setting it in the benchmark spec.
+    probe <- paste0("AMATRIX_", toupper(spec$name), "_PROBE_GPU")
+    env_parts <- vapply(
+      unique(c(names(spec$env), probe)),
+      function(name) sprintf("%s=%s", name, Sys.getenv(name, unset = "<unset>")),
+      character(1)
+    )
+    parts <- c(parts, env_parts)
     if (!is.null(spec$options)) {
       option_parts <- vapply(
         names(spec$options),
@@ -1208,6 +1210,11 @@ format_backend_diagnostics <- function(backend_name, include_arrayfire = .benchm
       )
       parts <- c(parts, option_parts)
     }
+  }
+
+  # Diagnostics must not retry device discovery after a failed probe.
+  if (!isTRUE(primed)) {
+    return(paste(c(parts, "primed=FALSE"), collapse = ", "))
   }
 
   backend <- tryCatch(amatrix:::.amatrix_get_backend(backend_name), error = function(e) NULL)
@@ -1328,7 +1335,7 @@ expand_group_rows <- function(group) {
   do.call(rbind, rows)
 }
 
-run_group <- function(group) {
+run_group <- function(group, primed = TRUE) {
   backend_name <- group$requested_backend
   if (!benchmark_worker_backend_allowed(backend_name)) {
     rows <- expand_group_rows(group)
@@ -1336,14 +1343,17 @@ run_group <- function(group) {
     rows$error_message <- benchmark_worker_backend_block_reason(backend_name)
     return(rows)
   }
-  backend <- tryCatch(amatrix:::.amatrix_get_backend(backend_name), error = function(e) NULL)
-  if (is.null(backend) || !isTRUE(backend$available())) {
+  # A stale registration cannot override a failed worker probe.
+  backend <- if (isTRUE(primed)) {
+    tryCatch(amatrix:::.amatrix_get_backend(backend_name), error = function(e) NULL)
+  }
+  if (is.null(backend) || !amatrix:::.amatrix_backend_available_safe(backend)) {
     rows <- expand_group_rows(group)
     rows$status <- "unavailable"
     rows$error_message <- sprintf(
       "backend '%s' is not available [%s]",
       backend_name,
-      format_backend_diagnostics(backend_name)
+      format_backend_diagnostics(backend_name, primed = primed)
     )
     return(rows)
   }
@@ -2559,9 +2569,9 @@ run_worker <- function(args) {
     "worker group=", group$group_id,
     " ; requested_backend=", group$requested_backend,
     " ; prime_ok=", isTRUE(prime_ok),
-    " ; diagnostics=", format_backend_diagnostics(group$requested_backend)
+    " ; diagnostics=", format_backend_diagnostics(group$requested_backend, primed = prime_ok)
   )
-  result <- run_group(group)
+  result <- run_group(group, primed = prime_ok)
   saveRDS(result, args$out)
   invisible(NULL)
 }

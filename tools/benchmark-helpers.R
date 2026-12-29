@@ -183,7 +183,7 @@ ensure_optional_backend_namespace <- function(package, repo_dir = NULL) {
       name = "mlx",
       precision = "fast",
       register_fun = "amatrix_mlx_register",
-      available_fun = "amatrix_mlx_is_available",
+      available_fun = "amatrix_mlx_native_available",
       options = c(amatrix.mlx.available = TRUE),
       env = NULL,
       available_args = list()
@@ -219,10 +219,10 @@ ensure_optional_backend_namespace <- function(package, repo_dir = NULL) {
       name = "arrayfire",
       precision = "fast",
       register_fun = "amatrix_arrayfire_register",
-      available_fun = "amatrix_arrayfire_is_available",
+      available_fun = "amatrix_arrayfire_native_available",
       options = c(amatrix.enable_arrayfire = TRUE, amatrix.arrayfire.available = TRUE),
       env = c(AMATRIX_ARRAYFIRE_PROBE_GPU = "1"),
-      available_args = list()
+      available_args = list(force = TRUE)
     )
   }
 
@@ -230,11 +230,13 @@ ensure_optional_backend_namespace <- function(package, repo_dir = NULL) {
 }
 
 .benchmark_enable_backend <- function(spec) {
+  probe <- paste0("AMATRIX_", toupper(spec$name), "_PROBE_GPU")
+  if (identical(Sys.getenv(probe), "0")) {
+    .benchmark_debug("enable_backend ", spec$name, ": disabled by ", probe)
+    return(FALSE)
+  }
   if (!is.null(spec$env)) {
     do.call(Sys.setenv, as.list(spec$env))
-  }
-  if (!is.null(spec$options)) {
-    options(as.list(spec$options))
   }
   .benchmark_debug_state(sprintf("enable_backend start %s", spec$name))
 
@@ -244,8 +246,20 @@ ensure_optional_backend_namespace <- function(package, repo_dir = NULL) {
     return(FALSE)
   }
 
-  try(get(spec$register_fun, envir = ns)(overwrite = TRUE), silent = TRUE)
-  available <- try(do.call(get(spec$available_fun, envir = ns), spec$available_args), silent = TRUE)
+  # Options for timing small kernels can also make available() report
+  # TRUE. Check the native runtime before applying these overrides.
+  available <- try(do.call(get(spec$available_fun, envir = ns, inherits = FALSE),
+                           spec$available_args), silent = TRUE)
+  if (!isTRUE(available)) {
+    .benchmark_debug("enable_backend ", spec$name, ": native probe failed: ", as.character(available))
+    return(FALSE)
+  }
+  registered <- try(get(spec$register_fun, envir = ns, inherits = FALSE)(overwrite = TRUE),
+                    silent = TRUE)
+  if (inherits(registered, "try-error")) {
+    .benchmark_debug("enable_backend ", spec$name, ": registration failed: ", as.character(registered))
+    return(FALSE)
+  }
   backend <- try(amatrix:::.amatrix_get_backend(spec$name), silent = TRUE)
   backend_available <- if (!inherits(backend, "try-error") && !is.null(backend)) {
     try(isTRUE(backend$available()), silent = TRUE)
@@ -281,11 +295,9 @@ ensure_optional_backend_namespace <- function(package, repo_dir = NULL) {
     }
   }
 
-  if (isTRUE(backend_available)) {
-    return(TRUE)
-  }
-
-  isTRUE(available)
+  if (!isTRUE(backend_available)) return(FALSE)
+  if (!is.null(spec$options)) options(as.list(spec$options))
+  TRUE
 }
 
 available_benchmark_backends <- function(
