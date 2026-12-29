@@ -5,6 +5,61 @@
 #include <R_ext/Rdynload.h>
 #include <string.h>
 
+/* Each worker owns whole output columns. Copy the stored half in
+ * contiguous runs and transpose blocks of the other half. 'Z' packs
+ * a full device result into upper-triangular Matrix storage. */
+struct symmetric_copy {
+  double *out;
+  const double *src;
+  R_xlen_t n;
+  int workers;
+  char uplo;
+};
+
+static void symmetric_columns(void *ctx, size_t part) {
+  const struct symmetric_copy *work = ctx;
+  const R_xlen_t n = work->n, blocks = (n + 7) / 8;
+  const R_xlen_t begin = blocks * part / work->workers;
+  const R_xlen_t end = blocks * (part + 1) / work->workers;
+  const double *restrict src = work->src;
+  double *restrict out = work->out;
+  int upper = work->uplo != 'L';
+  for (R_xlen_t block = begin; block < end; ++block) {
+    R_xlen_t base = block * 8, limit = base + 8 < n ? base + 8 : n;
+    for (R_xlen_t j = base; j < limit; ++j) {
+      R_xlen_t start = j * n + (upper ? 0 : j);
+      memcpy(out + start, src + start, (size_t) (upper ? j + 1 : n - j) * sizeof(double));
+      if (work->uplo == 'Z') {
+        memset(out + start + j + 1, 0, (size_t) (n - j - 1) * sizeof(double));
+      } else {
+        for (R_xlen_t i = upper ? j + 1 : base; i < (upper ? limit : j); ++i)
+          out[j * n + i] = src[i * n + j];
+      }
+    }
+    if (work->uplo == 'Z') continue;
+    R_xlen_t i = upper ? limit : 0, stop = upper ? n : base;
+    if (limit - base == 8) {
+      for (; i + 3 < stop; i += 4) {
+        const double *a = src + i * n + base, *b = a + n, *c = b + n, *d = c + n;
+        for (int t = 0; t < 8; ++t) {
+          double *target = out + (base + t) * n + i;
+          target[0] = a[t]; target[1] = b[t]; target[2] = c[t]; target[3] = d[t];
+        }
+      }
+    }
+    for (; i < stop; ++i)
+      for (R_xlen_t j = base; j < limit; ++j)
+        out[j * n + i] = src[i * n + j];
+  }
+}
+
+void am_symmetric_copy(double *out, const double *src, int n, char uplo) {
+  int workers = n < 512 ? 1 : am_cpu_workers(n < 1024 ? 2 : 4);
+  struct symmetric_copy work = {out, src, n, workers, uplo};
+  if (workers == 1) symmetric_columns(&work, 0);
+  else am_cpu_for(workers, &work, symmetric_columns);
+}
+
 /* Read four adjacent columns together and write contiguous runs of four
  * doubles. Keep only eight output columns active to limit cache conflicts
  * when the leading dimension is a power of two. */

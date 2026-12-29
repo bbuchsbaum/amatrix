@@ -278,7 +278,29 @@ local({
   a@x[c(1L, 131584L, 263169L)] <- c(NA_real_, Inf, NaN)
   x <- adgeMatrix(a, mode = "exact")
   stopifnot(identical((x * 3)@x, (a * 3)@x), identical((x + x)@x, (a + a)@x))
+  expand <- with_amatrix(keep_classes = TRUE, code = function(m) as.matrix(m))
+  for (storage in c("U", "L")) {
+    sym <- new("dsyMatrix", Dim = a@Dim, x = a@x, uplo = storage)
+    stopifnot(identical(expand(sym), as.matrix(sym)))
+  }
+  stats <- function() amatrix_memory_stats()$cpu_workspace
+  if (.Platform$OS.type == "windows" && R.version$arch == "x86_64" &&
+      is.null(getOption("amatrix.cpu_workspace_mb")))
+    stopifnot(stats()$max_bytes == 64 * 1024^2)
+  if (stats()$max_bytes >= 8 * 1024^2) {
+    escaped <- (x * 5)@x
+    gc()
+    amatrix_gc()
+    before <- stats()$reuses
+    tmp <- x * 2
+    rm(tmp)
+    gc()
+    live <- x * 4
+    stopifnot(stats()$reuses > before, identical(live@x, (a * 4)@x),
+              identical(escaped, (a * 5)@x), stats()$bytes <= stats()$max_bytes)
+  }
 })
+message("Symmetric expansion and CPU workspace ownership passed")
 message("Dense vector products and arithmetic matched Matrix")
 
 # Wrapped results have distinct classes. Check validity, values, dimensions,

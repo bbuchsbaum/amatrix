@@ -70,5 +70,6 @@ int am_blocked_product(SEXP state, SEXP x, SEXP y, double *out,
 SEXP am_dense_gram(SEXP state, SEXP data, SEXP dim, SEXP transpose);
 SEXP am_gram_data(SEXP state, SEXP data, SEXP dim, int trans, int triangle);
 const double *am_gram_upper(SEXP x, int n);
+void am_symmetric_copy(double *out, const double *src, int n, char uplo);
 
 #endif

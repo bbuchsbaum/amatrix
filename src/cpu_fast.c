@@ -25,7 +25,7 @@
     F(product_labels) F(solve_cache) F(unnamed_inverse) F(solve_rhs_names) \
     F(matmul) F(crossprod) F(tcrossprod) F(ewise) F(rowSums) F(colSums) \
     F(margin_fallback) F(empty_mean) F(nan_as_missing) F(resident_entry) F(cold_support) F(auto) \
-    F(sparse_qr) F(package) F(dpo_prototype) F(dsc_prototype)
+    F(sparse_qr) F(package) F(dpo_prototype) F(dsc_prototype) F(uplo)
 
 #define DECLARE(name) static SEXP s_##name;
 AM_SYMBOLS(DECLARE)
@@ -1468,8 +1468,26 @@ SEXP am_matrix_columns(SEXP state, SEXP x, SEXP j, SEXP drop) {
 
 SEXP am_matrix_read(SEXP x) {
     am_view a;
-    if (!matrix_view(x, &a) || a.p != R_NilValue) return R_NilValue;
-    return am_host_matrix(a.data, a.dim, a.names);
+    if (matrix_view(x, &a) && a.p == R_NilValue)
+        return am_host_matrix(a.data, a.dim, a.names);
+    if (!Rf_isS4(x)) return R_NilValue;
+    SEXP cls = Rf_getAttrib(x, R_ClassSymbol);
+    if ((!string_is(cls, "dpoMatrix") && !string_is(cls, "dsyMatrix")) ||
+        !string_is(Rf_getAttrib(cls, s_package), "Matrix") ||
+        !matrix_slots(x, &a, 0) || a.nr != a.nc) return R_NilValue;
+    /* Let the installed Matrix select labels for asymmetric dimnames. */
+    SEXP labels = Rf_getAttrib(a.names, R_NamesSymbol);
+    if (VECTOR_ELT(a.names, 0) != VECTOR_ELT(a.names, 1) ||
+        (labels != R_NilValue && (TYPEOF(labels) != STRSXP || XLENGTH(labels) != 2 ||
+         STRING_ELT(labels, 0) != STRING_ELT(labels, 1)))) return R_NilValue;
+    SEXP uplo = Rf_getAttrib(x, s_uplo);
+    if (!string_is(uplo, "U") && !string_is(uplo, "L")) return R_NilValue;
+    SEXP out = PROTECT(Rf_allocMatrix(REALSXP, a.nr, a.nr));
+    am_symmetric_copy(REAL(out), REAL_RO(a.data), a.nr, CHAR(STRING_ELT(uplo, 0))[0]);
+    if (VECTOR_ELT(a.names, 0) != R_NilValue || labels != R_NilValue)
+        Rf_setAttrib(out, R_DimNamesSymbol, a.names);
+    UNPROTECT(1);
+    return out;
 }
 
 /* A device may return a full symmetric matrix. Copy its authoritative
@@ -1481,13 +1499,7 @@ SEXP am_matrix_upper(SEXP state, SEXP x) {
     SEXP data = PROTECT(am_cpu_alloc(state, XLENGTH(a.data)));
     const double *src = am_gram_upper(a.data, a.nr);
     if (!src) src = REAL_RO(a.data);
-    double *dest = REAL(data);
-    for (int j = 0; j < a.nc; ++j) {
-        memcpy(dest, src, (size_t) (j + 1) * sizeof(double));
-        memset(dest + j + 1, 0, (size_t) (a.nr - j - 1) * sizeof(double));
-        src += a.nr;
-        dest += a.nr;
-    }
+    am_symmetric_copy(REAL(data), src, a.nr, 'Z');
     SEXP out = am_matrix_result(state, data, a.dim, a.names, R_NilValue, R_NilValue, 1, R_NilValue);
     UNPROTECT(1);
     return out;

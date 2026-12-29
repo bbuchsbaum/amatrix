@@ -8,7 +8,7 @@
 #' \code{memory_usage()} method contribute device byte counts;
 #' backends without that method show \code{NA} for byte fields.
 #'
-#' On Apple Silicon and x86-64 Linux, amatrix can reuse up to 64 MiB of idle storage for
+#' On Apple Silicon, x86-64 Linux and x86-64 Windows, amatrix can reuse up to 64 MiB of idle storage for
 #' dense results between 512 KiB and 8 MiB. Other platforms default to
 #' zero. Set \code{options(amatrix.cpu_workspace_mb = 0)} to disable reuse
 #' or choose a limit in MiB up to 64. The limit is applied on the next
