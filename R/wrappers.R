@@ -2529,7 +2529,8 @@ rowsum.adgCMatrix <- function(x, group, reorder = TRUE, na.rm = FALSE, ...) {
 # dense input and the O(nnz) path for sparse input.
 
 # Scale the rows (MARGIN = 1) or columns (MARGIN = 2) of a sparse matrix by
-# multiplying or dividing its stored values: O(nnz) and sparsity preserving.
+# multiplying or dividing its stored values. Expand only affected margins
+# when an operation also changes implicit zeros.
 # Returns NULL when the request is not of that form.
 .amatrix_sparse_scale <- function(x, MARGIN, STATS, FUN) {
   if (!is.character(FUN) || length(FUN) != 1L || !FUN %in% c("*", "/")) return(NULL)
@@ -2542,13 +2543,22 @@ rowsum.adgCMatrix <- function(x, group, reorder = TRUE, na.rm = FALSE, ...) {
   }
   if (length(STATS) != dim(host)[MARGIN]) return(NULL)
   STATS <- as.double(STATS)
+  multiply <- FUN == "*"
+  fill <- if (multiply) which(!is.finite(STATS)) else which(is.na(STATS) | STATS == 0)
+  if (length(fill) && all(dim(host) > 0L)) {
+    block <- if (MARGIN == 1) host[fill, , drop = FALSE] else host[, fill, drop = FALSE]
+    replacement <- base::sweep(as.matrix(block), MARGIN, STATS[fill], FUN)
+  } else fill <- integer()
   factor <- if (MARGIN == 1) {
     STATS[host@i + 1L]                 # @i holds 0-based row indices
   } else {
     rep.int(STATS, diff(host@p))       # one entry per stored value, by column
   }
-  host@x <- if (identical(FUN, "*")) host@x * factor else host@x / factor
+  host@x <- if (multiply) host@x * factor else host@x / factor
   host@factors <- list()
+  if (length(fill)) {
+    if (MARGIN == 1) host[fill, ] <- replacement else host[, fill] <- replacement
+  }
   if (inherits(x, "adgCMatrix")) {
     new_adgCMatrix(host, preferred_backend = x@preferred_backend,
                    precision = x@precision, policy = x@policy)
@@ -2562,7 +2572,7 @@ setGeneric("sweep")
 
 #' @noRd
 setMethod("sweep", "adgeMatrix", function(x, MARGIN, STATS, FUN = "-", check.margin = TRUE, ...) {
-  if (...length() > 0L) {
+  if (...length() > 0L || (!missing(check.margin) && !isTRUE(check.margin))) {
     return(.amatrix_rewrap_value(
       x, base::sweep(as.matrix(amatrix_materialize_host(x)), MARGIN, STATS, FUN, check.margin, ...)
     ))
@@ -2842,9 +2852,14 @@ am_scatter_mean <- function(x, labels, K) {
   if (is.null(lhs)) return(NULL)
   defer <- .amatrix_defer_host_active(backend)
   out_key <- .amatrix_next_resident_key(backend_name)
+  release_output <- TRUE
+  on.exit({
+    if (release_output) .amatrix_release_resident_key(backend_name, out_key)
+    .amatrix_cleanup_temp_resident_safe(list(lhs), backend_name)
+  }, add = TRUE)
   value <- backend$broadcast_ewise_resident(lhs$key, v, margin, op, out_key,
-                                             defer = defer)
-  .amatrix_cleanup_temp_resident(list(lhs), backend_name)
+                                            defer = defer)
+  release_output <- FALSE
   list(value = value, backend = backend_name, resident_key = out_key)
 }
 
@@ -2876,19 +2891,24 @@ am_sweep <- function(x, MARGIN, STATS, FUN = "-") {
     return(base::sweep(as.matrix(x), MARGIN = MARGIN, STATS = STATS, FUN = FUN))
   }
   op <- if (is.character(FUN) && length(FUN) == 1L) FUN else NULL
-  if (is.null(op) || !op %in% c("+", "-", "*", "/")) {
+  # Let sweep handle recycling, warnings, array dimensions and named margins.
+  if (is.null(op) || !op %in% c("+", "-", "*", "/") ||
+      !is.numeric(STATS) || !is.null(dim(STATS))) {
     return(base::sweep(as.matrix(amatrix_materialize_host(x)), MARGIN = MARGIN,
                        STATS = STATS, FUN = FUN))
   }
-  if (!is.numeric(STATS) || is.matrix(STATS)) {
-    return(base::sweep(as.matrix(amatrix_materialize_host(x)), MARGIN = MARGIN,
-                       STATS = STATS, FUN = FUN))
+  if (!is.numeric(MARGIN) || length(MARGIN) != 1L || !MARGIN %in% 1:2 ||
+      (length(STATS) != 1L && length(STATS) != x@Dim[[MARGIN]])) {
+    return(.amatrix_rewrap_value(x, base::sweep(as.matrix(amatrix_materialize_host(x)),
+                                               MARGIN, STATS, FUN)))
   }
   v <- as.double(STATS)
   choice <- .amatrix_backend_for(x, "broadcast_ewise")
+  if (length(v) == 1L && x@Dim[[MARGIN]] != 1L && !identical(choice$name, "mlx"))
+    v <- rep.int(v, x@Dim[[MARGIN]])
   resident <- .amatrix_try_resident_broadcast_ewise(x, v, MARGIN, op, choice$name)
   if (!is.null(resident)) {
-    return(.amatrix_resident_wrap(x, resident, out_dim = dim(x)))
+    return(.amatrix_ewise_names(.amatrix_resident_wrap(x, resident, out_dim = dim(x)), x))
   }
   result <- amatrix_dispatch_op(
     x = x,
@@ -2899,7 +2919,7 @@ am_sweep <- function(x, MARGIN, STATS, FUN = "-") {
     fallback = function() base::sweep(as.matrix(amatrix_materialize_host(x)),
                                       MARGIN = MARGIN, STATS = STATS, FUN = FUN)
   )
-  .amatrix_rewrap_value(x, result)
+  .amatrix_ewise_names(.amatrix_rewrap_value(x, result), x)
 }
 
 .amatrix_try_resident_argreduce <- function(x, kind, backend_name) {

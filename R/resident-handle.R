@@ -235,8 +235,8 @@ resident_handle <- function(x, backend = NULL) {
 #' @param h A \code{resident_handle}.
 #' @param MARGIN Integer. \code{1L} to sweep across rows (one value per
 #'   row), \code{2L} to sweep across columns.
-#' @param STATS Numeric vector of length equal to the number of rows or
-#'   columns selected by \code{MARGIN}.
+#' @param STATS A numeric scalar or one value for each row or column
+#'   selected by \code{MARGIN}.
 #' @param FUN Character string. Arithmetic operator to apply:
 #'   \code{"+"}, \code{"-"}, \code{"*"}, or \code{"/"}.
 #'   Default \code{"+"}.
@@ -253,6 +253,13 @@ resident_handle <- function(x, backend = NULL) {
 #' @export
 am_sweep_inplace <- function(h, MARGIN, STATS, FUN = "+") {
   .rh_check(h)
+  if (!is.numeric(MARGIN) || length(MARGIN) != 1L || !MARGIN %in% 1:2)
+    stop("MARGIN must be 1 or 2", call. = FALSE)
+  n <- h$dim[[MARGIN]]
+  if (length(STATS) != n && length(STATS) != 1L)
+    stop("STATS must be a scalar or match the selected dimension", call. = FALSE)
+  if (length(STATS) == 1L && n != 1L && !identical(h$backend_name, "mlx"))
+    STATS <- rep.int(STATS, n)
   backend <- .rh_backend(h)
   if (is.function(backend[["broadcast_ewise_resident_inplace"]])) {
     backend[["broadcast_ewise_resident_inplace"]](

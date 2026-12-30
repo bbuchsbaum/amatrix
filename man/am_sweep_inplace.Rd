@@ -12,8 +12,8 @@ am_sweep_inplace(h, MARGIN, STATS, FUN = "+")
 \item{MARGIN}{Integer. \code{1L} to sweep across rows (one value per
 row), \code{2L} to sweep across columns.}
 
-\item{STATS}{Numeric vector of length equal to the number of rows or
-columns selected by \code{MARGIN}.}
+\item{STATS}{A numeric scalar or one value for each row or column
+selected by \code{MARGIN}.}
 
 \item{FUN}{Character string. Arithmetic operator to apply:
 \code{"+"}, \code{"-"}, \code{"*"}, or \code{"/"}.

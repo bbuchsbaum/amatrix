@@ -920,10 +920,9 @@ amatrix_mlx_argreduce <- function(x_key, axis, is_max) {
 
 amatrix_mlx_broadcast_ewise_resident <- function(lhs_key, v, margin, op, out_key,
                                                   defer = FALSE) {
-  .Call("amatrix_mlx_broadcast_ewise_resident_bridge",
-               as.character(lhs_key), as.double(v), as.integer(margin),
-               as.character(op), as.character(out_key), defer,
-               PACKAGE = "amatrix.mlx")
+  .Call(amatrix_mlx_broadcast_ewise_resident_bridge,
+        as.character(lhs_key), as.double(v), as.integer(margin),
+        as.character(op), as.character(out_key), defer)
 }
 
 amatrix_mlx_rowSums_resident_key <- function(x_key, out_key, na.rm = FALSE, dims = 1L) {
@@ -941,22 +940,14 @@ amatrix_mlx_colSums_resident_key <- function(x_key, out_key, na.rm = FALSE, dims
 }
 
 amatrix_mlx_broadcast_ewise_resident_inplace <- function(lhs_key, v, margin, op) {
-  # Host-vector variant: upload v to a temp resident key, sweep in-place, drop temp
-  tmp_key <- sprintf("sink:tmp:%d", sample.int(1e6L, 1L))
-  amatrix_mlx_resident_store(tmp_key, matrix(v, nrow = length(v), ncol = 1L))
-  on.exit(try(amatrix_mlx_resident_drop(tmp_key), silent = TRUE), add = TRUE)
-  .Call("amatrix_mlx_broadcast_ewise_resident_inplace_key_bridge",
-        as.character(lhs_key), as.character(tmp_key),
-        as.integer(margin), as.character(op),
-        PACKAGE = "amatrix.mlx")
+  amatrix_mlx_broadcast_ewise_resident(lhs_key, v, margin, op, lhs_key, defer = TRUE)
   invisible(NULL)
 }
 
 amatrix_mlx_broadcast_ewise_resident_inplace_key <- function(lhs_key, v_key, margin, op) {
-  .Call("amatrix_mlx_broadcast_ewise_resident_inplace_key_bridge",
+  .Call(amatrix_mlx_broadcast_ewise_resident_inplace_key_bridge,
         as.character(lhs_key), as.character(v_key),
-        as.integer(margin), as.character(op),
-        PACKAGE = "amatrix.mlx")
+        as.integer(margin), as.character(op))
   invisible(NULL)
 }
 
@@ -1360,8 +1351,9 @@ amatrix_mlx_backend <- function() {
       amatrix_mlx_broadcast_ewise_resident_inplace_key(lhs_key, v_key, margin, op)
     },
     broadcast_ewise_resident_key = function(lhs_key, v_key, margin, op, out_key, defer = FALSE) {
-      amatrix_mlx_broadcast_ewise_resident_inplace_key(lhs_key, v_key, margin, op)
-      invisible(NULL)
+      .Call(amatrix_mlx_broadcast_ewise_resident_bridge,
+            as.character(lhs_key), as.character(v_key), as.integer(margin),
+            as.character(op), as.character(out_key), defer)
     },
     solve_resident = function(a_key, b_key = NULL, out_key) {
       amatrix_mlx_solve_resident(a_key, b_key = b_key, out_key = out_key)

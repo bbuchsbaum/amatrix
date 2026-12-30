@@ -2823,6 +2823,11 @@ static inline bool nan_at(missing_source src, size_t pos, size_t nr) {
   return isnan(src.values[(pos % nr) * src.rs + (pos / nr) * src.cs]);
 }
 
+static SEXP quiet_result(SEXP map) {
+  if (quiet_positions(map) == na_positions(map)) return map;
+  return quiet_map(na_positions(map), R_NilValue);
+}
+
 /* Check only positions where one operand is NA. Neither the clean path
  * nor an operation with an ordinary scalar reads a device buffer here.
  * An NA/NaN collision needs R's vector operation to disambiguate it. */
@@ -2834,10 +2839,7 @@ static SEXP ewise_map(mlx_array a, SEXP left, mlx_array b, SEXP right,
   double scalar = pair ? 0 : REAL_ELT(rhs, 0);
   bool all = isnan(scalar) && ISNA(scalar);
   if (left == R_NilValue && right == R_NilValue && !all) return R_NilValue;
-  if (!pair && !isnan(scalar)) {
-    if (quiet_positions(left) == na_positions(left)) return left;
-    return quiet_map(na_positions(left), R_NilValue);
-  }
+  if (!pair && !isnan(scalar)) return quiet_result(left);
   if (mlx_array_ndim(a) != 2 || (pair && (mlx_array_ndim(b) != 2 ||
       mlx_array_dim(a, 0) != mlx_array_dim(b, 0) ||
       mlx_array_dim(a, 1) != mlx_array_dim(b, 1))))
@@ -3190,70 +3192,149 @@ SEXP amatrix_mlx_ewise_resident_bridge(SEXP lhs_key, SEXP rhs, SEXP op, SEXP out
 }
 
 #ifdef HAVE_MLXC
-static SEXP amatrix_mlx_broadcast_ewise_resident_real(SEXP lhs_key, SEXP v, SEXP margin_r, SEXP op, SEXP out_key, SEXP defer) {
-  mlx_stream stream;
-  mlx_array a = amatrix_mlx_array_from_resident_key(lhs_key);
-  mlx_array v_arr = mlx_array_new();
-  mlx_array out = mlx_array_new();
-  const char* op_name = CHAR(asChar(op));
-  int margin = INTEGER(margin_r)[0];
-  R_xlen_t len_v = XLENGTH(v);
-  amatrix_mlx_resident_entry* entry = NULL;
+/* Only ambiguous NA/NaN pairs need R to select a payload. Match sweep's
+ * expanded, column-major RHS so R uses the same vector operation. */
+static SEXP sweep_reference(mlx_array a, SEXP left, SEXP v, int margin, char op) {
+  int nr = mlx_array_dim(a, 0), nc = mlx_array_dim(a, 1);
+  SEXP x = PROTECT(result_to_matrix(a, left));
+  SEXP y = PROTECT(allocMatrix(REALSXP, nr, nc));
+  const double *stats = REAL(v);
+  double *p = REAL(y);
+  bool scalar = XLENGTH(v) == 1;
+  for (int j = 0; j < nc; ++j)
+    for (int i = 0; i < nr; ++i)
+      *p++ = stats[scalar ? 0 : margin == 1 ? i : j];
+  SEXP result = missing_reference(x, y, op);
+  UNPROTECT(2);
+  return result;
+}
+
+/* A finite statistic shares the input map. A missing statistic affects
+ * only the rows or columns on which it is broadcast. */
+static SEXP sweep_map(mlx_array a, SEXP left, SEXP v, int margin, char op) {
+  if (v == R_NilValue) return R_NilValue;
+  const double *stats = REAL(v);
+  size_t len = XLENGTH(v);
+  bool any_na = false, any_nan = false;
+  for (size_t i = 0; i < len; ++i) {
+    if (!isnan(stats[i])) continue;
+    if (ISNA(stats[i])) any_na = true;
+    else any_nan = true;
+  }
+  if (!any_na && (!any_nan || left == R_NilValue)) return quiet_result(left);
+
+  size_t nr = mlx_array_dim(a, 0), nc = mlx_array_dim(a, 1);
+  size_t bytes = (mlx_array_size(a) + 7) / 8;
+  if (left != R_NilValue && (size_t)XLENGTH(na_positions(left)) != bytes)
+    error("invalid MLX sweep map");
+  SEXP positions = PROTECT(allocVector(RAWSXP, bytes));
+  unsigned char *dst = RAW(positions);
+  if (left != R_NilValue) memcpy(dst, RAW(na_positions(left)), bytes);
+  else memset(dst, 0, bytes);
+  missing_source x = {0};
+  if (any_na) x = mapped_input(a);
+  const double *reference = NULL;
+  for (size_t k = 0; k < (margin == 1 ? nr : nc); ++k) {
+    double value = stats[len == 1 ? 0 : k];
+    if (!isnan(value)) continue;
+    bool rhs_na = ISNA(value);
+    size_t start = margin == 1 ? k : k * nr;
+    size_t step = margin == 1 ? nr : 1;
+    size_t count = margin == 1 ? nc : nr;
+    for (size_t j = 0; j < count; ++j) {
+      size_t pos = start + step * j;
+      unsigned char bit = 1u << (pos & 7);
+      unsigned char *byte = dst + (pos >> 3);
+      if (rhs_na == ((*byte & bit) != 0)) continue;
+      if (rhs_na && !nan_at(x, pos, nr)) {
+        *byte |= bit;
+        continue;
+      }
+      if (!reference) {
+        SEXP r = PROTECT(sweep_reference(a, left, v, margin, op));
+        reference = REAL(r);
+      }
+      if (ISNA(reference[pos])) *byte |= bit;
+      else *byte &= ~bit;
+    }
+  }
+  bool any = false;
+  for (size_t j = 0; j < bytes && !any; ++j) any = dst[j] != 0;
+  SEXP map = any ? quiet_map(positions, R_NilValue) : R_NilValue;
+  UNPROTECT(reference ? 2 : 1);
+  return map;
+}
+
+static SEXP amatrix_mlx_broadcast_ewise_resident_real(
+    SEXP lhs_key, SEXP v, SEXP margin_r, SEXP op, SEXP out_key, bool defer) {
+  amatrix_mlx_resident_entry *source = resident_entry(lhs_key);
+  mlx_array a = source->array;
+  SEXP left = PROTECT(source->na_bits ? source->na_bits : R_NilValue);
+  amatrix_mlx_resident_entry *other = isString(v) && XLENGTH(v) == 1 ? resident_entry(v) : NULL;
+  mlx_array raw = other ? other->array : mlx_array_new();
+  SEXP right = PROTECT(other && other->na_bits ? other->na_bits : R_NilValue);
+  if (mlx_array_ndim(a) != 2 || XLENGTH(margin_r) != 1 ||
+      (asInteger(margin_r) != 1 && asInteger(margin_r) != 2))
+    error("mlx sweep requires a matrix and margin 1 or 2");
+  int margin = asInteger(margin_r);
+  if (!other && TYPEOF(v) != REALSXP) error("invalid mlx sweep vector");
+  size_t len = other ? mlx_array_size(raw) : (size_t)XLENGTH(v);
+  if (len != 1 && len != (size_t)mlx_array_dim(a, margin - 1))
+    error("mlx sweep vector length must match the margin");
+  if (other && mlx_array_ndim(raw) == 2 &&
+      mlx_array_dim(raw, 0) != 1 && mlx_array_dim(raw, 1) != 1)
+    error("mlx sweep statistics must be a vector");
+  const char *name = CHAR(asChar(op));
+  if (XLENGTH(op) != 1 || !name[0] || name[1] || !strchr("+-*/", name[0]))
+    error("unsupported broadcast ewise op: %s", name);
 
   amatrix_mlx_install_error_handler();
-  if (!amatrix_mlx_gpu_stream_ok(&stream)) {
-    error("mlx GPU stream is unavailable");
+  /* Unmasked keyed vectors, including device reductions, stay on device. */
+  SEXP stats = PROTECT(!other ? v : left == R_NilValue && right == R_NilValue
+                       ? R_NilValue : result_to_matrix(raw, right));
+  SEXP map = PROTECT(sweep_map(a, left, stats, margin, name[0]));
+  int shape[2] = {1, 1};
+  shape[margin - 1] = (int)len;
+  float *buf = NULL;
+  if (!other) {
+    buf = (float *)R_alloc(len, sizeof(float));
+    const double *dbl = REAL(v);
+    for (size_t i = 0; i < len; ++i) buf[i] = (float)dbl[i];
   }
 
-  /* Cast double vector to float32 — no transposition for 1-D */
-  const double* dbl = REAL(v);
-  float* fbuf = (float*)R_alloc(len_v, sizeof(float));
-  for (R_xlen_t i = 0; i < len_v; i++) fbuf[i] = (float)dbl[i];
-
-  /* Reshape for broadcasting (MLX row-major):
-   * margin=1: add v[i] to every element in row i  → shape [n, 1]
-   * margin=2: add v[k] to every element in col k  → shape [1, K] */
-  int shape[2];
-  if (margin == 1) { shape[0] = (int)len_v; shape[1] = 1; }
-  else             { shape[0] = 1;           shape[1] = (int)len_v; }
-  v_arr = mlx_array_new_data(fbuf, shape, 2, MLX_FLOAT32);
-
+  mlx_stream stream;
+  if (!amatrix_mlx_gpu_stream_ok(&stream)) error("mlx GPU stream is unavailable");
+  mlx_array vector = mlx_array_new(), out = mlx_array_new();
   int err = 0;
-  if      (strcmp(op_name, "+") == 0) err = mlx_add(&out, a, v_arr, stream);
-  else if (strcmp(op_name, "-") == 0) err = mlx_subtract(&out, a, v_arr, stream);
-  else if (strcmp(op_name, "*") == 0) err = mlx_multiply(&out, a, v_arr, stream);
-  else if (strcmp(op_name, "/") == 0) err = mlx_divide(&out, a, v_arr, stream);
-  else {
-    mlx_array_free(v_arr);
-    mlx_stream_free(stream);
-    amatrix_mlx_free_array_if_needed(out);
-    error("unsupported broadcast ewise op: %s", op_name);
-  }
-  mlx_array_free(v_arr);
-
-  if (err != 0) {
-    mlx_stream_free(stream);
-    amatrix_mlx_free_array_if_needed(out);
-    error("mlx broadcast ewise failed for op '%s'", op_name);
-  }
-
-  if (mlx_synchronize(stream) != 0) {
-    mlx_stream_free(stream);
-    amatrix_mlx_free_array_if_needed(out);
-    error("mlx broadcast ewise synchronize failed");
-  }
-
-  entry = amatrix_mlx_registry_reserve(CHAR(asChar(out_key)));
-  entry->array = out;
-  SEXP result = amatrix_mlx_resident_result(entry->array, defer);
+  if (other) err = mlx_reshape(&vector, raw, shape, 2, stream);
+  else vector = mlx_array_new_data(buf, shape, 2, MLX_FLOAT32);
+  if (!err && vector.ctx) {
+    switch (name[0]) {
+      case '+': err = mlx_add(&out, a, vector, stream); break;
+      case '-': err = mlx_subtract(&out, a, vector, stream); break;
+      case '*': err = mlx_multiply(&out, a, vector, stream); break;
+      case '/': err = mlx_divide(&out, a, vector, stream); break;
+    }
+  } else err = 1;
+  amatrix_mlx_free_array_if_needed(vector);
+  /* Evaluate before replacing an input key. A failed write leaves both
+   * original operands and their maps alive. */
+  if (!err) err = mlx_array_eval(out);
   mlx_stream_free(stream);
+  if (err) {
+    amatrix_mlx_free_array_if_needed(out);
+    error("mlx broadcast ewise failed for op '%s'", name);
+  }
+  store_mapped(out_key, out, map);
+  SEXP result = defer ? R_NilValue : result_to_matrix(out, map);
+  UNPROTECT(4);
   return result;
 }
 #endif
 
 SEXP amatrix_mlx_broadcast_ewise_resident_bridge(SEXP lhs_key, SEXP v, SEXP margin, SEXP op, SEXP out_key, SEXP defer) {
 #ifdef HAVE_MLXC
-  return amatrix_mlx_broadcast_ewise_resident_real(lhs_key, v, margin, op, out_key, defer);
+  return amatrix_mlx_broadcast_ewise_resident_real(lhs_key, v, margin, op, out_key, asLogical(defer) == TRUE);
 #else
   error("mlx broadcast_ewise_resident requires mlx-c");
   return R_NilValue;
@@ -3399,62 +3480,7 @@ SEXP amatrix_mlx_sum_axis_resident_key_bridge(SEXP x_key, SEXP axis,
 SEXP amatrix_mlx_broadcast_ewise_resident_inplace_key_bridge(
     SEXP lhs_key, SEXP v_key, SEXP margin_r, SEXP op) {
 #ifdef HAVE_MLXC
-  mlx_stream stream;
-  mlx_array a = amatrix_mlx_array_from_resident_key(lhs_key);
-  mlx_array v_raw = amatrix_mlx_array_from_resident_key(v_key);
-  mlx_array v_arr = mlx_array_new();
-  mlx_array out = mlx_array_new();
-  const char* op_name = CHAR(asChar(op));
-  int margin = INTEGER(margin_r)[0];
-  amatrix_mlx_resident_entry* entry = NULL;
-
-  amatrix_mlx_install_error_handler();
-  if (!amatrix_mlx_gpu_stream_ok(&stream)) {
-    error("mlx GPU stream is unavailable");
-  }
-
-  /* Reshape 1-D sum vector for broadcasting (MLX row-major):
-   * margin=1: row sums → shape [n, 1]
-   * margin=2: col sums → shape [1, K] */
-  int len = (int)mlx_array_size(v_raw);
-  int shape[2];
-  if (margin == 1) { shape[0] = len; shape[1] = 1; }
-  else             { shape[0] = 1;   shape[1] = len; }
-  if (mlx_reshape(&v_arr, v_raw, shape, 2, stream) != 0) {
-    mlx_stream_free(stream);
-    error("mlx reshape failed in broadcast_ewise_resident_inplace_key");
-  }
-
-  int err = 0;
-  if      (strcmp(op_name, "+") == 0) err = mlx_add(&out, a, v_arr, stream);
-  else if (strcmp(op_name, "-") == 0) err = mlx_subtract(&out, a, v_arr, stream);
-  else if (strcmp(op_name, "*") == 0) err = mlx_multiply(&out, a, v_arr, stream);
-  else if (strcmp(op_name, "/") == 0) err = mlx_divide(&out, a, v_arr, stream);
-  else {
-    mlx_array_free(v_arr);
-    mlx_stream_free(stream);
-    error("unsupported broadcast ewise op: %s", op_name);
-  }
-  mlx_array_free(v_arr);
-
-  if (err != 0) {
-    mlx_stream_free(stream);
-    amatrix_mlx_free_array_if_needed(out);
-    error("mlx broadcast ewise inplace_key failed for op '%s'", op_name);
-  }
-
-  if (mlx_array_eval(out) != 0) {
-    mlx_stream_free(stream);
-    amatrix_mlx_free_array_if_needed(out);
-    error("mlx_array_eval (broadcast_ewise_inplace_key) failed");
-  }
-
-  /* Overwrite the lhs resident entry with the result */
-  entry = amatrix_mlx_registry_reserve(CHAR(asChar(lhs_key)));
-  entry->array = out;
-
-  mlx_stream_free(stream);
-  return R_NilValue;
+  return amatrix_mlx_broadcast_ewise_resident_real(lhs_key, v_key, margin_r, op, lhs_key, true);
 #else
   error("mlx broadcast_ewise_resident_inplace_key requires mlx-c");
   return R_NilValue;
