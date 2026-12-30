@@ -1339,6 +1339,10 @@ amatrix_mlx_backend <- function() {
     colSums_resident = function(x_key, na.rm = FALSE, dims = 1L) {
       amatrix_mlx_colSums_resident(x_key, na.rm = na.rm, dims = dims)
     },
+    mean_omit_resident = function(x_key, margin, empty) {
+      .Call(amatrix_mlx_mean_omit_resident_bridge, as.character(x_key),
+            2L - margin, empty)
+    },
     sinkhorn_steps = function(key, count, eps) {
       .Call("amatrix_mlx_sinkhorn_steps_bridge", as.character(key), as.integer(count),
             as.double(eps), PACKAGE = "amatrix.mlx")
@@ -1447,6 +1451,18 @@ amatrix_mlx_backend <- function() {
   backend$supports_resident <- function(op, x, y = NULL) {
     !identical(op, "solve") || backend$supports(op, x, y)
   }
+  # An eager host copy needs no transfer. Below this size GPU launch and
+  # vector readback cost more than a native pass on Apple Silicon. Leave
+  # device-only inputs, explicit policies and live overrides alone.
+  attr(backend$supports_resident, "amatrix.cached_margin_max") <- 4096^2
+  attr(backend, "amatrix.shared_margin") <- list(
+    methods = backend[c("supports_resident", "resident_has", "resident_store",
+                        "resident_drop", "rowSums_resident", "colSums_resident",
+                        "mean_omit_resident")],
+    reduce = function(key, kind, remove, empty) {
+      .Call(amatrix_mlx_shared_margin_bridge, key, kind, remove, empty)
+    }
+  )
   backend
 }
 

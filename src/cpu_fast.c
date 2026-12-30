@@ -25,6 +25,7 @@
     F(object_id) F(finalizer_env) F(host_deferred) F(object_counter) F(session_id) \
     F(backends) F(builtin_cpu) F(cpu) F(healthy) F(mlx) F(backend_health) F(policies) F(precisions) F(auto_spmm) \
     F(residency_generation) F(host_only) F(src_id) F(cache_state) F(modified) \
+    F(residency) F(registry_key) F(host_cache_valid) F(shared_margin) \
     F(dge_prototype) F(dgc_prototype) F(factors) F(host_view) \
     F(dense_prototype) F(sparse_prototype) F(transpose_prototype) F(source) \
     F(default_policy) F(default_precision) F(cold_limits) F(cpu_buffers) \
@@ -203,7 +204,7 @@ static SEXP cold_support(SEXP state, SEXP registry, SEXP preferred, SEXP policy)
         !single_preference(state, policy, preferred)) return R_NilValue;
     SEXP key = name == PRINTNAME(s_mlx) ? s_mlx : Rf_installTrChar(name);
     SEXP limits = binding(binding(state, s_cold_support), key);
-    if (TYPEOF(limits) != VECSXP || XLENGTH(limits) != 4) return R_NilValue;
+    if (TYPEOF(limits) != VECSXP || XLENGTH(limits) != 5) return R_NilValue;
     SEXP backend = binding(registry, key);
     if (backend == R_NilValue || backend != VECTOR_ELT(limits, 0)) return R_NilValue;
     return limits;
@@ -373,6 +374,40 @@ static inline int original_cpu(SEXP state, SEXP registry) {
     return 1;
 }
 
+/* The registry entry must still own this exact cache, including after
+ * release, rebind, or serialization. Never force a lazy host vector. */
+static SEXP margin_entry(SEXP state, SEXP obj, const am_view *a) {
+    if (a->p != R_NilValue || !a->nr || !a->nc ||
+        string_value(Rf_getAttrib(obj, s_policy)) != name_auto ||
+        string_value(binding(state, s_default_policy)) != name_auto) return R_NilValue;
+    SEXP env = Rf_getAttrib(obj, s_finalizer_env);
+    SEXP cache = binding(env, s_cache_state);
+    if (TYPEOF(cache) != ENVSXP ||
+        !R_compute_identical(binding(env, s_object_id), Rf_getAttrib(obj, s_object_id), 0))
+        return R_NilValue;
+    SEXP key = binding(cache, s_registry_key);
+    if (TYPEOF(key) != SYMSXP) return R_NilValue;
+    SEXP entry = binding(binding(state, s_residency), key);
+    /* .amatrix_bind_resident stores backend, resident_key, sparse, cache_state. */
+    if (TYPEOF(entry) != VECSXP || XLENGTH(entry) != 4 || VECTOR_ELT(entry, 3) != cache ||
+        Rf_asLogical(VECTOR_ELT(entry, 2)) != FALSE) return R_NilValue;
+    return entry;
+}
+
+/* Called only after view() has excluded deferred and modified data. */
+static int cached_margin(SEXP state, SEXP registry, SEXP obj, const am_view *a) {
+    if (ALTREP(a->data)) return 0;
+    SEXP entry = margin_entry(state, obj, a);
+    if (entry == R_NilValue ||
+        Rf_asLogical(binding(VECTOR_ELT(entry, 3), s_host_cache_valid)) != TRUE ||
+        binding(Rf_getAttrib(obj, s_finalizer_env), s_host_view) != R_NilValue) return 0;
+    SEXP rule = cold_support(state, registry, VECTOR_ELT(entry, 0), Rf_getAttrib(obj, s_policy));
+    if (rule == R_NilValue) return 0;
+    SEXP max = VECTOR_ELT(rule, 4), flag = VECTOR_ELT(rule, 2);
+    return TYPEOF(max) == REALSXP && XLENGTH(max) == 1 && XLENGTH(a->data) <= REAL(max)[0] &&
+           TYPEOF(flag) == SYMSXP && Rf_GetOption1(flag) == R_NilValue;
+}
+
 static int builtin_cpu(SEXP state, SEXP obj, SEXP op, SEXP y, const am_view *a) {
     if (a == NULL && !Rf_isS4(obj)) return 0;
     SEXP registry = binding(state, s_backends);
@@ -380,7 +415,9 @@ static int builtin_cpu(SEXP state, SEXP obj, SEXP op, SEXP y, const am_view *a) 
     /* Even a copy of an object can have a live binding under its id. */
     SEXP generation = binding(state, s_residency_generation);
     if (generation != R_NilValue) {
-        if (TYPEOF(generation) != ENVSXP || !host_only(state, obj, generation)) return 0;
+        if (TYPEOF(generation) != ENVSXP) return 0;
+        if (!host_only(state, obj, generation))
+            return a && (op == s_rowSums || op == s_colSums) && cached_margin(state, registry, obj, a);
         if (obj != y && Rf_isS4(y)) {
             SEXP cls = string_value(Rf_getAttrib(y, R_ClassSymbol));
             if (cls != cls_dge && cls != cls_dgc && !host_only(state, y, generation))
@@ -458,6 +495,13 @@ static int current_host(SEXP obj) {
 
 static int view(SEXP obj, am_view *v) {
     return wrapped_slots(obj, v) && current_host(obj);
+}
+
+SEXP am_cached_margin(SEXP state, SEXP x) {
+    am_view a;
+    SEXP registry = binding(state, s_backends);
+    return Rf_ScalarLogical(view(x, &a) && original_cpu(state, registry) &&
+                            cached_margin(state, registry, x, &a));
 }
 
 /* Only the opt-in, class-preserving scope can accelerate two unwrapped
@@ -1928,6 +1972,51 @@ SEXP am_cpu_reduce(SEXP state, SEXP x, SEXP op) {
     return cpu_reduce(state, x, INTEGER(op)[0], 0, R_NilValue);
 }
 
+/* Only an opted-in, healthy, currently available first-choice driver
+ * can read a shared buffer. It owns the key lookup and byte strides.
+ * Returning NULL leaves the full planner and error handling in charge. */
+extern SEXP am_first_fast(SEXP state);
+static SEXP shared_margin(SEXP state, SEXP x, int kind, int remove) {
+    am_view a;
+    if (kind < 0 || kind > 3 || remove == NA_LOGICAL ||
+        TYPEOF(binding(state, s_shared_margin)) != CLOSXP ||
+        !wrapped_slots(x, &a) || !string_is(Rf_getAttrib(x, s_precision), "fast"))
+        return R_NilValue;
+    SEXP entry = margin_entry(state, x, &a);
+    if (entry == R_NilValue) return R_NilValue;
+    PROTECT(entry);
+    SEXP name = PROTECT(am_first_fast(state));
+    SEXP fn = PROTECT(binding(state, s_shared_margin));
+    if (name == R_NilValue || TYPEOF(fn) != CLOSXP ||
+        string_value(VECTOR_ELT(entry, 1)) == R_NilValue ||
+        string_value(name) != string_value(VECTOR_ELT(entry, 0)) ||
+        margin_entry(state, x, &a) != entry) {
+        UNPROTECT(3);
+        return R_NilValue;
+    }
+    SEXP op = PROTECT(Rf_ScalarInteger(kind));
+    SEXP flag = PROTECT(Rf_ScalarLogical(remove));
+    SEXP call = PROTECT(Rf_lang5(fn, VECTOR_ELT(entry, 1), op, flag, binding(state, s_empty_mean)));
+    SEXP out = PROTECT(Rf_eval(call, R_BaseEnv));
+    int len = (kind & 1) ? a.nc : a.nr;
+    if (TYPEOF(out) != REALSXP || XLENGTH(out) != len || Rf_isObject(out) ||
+        Rf_getAttrib(out, R_DimSymbol) != R_NilValue) out = R_NilValue;
+    /* A float NaN has lost the distinction between NA and Inf - Inf. */
+    if (!remove && out != R_NilValue) {
+        const double *p = REAL_RO(out);
+        for (int i = 0; i < len; ++i)
+            if (isnan(p[i])) { out = R_NilValue; break; }
+    }
+    SEXP names = VECTOR_ELT(a.names, kind & 1);
+    if (out != R_NilValue && Rf_getAttrib(out, R_NamesSymbol) != names) {
+        PROTECT(out = MAYBE_SHARED(out) ? Rf_shallow_duplicate(out) : out);
+        Rf_setAttrib(out, R_NamesSymbol, names);
+        UNPROTECT(1);
+    }
+    UNPROTECT(7);
+    return out;
+}
+
 /* Only an ordinary scalar logical can take the native shortcut.
  * The installed method owns coercion, errors and nonstandard flags. */
 static inline int margin_flag(SEXP x) {
@@ -1955,7 +2044,9 @@ SEXP am_margin_options(SEXP state, SEXP x, SEXP op, SEXP remove, SEXP dims) {
         (TYPEOF(dims) != INTSXP && TYPEOF(dims) != REALSXP) || XLENGTH(dims) != 1 ||
         Rf_isObject(dims) || Rf_asReal(dims) != 1 ||
         Rf_getAttrib(dims, R_DimSymbol) != R_NilValue) return R_NilValue;
-    return cpu_reduce(state, x, INTEGER(op)[0], flag, R_NilValue);
+    int kind = INTEGER(op)[0];
+    SEXP result = cpu_reduce(state, x, kind, flag, R_NilValue);
+    return result == R_NilValue ? shared_margin(state, x, kind, flag) : result;
 }
 
 /* Default S4 calls need only the operands. Keep the namespace state
@@ -2165,6 +2256,11 @@ static SEXP default_reduce(SEXP x, int kind, SEXP flag) {
     }
 
     /* The full planner handles devices, empty means and non-finite data. */
+    ans = shared_margin(state, x, kind, remove);
+    if (ans != R_NilValue) {
+        UNPROTECT(1);
+        return ans;
+    }
     SEXP fns = PROTECT(binding(state, s_margin_fallback));
     if (TYPEOF(fns) != VECSXP || XLENGTH(fns) != 4)
         Rf_error("invalid amatrix margin handlers");

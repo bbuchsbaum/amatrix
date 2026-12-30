@@ -58,6 +58,7 @@ static const R_CallMethodDef call_methods[] = {
   {"am_matrix_solve", (DL_FUNC) &am_matrix_solve, 4},
   {"am_cpu_arith", (DL_FUNC) &am_cpu_arith, 4},
   {"am_cpu_reduce", (DL_FUNC) &am_cpu_reduce, 3},
+  {"am_cached_margin", (DL_FUNC) &am_cached_margin, 2},
   {"am_margin_options", (DL_FUNC) &am_margin_options, 5},
   {"am_cpu_context", (DL_FUNC) &am_cpu_context, 2},
   {"am_na_rowSums", (DL_FUNC) &am_na_rowSums, 2},

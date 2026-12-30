@@ -108,6 +108,8 @@ amatrix_execution_info <- function(
 .amatrix_backend_for <- function(x, op, y = NULL) {
   resident_backend <- .amatrix_live_resident_backend(x)
   if (!is.null(resident_backend)) {
+    if (op %in% c("rowSums", "colSums") && .Call(am_cached_margin, .amatrix_state, x))
+      return(list(name = "cpu", backend = .amatrix_state$builtin_cpu))
     backend <- tryCatch(.amatrix_get_backend(resident_backend), error = function(e) NULL)
     if (!is.null(backend) &&
         isTRUE(.amatrix_backend_health_eligible(resident_backend)) &&
@@ -244,8 +246,11 @@ amatrix_backend_plan <- function(x, op, y = NULL) {
         cold <- !dense_rhs_only && isTRUE(backend$supports(op = op, x = x, y = y))
         active <- identical(pinned_backend, candidate_name)
         resident <- active && .amatrix_backend_supports_resident_op(backend, op, x = x, y = y)
-        # A live resident handle has already paid the upload cost.
-        calibration_ok <- resident || .amatrix_calibration_ok(x, op, candidate_name, y = y)
+        # A resident handle has paid for the upload, but a current host
+        # copy can still save a kernel launch and synchronous vector read.
+        cached <- active && op %in% c("rowSums", "colSums") &&
+          .Call(am_cached_margin, .amatrix_state, x)
+        calibration_ok <- !cached && (resident || .amatrix_calibration_ok(x, op, candidate_name, y = y))
         supported <- isTRUE((cold || resident) && calibration_ok)
       }
     }

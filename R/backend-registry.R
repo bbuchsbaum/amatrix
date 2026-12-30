@@ -345,6 +345,12 @@
       } else probe$ready
       list(backend, as.name(name), name, probe$override, ready)
     }
+    # A short reduction may read the driver's shared buffer directly.
+    # Use that callback only while the corresponding methods are intact.
+    shared <- attr(backend, "amatrix.shared_margin", exact = TRUE)
+    .amatrix_state$shared_margin <- if (!is.null(.amatrix_state$first_fast) &&
+        is.list(shared) && is.function(shared$reduce) && is.list(shared$methods) &&
+        identical(shared$methods, backend[names(shared$methods)])) shared$reduce
   }
   supports <- backend[["supports"]]
   dense <- attr(supports, "amatrix.dense_min_dim", exact = TRUE)
@@ -367,7 +373,13 @@
       } else NA_real_
     }, 0)
   }
-  index[[name]] <- list(backend = backend, dense = floors, override = flag, sparse = sparse)
+  cached <- attr(backend[["supports_resident"]], "amatrix.cached_margin_max", exact = TRUE)
+  if (!is.object(cached) && is.numeric(cached) && length(cached) == 1L &&
+      is.finite(cached) && cached > 0) {
+    cached <- as.double(cached)
+  } else cached <- NULL
+  index[[name]] <- list(backend = backend, dense = floors, override = flag, sparse = sparse,
+                        cached_margin_max = cached)
   invisible(NULL)
 }
 

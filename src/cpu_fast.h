@@ -69,6 +69,7 @@ SEXP am_matrix_solve(SEXP state, SEXP frame, SEXP inverse, SEXP route);
 SEXP am_dense_lu(SEXP state, SEXP symbol, SEXP cache, SEXP a, SEXP b, int n, int p);
 SEXP am_cpu_arith(SEXP state, SEXP x, SEXP y, SEXP op);
 SEXP am_cpu_reduce(SEXP state, SEXP x, SEXP op);
+SEXP am_cached_margin(SEXP state, SEXP x);
 SEXP am_margin_options(SEXP state, SEXP x, SEXP op, SEXP remove, SEXP dims);
 SEXP am_cpu_context(SEXP state, SEXP active);
 SEXP am_na_rowSums(SEXP x, SEXP flag);

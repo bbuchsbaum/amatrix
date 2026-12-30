@@ -2147,11 +2147,45 @@ am_rowmeans <- function(x, na.rm = FALSE) {
   .am_rowmeans_impl(x, na.rm)
 }
 
+# A resident mean needs a separate count for each output. Reuse an existing
+# device input only when its driver supplies that operation. Cold matrices
+# and nonstandard flags continue through the installed Matrix methods.
+.amatrix_mean_omit <- function(x, margin) {
+  host <- if (margin == 1L) Matrix::rowMeans else Matrix::colMeans
+  fallback <- function() host(amatrix_materialize_host(x), na.rm = TRUE)
+  if (!identical(x@precision, "fast") || any(x@Dim == 0L)) return(fallback())
+  op <- if (margin == 1L) "rowSums" else "colSums"
+  choice <- .amatrix_backend_for(x, op)
+  backend <- choice$backend
+  fn <- backend[["mean_omit_resident"]]
+  if (!is.function(fn) || !.amatrix_backend_supports_resident_op(backend, op, x = x))
+    return(fallback())
+  lhs <- .amatrix_prepare_resident_arg(x, choice$name,
+                                        promote_amatrix = .amatrix_reusable_view(backend, x))
+  if (is.null(lhs)) return(fallback())
+  on.exit(.amatrix_cleanup_temp_resident_safe(list(lhs), choice$name))
+  result <- tryCatch({
+    value <- fn(lhs$key, margin, .amatrix_state$empty_mean)
+    if (!is.double(value) || length(value) != x@Dim[margin] || !is.null(dim(value)))
+      stop("invalid resident mean result")
+    value
+  }, error = function(e) {
+    reason <- paste("resident mean error", conditionMessage(e))
+    .amatrix_log_fallback(op, choice$name, reason, from_backend = choice$name)
+    value <- fallback()
+    .amatrix_backend_health_mark(choice$name, "unhealthy", reason)
+    value
+  })
+  names(result) <- x@Dimnames[[margin]]
+  result
+}
+
 .am_rowmeans_impl <- function(x, na.rm = FALSE) {
   if (inherits(x, "adgCMatrix")) {
     return(Matrix::rowMeans(amatrix_materialize_host(x), na.rm = na.rm))
   }
   if (inherits(x, "adgeMatrix")) {
+    if (identical(na.rm, TRUE)) return(.amatrix_mean_omit(x, 1L))
     # Older Matrix accepts some non-logical flags as TRUE. Only divide
     # by the full dimension when the flag really is FALSE.
     if (!identical(na.rm, FALSE) || !ncol(x)) {
@@ -2177,6 +2211,7 @@ am_colmeans <- function(x, na.rm = FALSE) {
     return(Matrix::colMeans(amatrix_materialize_host(x), na.rm = na.rm))
   }
   if (inherits(x, "adgeMatrix")) {
+    if (identical(na.rm, TRUE)) return(.amatrix_mean_omit(x, 2L))
     if (!identical(na.rm, FALSE) || !nrow(x)) {
       return(Matrix::colMeans(amatrix_materialize_host(x), na.rm = na.rm))
     }

@@ -211,6 +211,9 @@
       e$cache_state <- new.env(hash = FALSE, parent = emptyenv())
     }
     cache_state <- e$cache_state
+    # The registry already interns this key. Keep only its name for
+    # checking eager host copies, never a reference to a device or owner.
+    cache_state$registry_key <- as.name(object_key)
   }
   # Invalidate all cached misses before a new binding becomes visible.
   # Another copy can have the same object id and a different environment.

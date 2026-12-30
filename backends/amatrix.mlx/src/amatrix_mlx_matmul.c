@@ -2085,7 +2085,7 @@ static SEXP amatrix_mlx_ewise_real(SEXP lhs, SEXP rhs, SEXP op) {
 /* Replace just NA and NaN. nan_to_num would also replace infinities.
  * MLX retains the graph inputs when building the reduction. */
 static int amatrix_mlx_sum_axis(mlx_array *out, mlx_array x, int axis,
-                                bool remove, mlx_stream stream) {
+                                bool remove, mlx_array *missing, mlx_stream stream) {
   if (!remove) return mlx_sum_axis(out, x, axis, false, stream);
   mlx_array mask = mlx_array_new();
   mlx_array clean = mlx_array_new();
@@ -2093,10 +2093,76 @@ static int amatrix_mlx_sum_axis(mlx_array *out, mlx_array x, int axis,
   int failed = mlx_isnan(&mask, x, stream) ||
                mlx_where(&clean, mask, zero, x, stream) ||
                mlx_sum_axis(out, clean, axis, false, stream);
+  if (missing && !failed)
+    failed = mlx_sum_axis(missing, mask, axis, false, stream);
   amatrix_mlx_free_array_if_needed(mask);
   amatrix_mlx_free_array_if_needed(clean);
   amatrix_mlx_free_array_if_needed(zero);
   return failed;
+}
+
+/* On Apple Silicon a synchronized MLX buffer is directly readable.
+ * Short reductions can cost less than a second GPU launch. Follow the
+ * physical strides of transpose views and allocate just the output. */
+static SEXP amatrix_mlx_shared_axis(mlx_array x, int axis, bool remove,
+                                     bool mean, double empty) {
+  int n = mlx_array_dim(x, 1 - axis), total = mlx_array_dim(x, axis);
+  mlx_array held = mlx_array_new();
+  if (mlx_array_set(&held, x) || mlx_array_eval(held)) {
+    amatrix_mlx_free_array_if_needed(held);
+    return R_NilValue;
+  }
+  const float *data = mlx_array_data_float32(held);
+  if (!data) {
+    amatrix_mlx_free_array_if_needed(held);
+    return R_NilValue;
+  }
+  const size_t *strides = mlx_array_strides(held);
+  size_t outer = strides[1 - axis], inner = strides[axis];
+  SEXP ans = PROTECT(allocVector(REALSXP, n));
+  double *out = REAL(ans);
+  /* Process independent outputs together, preserving the input order
+   * within each sum even when very large values cancel. */
+  for (int i = 0; i < n; ) {
+    int block = outer == 1 ? 64 : 8;
+    int len = n - i < block ? n - i : block;
+    double sums[64] = {0};
+    int counts[64] = {0};
+    for (int j = 0; j < total; ++j) {
+      const float *src = data + i * outer + j * inner;
+      if (outer == 1) {
+        if (remove) {
+          for (int k = 0; k < len; ++k) {
+            float v = src[k];
+            counts[k] += !isnan(v);
+            sums[k] += isnan(v) ? 0 : v;
+          }
+        } else {
+          for (int k = 0; k < len; ++k) sums[k] += src[k];
+        }
+      } else if (len == 8) {
+        for (int k = 0; k < 8; ++k) {
+          float v = src[k * outer];
+          bool valid = !remove || !isnan(v);
+          counts[k] += valid;
+          sums[k] += valid ? v : 0;
+        }
+      } else {
+        for (int k = 0; k < len; ++k) {
+          float v = src[k * outer];
+          if (!remove || !isnan(v)) { sums[k] += v; ++counts[k]; }
+        }
+      }
+    }
+    for (int k = 0; k < len; ++k) {
+      int count = remove ? counts[k] : total;
+      out[i + k] = !mean ? sums[k] : count ? sums[k] / count : empty;
+    }
+    i += len;
+  }
+  amatrix_mlx_free_array_if_needed(held);
+  UNPROTECT(1);
+  return ans;
 }
 
 static SEXP amatrix_mlx_sum_axis_real(SEXP x, SEXP axis, bool resident,
@@ -2123,7 +2189,7 @@ static SEXP amatrix_mlx_sum_axis_real(SEXP x, SEXP axis, bool resident,
     error("mlx GPU stream is unavailable");
   }
   mlx_array out = mlx_array_new();
-  int failed = amatrix_mlx_sum_axis(&out, ax, axis_val, rm_na, stream) ||
+  int failed = amatrix_mlx_sum_axis(&out, ax, axis_val, rm_na, NULL, stream) ||
                mlx_array_dtype(out) != MLX_FLOAT32 || mlx_array_eval(out);
   mlx_stream_free(stream);
   if (!resident) amatrix_mlx_free_array_if_needed(ax);
@@ -2864,8 +2930,74 @@ SEXP amatrix_mlx_sum_axis_resident_bridge(SEXP key, SEXP axis, SEXP remove) {
 #endif
 }
 
+/* Return NULL when the regular driver should handle the request. A
+ * concurrent release must never turn an old key into a host read. */
+SEXP amatrix_mlx_shared_margin_bridge(SEXP key, SEXP kind, SEXP remove, SEXP empty) {
+#ifdef HAVE_MLXC
+  int k = asInteger(kind), omit = asLogical(remove);
+  double none = asReal(empty);
+  if (k < 0 || k > 3 || omit == NA_LOGICAL || TYPEOF(key) != STRSXP ||
+      XLENGTH(key) != 1 || STRING_ELT(key, 0) == NA_STRING) return R_NilValue;
+  amatrix_mlx_resident_entry *entry = amatrix_mlx_registry_find(CHAR(STRING_ELT(key, 0)));
+  if (!entry || !entry->in_use || !entry->array.ctx) return R_NilValue;
+  mlx_array x = entry->array;
+  if (mlx_array_ndim(x) != 2 || mlx_array_dtype(x) != MLX_FLOAT32 ||
+      !mlx_array_size(x) || mlx_array_size(x) > 1024 * 1024) return R_NilValue;
+  amatrix_mlx_install_error_handler();
+  return amatrix_mlx_shared_axis(x, 1 - (k & 1), omit, k >= 2, none);
+#else
+  return R_NilValue;
+#endif
+}
+
+/* Share the mask between the sum and count. Only the two short vectors
+ * are read on the host. Divide in double precision, using the installed
+ * Matrix convention for a mean with no observations. */
+SEXP amatrix_mlx_mean_omit_resident_bridge(SEXP key, SEXP axis, SEXP empty) {
+#ifdef HAVE_MLXC
+  int dim = asInteger(axis);
+  if (dim != 0 && dim != 1) error("invalid mlx reduction axis");
+  double none = asReal(empty);
+  amatrix_mlx_install_error_handler();
+  mlx_array x = amatrix_mlx_array_from_resident_key(key);
+  if (mlx_array_ndim(x) != 2) error("mlx reduction requires a matrix");
+  int n = mlx_array_dim(x, 1 - dim), total = mlx_array_dim(x, dim);
+  SEXP ans = PROTECT(allocVector(REALSXP, n));
+  mlx_stream stream;
+  if (!amatrix_mlx_gpu_stream_ok(&stream)) error("mlx GPU stream is unavailable");
+  mlx_array sums = mlx_array_new(), missing = mlx_array_new();
+  int failed = amatrix_mlx_sum_axis(&sums, x, dim, true, &missing, stream);
+  if (!failed) {
+    mlx_array arrays[] = {sums, missing};
+    mlx_vector_array both = mlx_vector_array_new_data(arrays, 2);
+    failed = mlx_eval(both);
+    mlx_vector_array_free(both);
+  }
+  mlx_stream_free(stream);
+  if (!failed && mlx_array_dtype(sums) == MLX_FLOAT32 &&
+      mlx_array_dtype(missing) == MLX_INT32 &&
+      mlx_array_size(sums) == (size_t)n && mlx_array_size(missing) == (size_t)n) {
+    const float *values = mlx_array_data_float32(sums);
+    const int32_t *omit = mlx_array_data_int32(missing);
+    double *out = REAL(ans);
+    for (int i = 0; i < n; ++i) {
+      int count = total - omit[i];
+      out[i] = count ? (double)values[i] / count : none;
+    }
+  } else failed = 1;
+  amatrix_mlx_free_array_if_needed(sums);
+  amatrix_mlx_free_array_if_needed(missing);
+  UNPROTECT(1);
+  if (failed) error("mlx missing-value mean failed");
+  return ans;
+#else
+  error("mlx resident reduction requires mlx-c");
+  return R_NilValue;
+#endif
+}
+
 SEXP amatrix_mlx_sum_axis_resident_key_bridge(SEXP x_key, SEXP axis,
-                                                SEXP out_key, SEXP remove) {
+                                              SEXP out_key, SEXP remove) {
 #ifdef HAVE_MLXC
   if (TYPEOF(out_key) != STRSXP || XLENGTH(out_key) != 1 ||
       STRING_ELT(out_key, 0) == NA_STRING || !CHAR(STRING_ELT(out_key, 0))[0])
