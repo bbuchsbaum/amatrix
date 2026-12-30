@@ -1,5 +1,6 @@
 #define USE_FC_LEN_T
 #include "cpu_fast.h"
+#include <R_ext/Altrep.h>
 #include <R_ext/BLAS.h>
 #include <R_ext/Lapack.h>
 #include <Rversion.h>
@@ -584,19 +585,11 @@ static int plain_left_cpu(SEXP state, SEXP x, SEXP y, SEXP op,
     return dense_cpu(rule, op, a);
 }
 
-/* One counter is shared by R constructors and kernel outputs. A double
- * keeps the identity unique beyond the signed 32-bit integer limit. */
-SEXP am_object_id(SEXP state) {
-    SEXP session = binding(state, s_session_id);
-    SEXP count = binding(state, s_object_counter);
-    if (TYPEOF(session) != STRSXP || XLENGTH(session) != 1 ||
-        !(TYPEOF(count) == REALSXP || TYPEOF(count) == INTSXP) || XLENGTH(count) != 1)
-        Rf_error("invalid amatrix session state");
-    double next = Rf_asReal(count) + 1.0;
-    if (!R_FINITE(next) || next < 1 || next >= 9007199254740992.0)
-        Rf_error("amatrix identity counter exhausted");
+static R_altrep_class_t serial_class;
+
+static SEXP format_id(SEXP session, double next) {
     /* Keep the same session:am:decimal format without a printf call per
-     * result. The counter above needs at most 16 digits. */
+     * result. The counter needs at most 16 digits. */
     char buf[160], *end = buf + sizeof(buf), *p = end;
     unsigned long long serial = (unsigned long long) next;
     do {
@@ -610,10 +603,75 @@ SEXP am_object_id(SEXP state) {
     if (n >= (size_t) (p - buf)) Rf_error("invalid amatrix session id");
     p -= n;
     memcpy(p, prefix, n);
-    SEXP value = PROTECT(Rf_ScalarReal(next));
-    Rf_defineVar(s_object_counter, value, state);
-    UNPROTECT(1);
     return Rf_ScalarString(Rf_mkCharLen(p, (int) (end - p)));
+}
+
+/* Many CPU results never become registry keys. Reserve the serial number
+ * immediately but intern the corresponding R string only on first use. */
+static SEXP serial_value(SEXP x) {
+    SEXP value = R_altrep_data2(x);
+    if (TYPEOF(value) != STRSXP) {
+        value = PROTECT(format_id(R_altrep_data1(x), REAL(value)[0]));
+        R_set_altrep_data2(x, value);
+        UNPROTECT(1);
+    }
+    return value;
+}
+
+static R_xlen_t serial_length(SEXP x) { return 1; }
+
+static SEXP serial_element(SEXP x, R_xlen_t i) {
+    return STRING_ELT(serial_value(x), i);
+}
+
+static void serial_assign(SEXP x, R_xlen_t i, SEXP v) {
+    SET_STRING_ELT(serial_value(x), i, v);
+}
+
+static void *serial_pointer(SEXP x, Rboolean write) {
+    return DATAPTR(serial_value(x));
+}
+
+static const void *serial_peek(SEXP x) {
+    SEXP value = R_altrep_data2(x);
+    return TYPEOF(value) == STRSXP ? DATAPTR_RO(value) : NULL;
+}
+
+void am_serial_init(DllInfo *dll) {
+    serial_class = R_make_altstring_class("object_id", "amatrix", dll);
+    R_set_altrep_Length_method(serial_class, serial_length);
+    R_set_altstring_Elt_method(serial_class, serial_element);
+    R_set_altstring_Set_elt_method(serial_class, serial_assign);
+    R_set_altvec_Dataptr_method(serial_class, serial_pointer);
+    R_set_altvec_Dataptr_or_null_method(serial_class, serial_peek);
+}
+
+/* One counter is shared by R constructors and kernel outputs. A double
+ * keeps the identity unique beyond the signed 32-bit integer limit. */
+SEXP am_object_id(SEXP state) {
+    /* Allocate before reading the previous serial. Allocation can run R
+     * finalizers that construct their own objects. */
+    SEXP value = PROTECT(Rf_allocVector(REALSXP, 1));
+    SEXP session = binding(state, s_session_id);
+    SEXP count = binding(state, s_object_counter);
+    if (TYPEOF(session) != STRSXP || XLENGTH(session) != 1 ||
+        !(TYPEOF(count) == REALSXP || TYPEOF(count) == INTSXP) || XLENGTH(count) != 1)
+        Rf_error("invalid amatrix session state");
+    double next = Rf_asReal(count) + 1.0;
+    if (!R_FINITE(next) || next < 1 || next >= 9007199254740992.0)
+        Rf_error("amatrix identity counter exhausted");
+    REAL(value)[0] = next;
+    if (!ALTREP(session) && LENGTH(STRING_ELT(session, 0)) < 140) {
+        Rf_defineVar(s_object_counter, value, state);
+        SEXP id = R_new_altrep(serial_class, session, value);
+        UNPROTECT(1);
+        return id;
+    }
+    /* Validate unusual prefixes eagerly, before advancing the counter. */
+    SEXP id = PROTECT(format_id(session, next));
+    Rf_defineVar(s_object_counter, value, state);
+    UNPROTECT(2);
+    return id;
 }
 
 /* Start from an empty prototype so factors, external attributes, authorship
@@ -1402,6 +1460,65 @@ int am_reference_blas(SEXP state) {
            !string_is(Rf_GetOption1(opt_blas), "optimized");
 }
 
+#if defined(__APPLE__) && defined(AM_CSC_NEON)
+/* Both input lengths are multiples of four. Use NaN-propagating
+ * max, so one failed comparison also catches NA, infinities and NaN. */
+static inline double max_magnitude(const double *x, int len) {
+    float64x2_t a = vdupq_n_f64(0), b = a;
+    for (int i = 0; i < len; i += 4) {
+        a = vmaxq_f64(a, vabsq_f64(vld1q_f64(x + i)));
+        b = vmaxq_f64(b, vabsq_f64(vld1q_f64(x + i + 2)));
+    }
+    return vmaxvq_f64(vmaxq_f64(a, b));
+}
+
+static inline int small_range(const double *x, const double *y, int m, int n, int k) {
+    /* Two orders of summation can differ by O(k * eps * sum |a*b|).
+     * Bound the absolute error well below the CPU tolerance even with
+     * cancellation. Leave larger products to the installed BLAS. */
+    double scale = max_magnitude(x, m * k) * max_magnitude(y, n * k);
+    return scale * (k * k) <= 65536.;
+}
+
+/* At most 3072 multiply-adds. On Apple Silicon, writing four full
+ * columns at a time avoids BLAS setup for these short, aligned products.
+ * Each lane accumulates one output in increasing inner-index order.
+ * Keep rows constant at each call so the accumulators stay in registers. */
+static inline __attribute__((always_inline)) void short_product(
+        const double *a, const double *b, double *restrict out, int m, int n, int k, int rows) {
+    for (int j = 0; j < n; j += 4) {
+        for (int i = 0; i < m; i += rows) {
+            float64x2_t acc[16];
+            for (int l = 0; l < 2 * rows; ++l) acc[l] = vdupq_n_f64(0.0);
+            for (int h = 0; h < k; ++h) {
+                const double *left = a + m * h + i;
+                const double *right = b + k * j + h;
+                for (int l = 0; l < rows / 2; ++l) {
+                    float64x2_t u = vld1q_f64(left + 2 * l);
+                    for (int c = 0; c < 4; ++c) {
+                        int t = c * (rows / 2) + l;
+                        acc[t] = vfmaq_n_f64(acc[t], u, right[c * k]);
+                    }
+                }
+            }
+            for (int c = 0; c < 4; ++c)
+                for (int l = 0; l < rows / 2; ++l)
+                    vst1q_f64(out + (j + c) * m + i + 2 * l, acc[c * (rows / 2) + l]);
+        }
+    }
+}
+
+static int accelerate_short(SEXP state, SEXP a, SEXP b, double *out, int m, int n, int k) {
+    if (m % 4 || n % 4 || m > 1024 || n > 1024 || k > 16 || m * n * k > 3072 ||
+        Rf_asLogical(binding(state, s_accelerate_narrow)) != TRUE) return 0;
+    const double *x = REAL_RO(a), *y = REAL_RO(b);
+    if (!small_range(x, y, m, n, k)) return 0;
+    if (m % 8) short_product(x, y, out, m, n, k, 4);
+    else short_product(x, y, out, m, n, k, 8);
+    return 1;
+}
+#endif
+
 /* op = 0 (A B), 1 (A' B), 2 (A B'), 3 (v' A). For the last case return
  * A' v as a single row with A's column names. No intermediate matrix or
  * transpose is needed. R handles ambiguous vector promotions. */
@@ -1532,6 +1649,9 @@ static SEXP cpu_product(SEXP state, SEXP x, SEXP y, int kind, int planned, SEXP 
                         out[j * m + i] = tmp[i * n + j];
             } else if (!(m == 1 && n >= 32 && k >= 32 && am_reference_blas(state) &&
                          am_reference_gemv(b.data, a.data, out, n, k, !tb)) &&
+#if defined(__APPLE__) && defined(AM_CSC_NEON)
+                       !(!ta && !tb && accelerate_short(state, a.data, b.data, out, m, n, k)) &&
+#endif
                        !am_blocked_product(state, a.data, b.data, out, m, n, k, ta, tb, 0)) {
                 F77_CALL(dgemm)(ta ? "T" : "N", tb ? "T" : "N", &m, &n, &k,
                                 &one, REAL_RO(a.data), &a.nr, REAL_RO(b.data), &b.nr,

@@ -97,6 +97,66 @@ test_that("native result identifiers keep the session prefix and full decimal co
   expect_identical(state$object_counter, 0L)
 })
 
+test_that("unread identifiers survive copies and serialization in any order", {
+  state <- new.env(parent = emptyenv())
+  state$session_id <- "old"
+  state$object_counter <- 0
+  ids <- lapply(1:8, function(i) .Call(am_object_id, state))
+  expect_identical(state$object_counter, 8)
+  state$session_id[1] <- "new"
+  state$object_counter[1] <- 0
+  expect_identical(.Call(am_object_id, state), "new:am:1")
+  changed <- ids[[8]]
+  changed[1] <- "local"
+  expect_identical(changed, "local")
+  for (v in 2:3) {
+    restored <- unserialize(serialize(ids, NULL, version = v))
+    expect_identical(rev(restored), as.list(paste0("old:am:", 8:1)))
+  }
+  expect_identical(vapply(ids, identity, ""), paste0("old:am:", 1:8))
+  state$session_id <- strrep("s", 141L)
+  expect_identical(.Call(am_object_id, state), paste0(state$session_id, ":am:2"))
+
+  x <- adgeMatrix(matrix(1:4, 2L), mode = "exact")
+  y <- x %*% x
+  copy <- unserialize(serialize(y, NULL))
+  expect_true(validObject(copy))
+  expect_identical(y@object_id, copy@object_id)
+  expect_identical(copy@finalizer_env$object_id, copy@object_id)
+  expect_false(identical(y@object_id, x@object_id))
+})
+
+test_that("short double products retain names and the installed BLAS's exceptional values", {
+  set.seed(23441)
+  for (shape in list(c(4L, 1L, 8L), c(8L, 7L, 12L), c(12L, 9L, 4L),
+                     c(16L, 16L, 16L), c(16L, 17L, 16L), c(5L, 8L, 7L))) {
+    m <- shape[1L]
+    k <- shape[2L]
+    n <- shape[3L]
+    x <- new("dgeMatrix", Dim = c(m, k), x = rnorm(m * k),
+             Dimnames = list(paste0("r", seq_len(m)), NULL))
+    y <- new("dgeMatrix", Dim = c(k, n), x = rnorm(k * n),
+             Dimnames = list(NULL, paste0("c", seq_len(n))))
+    check <- function(x, y) {
+      ref <- x %*% y
+      z <- adgeMatrix(x, mode = "exact") %*% adgeMatrix(y, mode = "exact")
+      expect_identical(z@Dimnames, ref@Dimnames)
+      expect_true(validObject(z))
+      expect_identical(is.nan(z@x), is.nan(ref@x))
+      expect_equal(z@x, ref@x, tolerance = 1e-10)
+      out <- with_amatrix(keep_classes = TRUE, code = x %*% y)
+      expect_identical(class(out), class(ref))
+      expect_equal(out, ref, tolerance = 1e-10)
+    }
+    check(x, y)
+    x@x[1:4] <- c(NA_real_, NaN, Inf, -Inf)
+    y@x[1L + (0:2) * k] <- c(0, 1, -2)
+    check(x, y)
+    x@x[1:4] <- .Machine$double.xmax
+    check(x, y)
+  }
+})
+
 test_that("column totals keep left-to-right cancellation through odd rows and tails", {
   for (m in c(4L, 5L, 33L)) {
     a <- matrix(rep_len(c(1e16, 1, -1e16, 2, -5), m * 35L), m,

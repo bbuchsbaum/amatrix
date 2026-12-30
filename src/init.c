@@ -6,6 +6,7 @@
 extern void am_deferred_init(DllInfo *dll);
 extern void am_buffer_init(DllInfo *dll);
 extern void am_host_matrix_init(DllInfo *dll);
+extern void am_serial_init(DllInfo *dll);
 extern void am_gram_init(DllInfo *dll);
 extern void am_transpose_init(DllInfo *dll);
 extern SEXP am_deferred_placeholder(SEXP length);
@@ -93,6 +94,7 @@ void R_init_amatrix(DllInfo *dll) {
   am_cpu_init();
   am_short_scope_init();
   am_deferred_init(dll);
+  am_serial_init(dll);
   am_gram_init(dll);
   am_transpose_init(dll);
   am_buffer_init(dll);
