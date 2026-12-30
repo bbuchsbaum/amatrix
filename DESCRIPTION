@@ -19,6 +19,7 @@ Encoding: UTF-8
 Depends:
     R (>= 4.3)
 Imports:
+    compiler,
     methods,
     Matrix,
     stats,

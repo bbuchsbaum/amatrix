@@ -54,6 +54,40 @@
   invisible(NULL)
 }
 
+# Only the no-options path uses this closure. Avoid building promises for
+# literal defaults on every miss, leaving Matrix's registered symbol and
+# namespace lookup intact. Fall back unchanged on any unfamiliar argument.
+.amatrix_default_factor_impl <- function(f) {
+  args <- formals(f)
+  call <- as.list(body(f))
+  if (!length(args) || length(call) < 4L || !is.symbol(call[[2L]]) ||
+      !identical(call[[3L]], as.name(names(args)[1L]))) return(f)
+  values <- as.list(args[-1L])
+  if (identical(values[["LDL"]], quote(!super)) && identical(values[["super"]], FALSE))
+    values$LDL <- TRUE
+  for (j in seq.int(4L, length(call))) {
+    a <- call[[j]]
+    if (identical(a, quote(as.logical(warnSing))) && is.logical(values[["warnSing"]]))
+      a <- quote(warnSing)
+    if (!is.symbol(a) || identical(values[[as.character(a)]], quote(expr = ))) return(f)
+    value <- values[[as.character(a)]]
+    if (!(is.logical(value) || is.numeric(value)) || length(value) != 1L || is.object(value))
+      return(f)
+    call[[j]] <- value
+  }
+  compiler::cmpfun(as.function(c(as.list(args[1L]), list(as.call(call))), envir = environment(f)))
+}
+
+.amatrix_qr_warns_on_augmentation <- function(f) {
+  if (!is.function(f)) return(FALSE)
+  code <- body(f)
+  if (!is.call(code) || length(code) != 3L || !identical(code[[1L]], quote(`{`)) ||
+      !identical(code[[3L]], quote(m0))) return(FALSE)
+  branch <- code[[2L]]
+  is.call(branch) && length(branch) == 3L && identical(branch[[1L]], quote(`if`)) &&
+    identical(branch[[2L]], quote(m0 <- qr@V@Dim[1L] - qr@Dim[1L]))
+}
+
 # Each of these methods accepts the original input as its first formal.
 # Save the installed implementation before methods added its ... wrapper.
 # Never save a native symbol or infer defaults from another Matrix release.
@@ -67,13 +101,33 @@
         !is.call(body(impl)) || !identical(body(impl)[[1L]], quote(.Call))) return()
     # The C fast path checks the original method against the live table
     # before using either this implementation or this exact cache key.
-    defaults[[cls]] <- list(m, impl, key, result)
+    defaults[[cls]] <- list(m, .amatrix_default_factor_impl(impl), key, result)
   }
   register("lu", "dgeMatrix", "denseLU")
   register("lu", "dgCMatrix", "sparseLU~", "sparseLU")
   register("BunchKaufman", "dsyMatrix", "BunchKaufman")
   register("BunchKaufman", "dspMatrix", "pBunchKaufman")
   register("Cholesky", "dsCMatrix", "sPDCholesky", "dCHMsimpl")
+  # Sparse QR also owns a default factor, but the installed method
+  # checks the number of augmented rows even on cache hits. Limit reuse
+  # to this method and the installed warning predicate. Keep the Matrix
+  # call on a miss, including the warning itself on every augmented QR.
+  m <- tables$qr$dgCMatrix
+  if (is.function(m) && identical(environment(m), tables$namespace)) {
+    impl <- methods::unRematchDefinition(m)
+    code <- body(impl)
+    warn <- get0(".qr.rank.def.warn", tables$namespace, inherits = FALSE)
+    if (identical(environment(impl), tables$namespace) && identical(formals(impl)$order, 3L) &&
+        is.call(code) && length(code) == 4L && identical(code[[1L]], quote(`{`)) &&
+        identical(code[[2L]], quote(r <- .Call(dgCMatrix_orf, x, order, TRUE))) &&
+        identical(code[[3L]], quote(.qr.rank.def.warn(r))) && identical(code[[4L]], quote(r)) &&
+        .amatrix_qr_warns_on_augmentation(warn)) {
+      code[[2L]][[3L]][[4L]] <- formals(impl)$order
+      code[[3L]] <- quote(if (r@V@Dim[1L] != r@Dim[1L]) .qr.rank.def.warn(r))
+      fast <- as.function(list(x = quote(expr = ), code), envir = tables$namespace)
+      defaults$sparse_qr <- list(m, compiler::cmpfun(fast), "sparseQR~", "sparseQR")
+    }
+  }
   defaults
 }
 

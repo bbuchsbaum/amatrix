@@ -95,7 +95,7 @@
     },
     qr = function(x, ...) {
       if (!...length()) {
-        value <- .Call(am_matrix_qr, .amatrix_state, environment(), parent.frame())
+        value <- .Call(am_matrix_qr, .amatrix_state, environment())
         if (is.function(value)) return(value(x))
         if (!is.null(value)) return(value)
       }

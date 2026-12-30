@@ -35,7 +35,7 @@
     F(sparse_qr) F(qr) F(Cholesky) F(A) F(solve) F(a) F(b) F(factor_methods) F(namespace) F(package) \
     F(dpo_prototype) F(dsc_prototype) F(uplo) F(perm) F(lu) F(BunchKaufman) F(modern) \
     F(chol2inv) F(diag) F(dpp_prototype) F(defaults) F(dspMatrix) F(dsyMatrix) \
-    F(matrix_methods) F(resolve) F(rowMeans) F(colMeans) F(t) F(dpoMatrix)
+    F(matrix_methods) F(resolve) F(rowMeans) F(colMeans) F(t) F(dpoMatrix) F(V)
 
 #define DECLARE(name) static SEXP s_##name;
 AM_SYMBOLS(DECLARE)
@@ -1276,11 +1276,7 @@ static SEXP factor_method(SEXP state, SEXP x, SEXP op) {
          * check inherited methods and explicit options in the R path. */
         if (key != s_dspMatrix) return R_NilValue;
         SEXP data = Rf_getAttrib(x, s_x);
-        if (TYPEOF(data) != REALSXP) return R_NilValue;
-        const double *values = REAL_RO(data);
-        R_xlen_t n = XLENGTH(data);
-        for (R_xlen_t j = 0; j < n; ++j)
-            if (!isfinite(values[j])) return R_NilValue;
+        if (TYPEOF(data) != REALSXP || !Rf_asLogical(am_all_finite(data))) return R_NilValue;
     }
     if (op == s_chol2inv && binding(tables, s_modern) != R_NilValue) {
         SEXP inverse = inverse_triangle(state, x, name);
@@ -1314,9 +1310,25 @@ static int default_dense_qr(SEXP caller) {
     return 1;
 }
 
+/* Only an unaugmented factor is silent on a repeated call. Even a cached
+ * structural deficiency must run Matrix's warning code on every request. */
+static SEXP sparse_qr_default(SEXP tables, SEXP method, SEXP x) {
+    SEXP entry = binding(binding(tables, s_defaults), s_sparse_qr);
+    if (TYPEOF(entry) != VECSXP || XLENGTH(entry) != 4 || VECTOR_ELT(entry, 0) != method)
+        return matrix_method(tables, method);
+    SEXP value = default_factor(x, entry);
+    if (TYPEOF(value) == CLOSXP) return value;
+    SEXP dim = Rf_getAttrib(value, s_Dim);
+    SEXP rows = Rf_getAttrib(Rf_getAttrib(value, s_V), s_Dim);
+    if (TYPEOF(dim) != INTSXP || XLENGTH(dim) != 2 || TYPEOF(rows) != INTSXP ||
+        XLENGTH(rows) != 2 || INTEGER(dim)[0] < 0 || INTEGER(rows)[0] != INTEGER(dim)[0])
+        return VECTOR_ELT(entry, 1);
+    return value;
+}
+
 /* Keep Matrix in charge of sparse ordering, diagnostics and caching.
  * A newly registered method or flushed table goes back to the generic. */
-static SEXP matrix_qr(SEXP state, SEXP x, SEXP caller) {
+static SEXP matrix_qr(SEXP state, SEXP x, SEXP frame) {
     if (!Rf_isS4(x)) return R_NilValue;
     SEXP cls = Rf_getAttrib(x, R_ClassSymbol);
     SEXP name = string_value(cls);
@@ -1324,15 +1336,19 @@ static SEXP matrix_qr(SEXP state, SEXP x, SEXP caller) {
         !string_is(Rf_getAttrib(cls, s_package), "Matrix")) return R_NilValue;
     SEXP tables = binding(state, s_factor_methods);
     SEXP method = binding(binding(tables, s_qr), Rf_installChar(name));
-    if (name == cls_dgc) return matrix_method(tables, method);
-    if (!Rf_inherits(method, "derivedDefaultMethod") || !default_dense_qr(caller))
-        return R_NilValue;
-    return am_qr_factor(x);
+    if (name == cls_dgc) return sparse_qr_default(tables, method, x);
+    if (!Rf_inherits(method, "derivedDefaultMethod")) return R_NilValue;
+    /* Only the dense default dispatches through S3 in the caller. */
+    SEXP call = PROTECT(Rf_lang1(Rf_install("parent.frame")));
+    SEXP caller = PROTECT(Rf_eval(call, frame));
+    int use_default = default_dense_qr(caller);
+    UNPROTECT(2);
+    return use_default ? am_qr_factor(x) : R_NilValue;
 }
 
-SEXP am_matrix_qr(SEXP state, SEXP frame, SEXP caller) {
+SEXP am_matrix_qr(SEXP state, SEXP frame) {
     SEXP x = PROTECT(factor_input(state, frame, s_qr, s_x, R_NilValue));
-    SEXP ans = matrix_qr(state, x, caller);
+    SEXP ans = matrix_qr(state, x, frame);
     UNPROTECT(1);
     return ans;
 }

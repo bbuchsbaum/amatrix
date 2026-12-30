@@ -9,6 +9,36 @@
   list(value = value, warnings = warnings)
 }
 
+test_that("retained sparse QR respects ordering, augmentation and cache replacement", {
+  run <- with_amatrix(keep_classes = TRUE, code = function(x, ...) qr(x, ...))
+  x <- new("dgCMatrix", Dim = c(4L, 2L), i = c(0L, 3L, 1L, 2L),
+           p = c(0L, 2L, 4L), x = c(3, 1, 4, -2),
+           Dimnames = list(rows = letters[1:4], cols = LETTERS[1:2]))
+  empty_column <- new("dgCMatrix", Dim = x@Dim, i = x@i[1:2], p = c(0L, 2L, 2L),
+                      x = x@x[1:2], Dimnames = x@Dimnames)
+  for (object in list(x, empty_column)) {
+    for (order in list(NULL, 0L, 1L, 2L, 3L)) {
+      a <- unserialize(serialize(object, NULL))
+      b <- unserialize(serialize(object, NULL))
+      if (!is.null(order)) {
+        expect_identical(.storage_observe(run(b, order = order)),
+                         .storage_observe(Matrix::qr(a, order = order)))
+      }
+      for (i in 1:4) {
+        if (i == 3L) {
+          a[1L, 1L] <- -2
+          b[1L, 1L] <- -2
+        }
+        expected <- .storage_observe(Matrix::qr(a))
+        actual <- .storage_observe(run(b))
+        expect_identical(actual$warnings, expected$warnings)
+        expect_identical(actual$value, expected$value)
+        expect_identical(b@factors, a@factors)
+      }
+    }
+  }
+})
+
 test_that("chol2inv preserves both dense layouts, labels and the unused triangle", {
   run <- with_amatrix(keep_classes = TRUE, code = function(x) chol2inv(x))
   for (u in c("U", "L")) for (d in c("N", "U")) {

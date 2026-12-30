@@ -7,7 +7,7 @@ suppressPackageStartupMessages(library(amatrix))
 if (!requireNamespace("bench", quietly = TRUE)) stop("Install bench to run this script")
 
 operations <- function() {
-  list(lu = function(x) lu(x), chol = function(x) chol(x),
+  list(lu = function(x) lu(x), qr = function(x) qr(x), chol = function(x) chol(x),
        Cholesky = function(x) Cholesky(x),
        chol2inv = function(x) chol2inv(x),
        BunchKaufman = function(x) BunchKaufman(x),
@@ -71,7 +71,7 @@ by_size <- function(n, rounds) {
   s <- Matrix::band(as(h, "CsparseMatrix"), -1L, 1L)
   ss <- Matrix::forceSymmetric(s)
   tr <- new("dtrMatrix", Dim = h@Dim, Dimnames = h@Dimnames, x = as.double(base::chol(a)))
-  cases <- list(lu = list(h, s), chol = list(h, s, sym, packed, ss), Cholesky = list(ss),
+  cases <- list(lu = list(h, s), qr = list(s), chol = list(h, s, sym, packed, ss), Cholesky = list(ss),
                 chol2inv = list(tr, Matrix::pack(tr)), BunchKaufman = list(sym, packed), Schur = list(h, sym))
   do.call(rbind, lapply(names(cases), function(op) {
     do.call(rbind, lapply(cases[[op]], function(x) {

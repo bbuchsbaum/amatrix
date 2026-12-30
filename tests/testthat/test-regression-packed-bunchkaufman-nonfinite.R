@@ -15,4 +15,10 @@ test_that("scoped packed BunchKaufman rejects nonfinite input before LAPACK", {
   expect_error(run(x), "non-finite")
   x@x[2L] <- 0
   expect_identical(run(x), Matrix::BunchKaufman(x))
+  for (u in c("U", "L")) for (i in c(1024L, 1025L, 1128L)) {
+    x <- new("dspMatrix", Dim = c(47L, 47L), uplo = u, x = double(1128L))
+    x@x[i] <- if (i == 1024L) Inf else NA_real_
+    expect_error(run(x), "non-finite")
+    expect_length(x@factors, 0)
+  }
 })
