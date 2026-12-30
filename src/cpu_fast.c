@@ -1146,7 +1146,7 @@ static SEXP inverse_triangle(SEXP state, SEXP x, SEXP name) {
     int upper = string_is(uplo, "U");
     if ((!upper && !string_is(uplo, "L")) || TYPEOF(values) != REALSXP ||
         TYPEOF(dim) != INTSXP || XLENGTH(dim) != 2 ||
-        TYPEOF(dn) != VECSXP || XLENGTH(dn) != 2 || OBJECT(dn)) return R_NilValue;
+        TYPEOF(dn) != VECSXP || XLENGTH(dn) != 2 || Rf_isObject(dn)) return R_NilValue;
     int n = INTEGER_ELT(dim, 0), info;
     /* For a singleton the two storage lengths coincide. Matrix releases
      * differ in how they choose the result class in this case. */

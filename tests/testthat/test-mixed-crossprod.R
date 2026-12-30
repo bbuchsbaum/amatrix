@@ -291,3 +291,23 @@ test_that("long right sides preserve the last row and partial four and eight lan
     }
   }
 })
+
+test_that("sparse column pairs use disjoint output slices for odd and even widths", {
+  withr::local_seed(3139L)
+  for (m in c(512L, 3072L)) {
+    k <- 512L
+    a <- Matrix::rsparsematrix(m, k, nnz = m)
+    x <- adgCMatrix(a, mode = "exact")
+    for (n in c(512L, 513L)) {
+      b <- new("dgeMatrix", Dim = c(k, n), x = rnorm(k * n))
+      y <- adgeMatrix(b, mode = "exact")
+      ref <- a %*% b
+      serial <- withr::with_options(list(amatrix.cpu_threads = 1L), x %*% y)
+      expect_equal(serial@x, ref@x, tolerance = 1e-10)
+      for (cap in c(2L, 3L, 4L)) {
+        actual <- withr::with_options(list(amatrix.cpu_threads = cap), x %*% y)
+        expect_identical(actual@x, serial@x)
+      }
+    }
+  }
+})

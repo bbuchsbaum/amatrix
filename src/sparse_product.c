@@ -521,18 +521,27 @@ static void run_blocks(product *p, int count, int batch, void (*work)(void *, si
 #if AM_SCATTER_WIDTH == 16
 /* When most rows or columns are empty, filling and reading a full panel
  * costs more than traversing the entries. Expand just the column indices
- * once (at most 4095 ints). Two output columns share each index lookup.
+ * once (at most 4096 ints). Two output columns share each index lookup.
  * Visit stored zeros too, and keep the CSC order even on the odd tail. */
-static void sparse_pairs(const product *p, int nnz) {
+typedef struct {
+    const product *p;
+    const int *cols;
+    int nnz;
+} column_pairs;
+
+static void sparse_pairs(void *context, size_t part) {
+    const column_pairs *pairs = context;
+    const product *p = pairs->p;
+    const int *cols = pairs->cols;
+    const int nnz = pairs->nnz;
     const int m = p->m, k = p->k, n = p->n;
     const csc a = p->a;
-    int *cols = (int *)R_alloc(nnz, sizeof(int));
-    for (int l = 0; l < k; ++l)
-        for (int z = a.p[l]; z < a.p[l+1]; ++z) cols[z] = l;
-    double *restrict out = p->out;
-    const double *b = p->b;
-    for (int j = 0; j < n; j += 2) {
-        if (j && !(j % 256)) R_CheckUserInterrupt();
+    const int count = (n + 1) / 2;
+    const int first = 2 * (count * part / p->workers);
+    const int end = 2 * (count * (part + 1) / p->workers);
+    double *restrict out = p->out + (size_t)m * first;
+    const double *b = p->b + (size_t)k * first;
+    for (int j = first; j < end; j += 2) {
         if (j + 1 == n) {
             memset(out, 0, (size_t)m * sizeof(double));
             for (int z = 0; z < nnz; ++z) out[a.i[z]] += a.x[z] * b[cols[z]];
@@ -582,13 +591,26 @@ static void mixed_product(product *p, int dense_left) {
     }
     int j = 0, batch = 32, pitch = 8;
 #if AM_SCATTER_WIDTH == 16
-    /* Leave the large parallel panels and heavily populated rows alone. */
+    /* A single worker can share indices through the full bounded range.
+     * At a million products or more, use the wider parallel panels. */
     if (p->kind == 0 && n >= 16 && n <= 1024 && m >= 64 && m <= 4096 &&
-        k >= 64 && k <= 4096 && work < 1048576 && (nnz < m || nnz < k) &&
+        k >= 64 && k <= 4096 && (nnz <= m || nnz < k) &&
         nnz <= 4*m && nnz <= 8*k) {
-        if (!nnz) memset(p->out, 0, (size_t)m * n * sizeof(double));
-        else sparse_pairs(p, nnz);
-        return;
+        if (!nnz) {
+            memset(p->out, 0, (size_t)m * n * sizeof(double));
+            return;
+        }
+        int workers = work < 262144 ? 1 : am_cpu_workers(4);
+        if (work < 1048576 || (workers == 1 && nnz <= m)) {
+            int *cols = (int *)R_alloc(nnz, sizeof(int));
+            for (int l = 0; l < k; ++l)
+                for (int z = a.p[l]; z < a.p[l+1]; ++z) cols[z] = l;
+            column_pairs pairs = {p, cols, nnz};
+            p->workers = workers;
+            if (workers == 1) sparse_pairs(&pairs, 0);
+            else am_cpu_for(workers, &pairs, sparse_pairs);
+            return;
+        }
     }
     /* The transpose visits columns in order, preserving the original
      * sequence of additions in every row. */
