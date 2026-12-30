@@ -17,6 +17,13 @@ void am_workers_init(void);
 int am_cpu_workers(int requested);
 void am_cpu_for(int workers, void *context, void (*run)(void *, size_t));
 #if defined(__APPLE__) && defined(__aarch64__)
+typedef struct {
+    size_t rows, cols;
+    int workers, calls, wins;
+    double start, serial;
+} am_cpu_trial;
+int am_trial_begin(am_cpu_trial *t, size_t rows, size_t cols, int workers);
+void am_trial_end(am_cpu_trial *t);
 int am_parallel_gemv(SEXP data, SEXP rhs, double *out, size_t m, size_t k);
 #endif
 int am_valid_csc(const am_view *v);

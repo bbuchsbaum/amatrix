@@ -12,6 +12,34 @@ static pid_t owner;
 #endif
 static SEXP threads;
 
+#if defined(__APPLE__) && defined(__aarch64__)
+#include <time.h>
+
+static double monotonic_seconds(void) {
+    struct timespec now;
+    if (clock_gettime(CLOCK_MONOTONIC, &now)) return 0;
+    return (double)now.tv_sec + 1e-9 * now.tv_nsec;
+}
+
+/* Near a crossover, compare three pairs of actual requests on the R
+ * thread. Keep no operands and do no extra computations. Use a trial
+ * only between resolving all R pointers and completing the native work. */
+int am_trial_begin(am_cpu_trial *t, size_t rows, size_t cols, int workers) {
+    if (t->rows != rows || t->cols != cols || t->workers != workers || t->calls >= 64)
+        *t = (am_cpu_trial){.rows = rows, .cols = cols, .workers = workers};
+    if (++t->calls > 6) return t->wins >= 2;
+    t->start = monotonic_seconds();
+    return !(t->calls & 1);
+}
+
+void am_trial_end(am_cpu_trial *t) {
+    if (t->calls > 6) return;
+    double elapsed = t->start > 0 ? monotonic_seconds() - t->start : 0;
+    if (t->calls & 1) t->serial = elapsed;
+    else if (elapsed > 0 && elapsed < 0.92 * t->serial) ++t->wins;
+}
+#endif
+
 void am_workers_init(void) {
 #ifndef _WIN32
     owner = getpid();

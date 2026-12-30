@@ -303,16 +303,39 @@ static inline void pack_rhs(const product *p, double *panel, int first, int widt
             panel[pitch*l+c] = c < width ? p->b[(R_xlen_t)(first+c)*p->k+l] : 0;
 }
 
+AM_FIXED_WIDTH void accumulate_row(csc a, const double *panel, int i, int pitch, double *row) {
+    for (int z = a.p[i]; z < a.p[i+1]; ++z) {
+        const double *rhs = panel + pitch * a.i[z];
+        const double scale = a.x[z];
+        for (int c = 0; c < pitch; ++c) row[c] += scale * rhs[c];
+    }
+}
+
 AM_FIXED_WIDTH void dot_panel(const product *p, const double *panel, int j, int width,
                               int pitch, int first, int end) {
-    csc a = p->a;
-    for (int i = first; i < end; ++i) {
-        double row[8] = {0};
-        for (int z = a.p[i]; z < a.p[i+1]; ++z) {
-            const double *rhs = panel + pitch * a.i[z];
-            const double scale = a.x[z];
-            for (int c = 0; c < pitch; ++c) row[c] += scale * rhs[c];
+    const csc a = p->a;
+    int i = first;
+#if AM_SCATTER_WIDTH == 16
+    /* Adjacent rows give a contiguous pair of output doubles per column.
+     * Interleave after the dots, preserving each row's order of additions.
+     * Partial panels, reversed results and the last odd row use the tail. */
+    if (p->n >= 32 && !p->flip && width == pitch) {
+        for (; i+1 < end; i += 2) {
+            double u[8] = {0}, v[8] = {0};
+            accumulate_row(a, panel, i, pitch, u);
+            accumulate_row(a, panel, i+1, pitch, v);
+            for (int c = 0; c < pitch; c += 2) {
+                float64x2_t x = vld1q_f64(u+c), y = vld1q_f64(v+c);
+                double *out = p->out + (R_xlen_t)(j+c)*p->m + i;
+                vst1q_f64(out, vzip1q_f64(x, y));
+                vst1q_f64(out + p->m, vzip2q_f64(x, y));
+            }
         }
+    }
+#endif
+    for (; i < end; ++i) {
+        double row[8] = {0};
+        accumulate_row(a, panel, i, pitch, row);
         store_panel_row(p, i, j, width, row);
     }
 }
@@ -562,8 +585,14 @@ static void sparse_pairs(void *context, size_t part) {
  * nonzeros per row. Return the packed width, or zero to scatter.
  * Check the dimension limits before scaling any of the counts. */
 static int row_dot_width(int m, int k, int n, int nnz, double work) {
-    if (m < 64 || m > 2048 || k < 64 || k > 2048 || n < 64 ||
-        nnz < m || nnz < k || work < 65536) return 0;
+    if (m < 64 || m > 4096 || k < 64 || k > 2048 || n < 32 ||
+        nnz < k || work < 32768) return 0;
+    /* A tall left operand may still have several entries per column.
+     * The packed right side fits in 64 KiB. Amortize the longer row
+     * index over more columns when some result rows will be empty. */
+    if (nnz <= m) return k <= 1024 && 2*k <= m && n >= 128 &&
+                          3*nnz >= 2*m && work >= 65536 ? 8 : 0;
+    if (m > 2048) return 0;
     if (k <= 1024) return nnz <= 24*m && nnz <= 32*k ? 8 : 0;
     if (n < 128 || work < 262144) return 0;
     /* Short outputs benefit from longer dots. With two large operands,
@@ -591,9 +620,10 @@ static void mixed_product(product *p, int dense_left) {
     }
     int j = 0, batch = 32, pitch = 8;
 #if AM_SCATTER_WIDTH == 16
+    int width = p->kind == 0 ? row_dot_width(m, k, n, nnz, work) : 0;
     /* A single worker can share indices through the full bounded range.
      * At a million products or more, use the wider parallel panels. */
-    if (p->kind == 0 && n >= 16 && n <= 1024 && m >= 64 && m <= 4096 &&
+    if (!width && p->kind == 0 && n >= 16 && n <= 1024 && m >= 64 && m <= 4096 &&
         k >= 64 && k <= 4096 && (nnz <= m || nnz < k) &&
         nnz <= 4*m && nnz <= 8*k) {
         if (!nnz) {
@@ -614,11 +644,13 @@ static void mixed_product(product *p, int dense_left) {
     }
     /* The transpose visits columns in order, preserving the original
      * sequence of additions in every row. */
-    int width = p->kind == 0 ? row_dot_width(m, k, n, nnz, work) : 0;
     if (width) {
         p->a = transpose(a, m, k);
         p->kind = 1;
         pitch = width;
+        /* Independent packed columns can share the transpose even when
+         * there is too little work to amortize parallel scatter. */
+        if (work >= 131072 && work < 1048576) p->workers = am_cpu_workers(4);
         /* At most 32768 entries x 1024 columns between interrupt checks. */
         batch = 128;
     }

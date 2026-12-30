@@ -58,7 +58,6 @@ int am_reference_gemv(SEXP matrix, SEXP vector, double *out, int m, int k, int t
 #if defined(__APPLE__) && defined(__aarch64__)
 #include <R_ext/BLAS.h>
 #include <arm_neon.h>
-#include <time.h>
 
 /* Split by row so each dot product stays on one worker. */
 struct stripes {
@@ -112,15 +111,6 @@ static int run_stripes(const double *a, const double *b, double *out, size_t m, 
     return 1;
 }
 
-/* Around the crossover, scheduling can cost more than the multiplication.
- * Compare three pairs of real requests of the same shape on the R thread.
- * Keep no operands, repeat no computations and forget stale measurements. */
-static double monotonic_seconds(void) {
-    struct timespec now;
-    if (clock_gettime(CLOCK_MONOTONIC, &now)) return 0;
-    return (double)now.tv_sec + 1e-9 * now.tv_nsec;
-}
-
 int am_parallel_gemv(SEXP data, SEXP rhs, double *out, size_t m, size_t k) {
     int parts = am_cpu_workers(6);
     if (parts < 3 || (parts == 3 && m * k < 2048 * 2048)) return 0;
@@ -129,32 +119,14 @@ int am_parallel_gemv(SEXP data, SEXP rhs, double *out, size_t m, size_t k) {
     if (m >= 2048 && k >= 2048 && m * k >= 6 * 1024 * 1024)
         return run_stripes(a, b, out, m, k, parts);
 
-    static struct {
-        size_t rows, cols;
-        int workers, calls, wins;
-        double blas;
-    } recent;
-    if (recent.rows != m || recent.cols != k || recent.workers != parts || recent.calls >= 64) {
-        recent.rows = m;
-        recent.cols = k;
-        recent.workers = parts;
-        recent.calls = recent.wins = 0;
-    }
-    int call = recent.calls++;
-    if (call >= 6) return recent.wins >= 2 && run_stripes(a, b, out, m, k, parts);
-
-    double start = monotonic_seconds();
-    if (!(call & 1)) {
+    static am_cpu_trial recent;
+    if (!am_trial_begin(&recent, m, k, parts)) {
+        if (recent.calls > 6) return 0;
         const int rows = (int)m, cols = (int)k, inc = 1;
         const double one = 1.0, zero = 0.0;
         F77_CALL(dgemv)("N", &rows, &cols, &one, a, &rows, b, &inc, &zero, out, &inc FCONE);
-        recent.blas = monotonic_seconds() - start;
-    } else {
-        if (!run_stripes(a, b, out, m, k, parts)) return 0;
-        double elapsed = monotonic_seconds() - start;
-        /* Require headroom before preferring extra workers to Accelerate. */
-        if (elapsed > 0 && elapsed < 0.92 * recent.blas) ++recent.wins;
-    }
+    } else if (!run_stripes(a, b, out, m, k, parts)) return 0;
+    am_trial_end(&recent);
     return 1;
 }
 #endif

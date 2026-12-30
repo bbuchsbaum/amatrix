@@ -311,3 +311,40 @@ test_that("sparse column pairs use disjoint output slices for odd and even width
     }
   }
 })
+
+test_that("adjacent sparse rows keep independent order, empty rows and odd tails", {
+  withr::local_seed(20645L)
+  for (size in list(c(129L, 130L, 33L, 1260L), c(1025L, 192L, 129L, 730L),
+                    c(513L, 128L, 385L, 768L), c(1027L, 1025L, 129L, 4608L))) {
+    m <- size[1L]
+    k <- size[2L]
+    n <- size[3L]
+    a <- Matrix::rsparsematrix(m - 3L, k, nnz = size[4L])
+    # Empty middle row, exact cancellation in its neighbour and a
+    # stored zero in the last, unpaired row. Include an infinite RHS.
+    head <- Matrix::sparseMatrix(i = rep(1L, 3L), j = 1:3,
+                                 x = c(3, 2^70, -2^70), dims = c(2L, k))
+    tail <- Matrix::sparseMatrix(i = 1L, j = k, x = 0, dims = c(1L, k))
+    a <- rbind(head, a, tail)
+    h <- matrix(rnorm(k * n), k, n)
+    h[1:3, ] <- 1
+    h[k, c(1L, n - 1L)] <- Inf
+    b <- new("dgeMatrix", Dim = dim(h), x = as.double(h))
+    x <- adgCMatrix(a, mode = "exact")
+    xt <- adgCMatrix(Matrix::t(a), mode = "exact")
+    y <- adgeMatrix(b, mode = "exact")
+    run <- function() list(x %*% y, crossprod(xt, y), crossprod(y, xt))
+    ref <- a %*% b
+    expected <- list(ref, ref, Matrix::t(ref))
+    serial <- withr::with_options(list(amatrix.cpu_threads = 1L), run())
+    expect_identical(as.matrix(serial[[1L]])[1:2, ], matrix(0, 2L, n))
+    expect_true(all(is.nan(as.matrix(serial[[1L]])[m, c(1L, n - 1L)])))
+    for (cap in c(2L, 4L, 6L)) {
+      parallel <- withr::with_options(list(amatrix.cpu_threads = cap), run())
+      for (j in seq_along(serial)) {
+        expect_identical(parallel[[j]]@x, serial[[j]]@x)
+        expect_equal(parallel[[j]]@x, expected[[j]]@x, tolerance = 1e-10)
+      }
+    }
+  }
+})

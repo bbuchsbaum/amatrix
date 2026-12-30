@@ -1667,6 +1667,15 @@ static SEXP cpu_arith(SEXP state, SEXP x, SEXP y, SEXP op, SEXP route) {
      * a parallel pass pay off earlier than for a recycled buffer. */
     const R_xlen_t threshold = !reused ? 131072 : (v ? 262144 : 393216);
     if (len >= threshold) workers = am_cpu_workers(4);
+    /* Under a two-worker cap, scalar / matrix can lose to scheduling
+     * overhead. Compare like allocations: writing fresh pages is much
+     * more expensive than overwriting a recycled buffer. */
+    static am_cpu_trial division[2];
+    am_cpu_trial *trial = NULL;
+    if (workers == 2 && reverse && name[0] == '/' && len <= 1048576) {
+        trial = &division[reused];
+        if (!am_trial_begin(trial, len, 1, workers)) workers = 1;
+    }
 #else
     if (len >= 1048576) workers = am_cpu_workers(4);
 # if defined(__linux__)
@@ -1680,6 +1689,9 @@ static SEXP cpu_arith(SEXP state, SEXP x, SEXP y, SEXP op, SEXP route) {
         struct arith_work work = {out, u, v, len, name[0], s, reverse, workers};
         am_cpu_for(workers, &work, arithmetic_range);
     }
+#if defined(__APPLE__) && defined(__aarch64__)
+    if (trial) am_trial_end(trial);
+#endif
     SEXP ans = am_cpu_wrap(state, plain ? R_NilValue : obj, data, a.dim, a.names, a.i, a.p);
     UNPROTECT(1);
     return ans;

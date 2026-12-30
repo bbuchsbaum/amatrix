@@ -17,6 +17,26 @@ test_that("scalar products preserve special values across vector and worker boun
   }
 })
 
+test_that("repeated reverse division preserves special values across worker choices", {
+  withr::local_options(list(amatrix.cpu_threads = 2L, amatrix.cpu_workspace_mb = 8))
+  for (n in c(131073L, 393217L)) {
+    options(amatrix.cpu_workspace_mb = if (n == 131073L) 0 else 8)
+    v <- rep_len(c(1, 3, -7, 0, -0, Inf, -Inf, NA_real_, NaN, 2^-1022), n)
+    a <- new("dgeMatrix", Dim = c(n, 1L), x = v)
+    x <- adgeMatrix(a, mode = "exact")
+    ref <- (3 / a)@x
+    # Include both fresh and recycled output pages and the resampling boundary.
+    count <- if (n == 131073L) 68L else 9L
+    for (i in seq_len(count)) {
+      if (i == 6L) gc()
+      actual <- (3 / x)@x
+      expect_identical(actual, ref)
+      expect_identical(1 / actual[4:7], 1 / ref[4:7])
+    }
+    expect_identical(x@x, v)
+  }
+})
+
 test_that("parallel arithmetic covers every element including uneven tails", {
   withr::local_options(list(amatrix.cpu_threads = 1L))
   set.seed(4877)
