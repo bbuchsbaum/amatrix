@@ -70,6 +70,7 @@ static const R_CallMethodDef call_methods[] = {
   {"am_sparse_qr_cache", (DL_FUNC) &am_sparse_qr_cache, 2},
   {"am_qr_apply", (DL_FUNC) &am_qr_apply, 5},
   {"am_qr_factor", (DL_FUNC) &am_qr_factor, 1},
+  {"am_matrix_factor", (DL_FUNC) &am_matrix_factor, 3},
   {"am_matrix_qr", (DL_FUNC) &am_matrix_qr, 3},
   {"am_cpu_materialize", (DL_FUNC) &am_cpu_materialize, 3},
   {"am_host_matrix", (DL_FUNC) &am_host_matrix, 3},

@@ -25,6 +25,7 @@ on:
       - 'tools/benchmark-matrix-arithmetic.R'
       - 'tools/benchmark-matrix-transpose.R'
       - 'tools/benchmark-matrix-factors.R'
+      - 'tools/benchmark-matrix-decompositions.R'
       - 'tools/benchmark-matrix-mixed.R'
       - 'tools/summarize-matrix-core.R'
       - 'tools/summarize-matrix-setup.R'
@@ -262,6 +263,7 @@ jobs:
           cat paired/plain.csv
           Rscript --vanilla tools/benchmark-matrix-factors.R > paired/factors.csv
           cat paired/factors.csv
+          Rscript --vanilla tools/benchmark-matrix-decompositions.R > paired/decompositions.csv
           Rscript --vanilla tools/benchmark-matrix-factors.R --named > paired/factors-named.csv
           cat paired/factors-named.csv
           Rscript --vanilla tools/benchmark-matrix-factors.R --keep-classes > paired/factors-matrix.csv

@@ -257,9 +257,16 @@
     methods::setMethod("qr.X", "amQR", .amatrix_qr_X, where = ns)
   }
   .amatrix_state$sparse_qr <- methods::selectMethod("qr", "dgCMatrix", fdef = Matrix::qr)
-  # The generic updates this environment when methods are added or reset.
-  # Retained scopes must consult its current contents on each call.
-  .amatrix_state$qr_methods <- methods::getMethodsForDispatch(Matrix::qr, inherited = TRUE)
+  # The generics update these environments when methods are added or
+  # reset. Multi-argument signatures on older releases need full dispatch.
+  factors <- new.env(hash = FALSE, parent = emptyenv())
+  factors$namespace <- asNamespace("Matrix")
+  for (op in c("qr", "chol", "Cholesky", "chol2inv", "lu", "BunchKaufman", "Schur")) {
+    generic <- getExportedValue("Matrix", op)
+    if (is(generic, "genericFunction") && length(generic@signature) == 1L)
+      factors[[op]] <- methods::getMethodsForDispatch(generic, inherited = TRUE)
+  }
+  .amatrix_state$factor_methods <- factors
   .amatrix_state$matrix_tables <- keys
   invisible(NULL)
 }

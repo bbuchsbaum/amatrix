@@ -30,7 +30,8 @@
     F(product_labels) F(solve_cache) F(unnamed_inverse) F(solve_rhs_names) \
     F(matmul) F(crossprod) F(tcrossprod) F(ewise) F(rowSums) F(colSums) \
     F(matmul_fallback) F(margin_fallback) F(empty_mean) F(nan_as_missing) F(resident_entry) F(cold_support) F(auto) \
-    F(sparse_qr) F(qr_methods) F(package) F(dpo_prototype) F(dsc_prototype) F(uplo) F(perm)
+    F(sparse_qr) F(qr) F(Cholesky) F(A) F(solve) F(a) F(b) F(factor_methods) F(namespace) F(package) \
+    F(dpo_prototype) F(dsc_prototype) F(uplo) F(perm)
 
 #define DECLARE(name) static SEXP s_##name;
 AM_SYMBOLS(DECLARE)
@@ -1080,9 +1081,74 @@ SEXP am_cpu_solve(SEXP state, SEXP x, SEXP y, SEXP planned) {
     return cpu_solve(state, x, y, Rf_asLogical(planned) == TRUE, R_NilValue);
 }
 
-SEXP am_matrix_solve(SEXP state, SEXP x, SEXP y, SEXP route) {
+/* Force the formal inside its own frame. If that fails, let the installed
+ * S4 generic supply its usual (localized) dispatch context. Re-signal only
+ * the condition: evaluating the original expression again is unsafe. */
+typedef struct { SEXP state, frame, op, arg, lhs; } factor_args;
+
+static SEXP force_factor_input(void *data) {
+    factor_args *args = data;
+    return Rf_eval(args->arg, args->frame);
+}
+
+static SEXP factor_input_error(SEXP condition, void *data) {
+    factor_args *args = data;
+    SEXP ns = binding(binding(args->state, s_factor_methods), s_namespace);
+    SEXP generic = PROTECT(binding(ns, args->op));
+    SEXP quoted = PROTECT(Rf_lang2(R_QuoteSymbol, condition));
+    SEXP error = PROTECT(Rf_lang2(Rf_install("stop"), quoted));
+    SEXP left = PROTECT(args->arg == s_b ? Rf_lang2(R_QuoteSymbol, args->lhs) : R_NilValue);
+    SEXP call = PROTECT(left == R_NilValue ? Rf_lang2(generic, error) :
+                                             Rf_lang3(generic, left, error));
+    Rf_eval(call, R_BaseEnv);
+    UNPROTECT(5);
+    return R_NilValue;
+}
+
+static SEXP factor_input(SEXP state, SEXP frame, SEXP op, SEXP arg, SEXP lhs) {
+    if (TYPEOF(frame) != ENVSXP || TYPEOF(op) != SYMSXP) Rf_error("invalid factor call");
+    factor_args args = {state, frame, op, arg, lhs};
+    return R_withCallingErrorHandler(force_factor_input, &args, factor_input_error, &args);
+}
+
+SEXP am_matrix_solve(SEXP state, SEXP frame, SEXP inverse, SEXP route) {
     if (TYPEOF(route) != VECSXP || XLENGTH(route) != 3) return R_NilValue;
-    return cpu_solve(state, x, y, 0, route);
+    int missing = Rf_asLogical(inverse) == TRUE;
+    SEXP a = PROTECT(factor_input(state, frame, s_solve, s_a, R_NilValue));
+    SEXP b = PROTECT(missing ? R_NilValue : factor_input(state, frame, s_solve, s_b, a));
+    /* Explicit NULL goes to Matrix, only an omitted RHS means inverse. */
+    SEXP ans = missing || b != R_NilValue ? cpu_solve(state, a, b, 0, route) : R_NilValue;
+    UNPROTECT(2);
+    return ans;
+}
+
+static SEXP matrix_method(SEXP tables, SEXP fn) {
+    if (TYPEOF(fn) != CLOSXP) return R_NilValue;
+#if R_VERSION >= R_Version(4, 5, 0)
+    SEXP env = R_ClosureEnv(fn);
+#else
+    SEXP env = CLOENV(fn);
+#endif
+    return env == binding(tables, s_namespace) ? fn : R_NilValue;
+}
+
+/* Consult the live dispatch table only for single-argument Matrix methods.
+ * A flush, subclass or override goes back to full generic dispatch. */
+static SEXP factor_method(SEXP state, SEXP x, SEXP op) {
+    if (!Rf_isS4(x)) return R_NilValue;
+    SEXP cls = Rf_getAttrib(x, R_ClassSymbol);
+    SEXP name = string_value(cls);
+    if (name == R_NilValue || name == NA_STRING || !CHAR(name)[0] ||
+        !string_is(Rf_getAttrib(cls, s_package), "Matrix")) return R_NilValue;
+    SEXP tables = binding(state, s_factor_methods);
+    return matrix_method(tables, binding(binding(tables, op), Rf_installChar(name)));
+}
+
+SEXP am_matrix_factor(SEXP state, SEXP frame, SEXP op) {
+    SEXP x = PROTECT(factor_input(state, frame, op, op == s_Cholesky ? s_A : s_x, R_NilValue));
+    SEXP ans = factor_method(state, x, op);
+    UNPROTECT(1);
+    return ans;
 }
 
 /* A derived default delegates to base's S3 generic. A caller binding or
@@ -1105,18 +1171,25 @@ static int default_dense_qr(SEXP caller) {
 
 /* Keep Matrix in charge of sparse ordering, diagnostics and caching.
  * A newly registered method or flushed table goes back to the generic. */
-SEXP am_matrix_qr(SEXP state, SEXP x, SEXP caller) {
+static SEXP matrix_qr(SEXP state, SEXP x, SEXP caller) {
     if (!Rf_isS4(x)) return R_NilValue;
     SEXP cls = Rf_getAttrib(x, R_ClassSymbol);
     SEXP name = string_value(cls);
     if ((name != cls_dge && name != cls_dgc) ||
         !string_is(Rf_getAttrib(cls, s_package), "Matrix")) return R_NilValue;
-    SEXP method = binding(binding(state, s_qr_methods), Rf_installChar(name));
-    if (name == cls_dgc)
-        return method == binding(state, s_sparse_qr) ? method : R_NilValue;
+    SEXP tables = binding(state, s_factor_methods);
+    SEXP method = binding(binding(tables, s_qr), Rf_installChar(name));
+    if (name == cls_dgc) return matrix_method(tables, method);
     if (!Rf_inherits(method, "derivedDefaultMethod") || !default_dense_qr(caller))
         return R_NilValue;
     return am_qr_factor(x);
+}
+
+SEXP am_matrix_qr(SEXP state, SEXP frame, SEXP caller) {
+    SEXP x = PROTECT(factor_input(state, frame, s_qr, s_x, R_NilValue));
+    SEXP ans = matrix_qr(state, x, caller);
+    UNPROTECT(1);
+    return ans;
 }
 
 int am_reference_blas(SEXP state) {

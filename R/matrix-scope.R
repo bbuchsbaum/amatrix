@@ -63,19 +63,30 @@
     # the current host value so Matrix chooses triangular storage, pivots,
     # factor classes and version-specific defaults itself.
     chol = function(x, ...) {
-      if (!...length() && identical(route$precision, "fast") &&
-          (identical(class(x), .amatrix_dge_class) || inherits(x, "adgeMatrix")))
-        return(.amatrix_matrix_compute(route, x, NULL, "chol"))
+      if (nargs() == 1L) {
+        f <- .Call(am_matrix_factor, .amatrix_state, environment(), quote(chol))
+        if (identical(route$precision, "fast") &&
+            (identical(class(x), .amatrix_dge_class) || inherits(x, "adgeMatrix")) &&
+            .amatrix_standard_chol())
+          return(.amatrix_matrix_compute(route, x, NULL, "chol"))
+        if (is.function(f)) return(f(x))
+      }
       Matrix::chol(.amatrix_plain_input(x), ...)
     },
-    Cholesky = function(A, ...) Matrix::Cholesky(.amatrix_plain_input(A), ...),
-    chol2inv = function(x, ...) Matrix::chol2inv(.amatrix_plain_input(x), ...),
-    lu = function(x, ...) Matrix::lu(.amatrix_plain_input(x), ...),
-    BunchKaufman = function(x, ...) Matrix::BunchKaufman(.amatrix_plain_input(x), ...),
-    Schur = function(x, ...) Matrix::Schur(.amatrix_plain_input(x), ...),
+    Cholesky = function(A, ...) {
+      if (nargs() == 1L) {
+        f <- .Call(am_matrix_factor, .amatrix_state, environment(), quote(Cholesky))
+        if (is.function(f)) return(f(A))
+      }
+      Matrix::Cholesky(.amatrix_plain_input(A), ...)
+    },
+    chol2inv = .amatrix_factor_call(Matrix::chol2inv, quote(chol2inv)),
+    lu = .amatrix_factor_call(Matrix::lu, quote(lu)),
+    BunchKaufman = .amatrix_factor_call(Matrix::BunchKaufman, quote(BunchKaufman)),
+    Schur = .amatrix_factor_call(Matrix::Schur, quote(Schur)),
     qr = function(x, ...) {
       if (!...length()) {
-        value <- .Call(am_matrix_qr, .amatrix_state, x, parent.frame())
+        value <- .Call(am_matrix_qr, .amatrix_state, environment(), parent.frame())
         if (is.function(value)) return(value(x))
         if (!is.null(value)) return(value)
       }
@@ -126,26 +137,13 @@
     },
     solve = function(a, b, ...) {
       if (!...length() && !missing(a)) {
-        # Force the two dispatch arguments once, in Matrix's order. If
-        # either promise fails, re-signal that condition in the matching
-        # argument of the installed generic. It supplies the translated
-        # diagnostic without running the original expression again.
-        right <- FALSE
-        withCallingHandlers({
-          lhs <- a
-          right <- TRUE
-          rhs <- if (!missing(b)) b
-        }, error = function(e) {
-          if (right) Matrix::solve(lhs, stop(e)) else Matrix::solve(stop(e))
-        })
-        if (missing(b) || !is.null(rhs)) {
-          value <- .Call(am_matrix_solve, .amatrix_state, lhs, rhs, route)
-          if (is.null(value) && inherits(lhs, "adgeMatrix") &&
-              (is.null(rhs) || inherits(rhs, c("adgeMatrix", "dgeMatrix"))))
-            value <- route
-          if (is.list(value)) value <- .amatrix_matrix_compute(route, lhs, rhs, "solve")
-          if (!is.null(value)) return(value)
-        }
+        # Native dispatch forces a then b exactly once, including on errors.
+        value <- .Call(am_matrix_solve, .amatrix_state, environment(), missing(b), route)
+        if (is.null(value) && inherits(a, "adgeMatrix") &&
+            (missing(b) || inherits(b, c("adgeMatrix", "dgeMatrix"))))
+          value <- route
+        if (is.list(value)) value <- .amatrix_matrix_compute(route, a, if (!missing(b)) b, "solve")
+        if (!is.null(value)) return(value)
       }
       if (missing(b)) Matrix::solve(.amatrix_plain_input(a), ...)
       else Matrix::solve(.amatrix_plain_input(a), .amatrix_plain_input(b), ...)
@@ -269,6 +267,28 @@
         if (needs_length) .amatrix_qr_host(x) else x$state$factor
     }
     generic(x, ...)
+  }
+}
+
+# A wrapped input here has the same host dispatch as dgeMatrix. A custom
+# method must run even when the device supports this shape and precision.
+.amatrix_standard_chol <- function() {
+  tables <- .amatrix_state$factor_methods
+  f <- tables$chol$dgeMatrix
+  if (is.null(f))
+    f <- methods::selectMethod("chol", "dgeMatrix", fdef = Matrix::chol, doCache = TRUE)
+  identical(environment(f), tables$namespace)
+}
+
+.amatrix_factor_call <- function(generic, op) {
+  force(generic)
+  force(op)
+  function(x, ...) {
+    if (nargs() == 1L) {
+      f <- .Call(am_matrix_factor, .amatrix_state, environment(), op)
+      if (is.function(f)) return(f(x))
+    }
+    generic(.amatrix_plain_input(x), ...)
   }
 }
 

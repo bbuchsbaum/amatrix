@@ -370,7 +370,7 @@ local({
                      observe(Cholesky(x, perm = FALSE, LDL = TRUE, super = FALSE)),
                      observe(Cholesky(x, perm = TRUE, LDL = FALSE, super = TRUE)),
                      observe(expand(Cholesky(x, perm = FALSE, LDL = FALSE, super = FALSE))),
-                     observe(solve(Cholesky(x), diag(nrow(x)))))
+                     observe(solve(Cholesky(x), diag(nrow(x)))), observe(Schur(x)))
   })
   reference <- run
   environment(reference) <- environment()
@@ -378,16 +378,26 @@ local({
   # lose pivot and rank in Matrix 1.5-0. Start both sides independently.
   sparse <- as(a, "CsparseMatrix")
   symmetric <- forceSymmetric(a)
-  for (m in list(a, sparse, symmetric, pack(symmetric), forceSymmetric(sparse),
-                 forceSymmetric(sparse, uplo = "L"), triu(a), Diagonal(x = c(4, 3, 2)))) {
-    x <- switch(class(m)[1L], dgCMatrix = adgCMatrix(m, mode = "exact"),
-                dgeMatrix = adgeMatrix(m, mode = "exact"), m)
-    expected <- reference(unserialize(serialize(m, NULL)))
-    got <- run(unserialize(serialize(x, NULL)))
+  compare <- function(got, expected) {
     for (i in seq_along(expected)) {
       stopifnot(identical(got[[i]]$class, expected[[i]]$class),
                 identical(got[[i]]$warnings, expected[[i]]$warnings),
                 isTRUE(all.equal(got[[i]]$value, expected[[i]]$value, tolerance = 1e-10)))
+    }
+  }
+  for (m in list(a, sparse, symmetric, pack(symmetric), forceSymmetric(sparse),
+                 forceSymmetric(sparse, uplo = "L"), triu(a), Diagonal(x = c(4, 3, 2)))) {
+    snapshot <- serialize(m, NULL)
+    x <- switch(class(m)[1L], dgCMatrix = adgCMatrix(m, mode = "exact"),
+                dgeMatrix = adgeMatrix(m, mode = "exact"), NULL)
+    if (!is.null(x)) compare(run(x), reference(unserialize(snapshot)))
+    for (named in c(TRUE, FALSE)) {
+      plain <- unserialize(snapshot)
+      if (!named) dimnames(plain) <- list(NULL, NULL)
+      control <- unserialize(serialize(plain, NULL))
+      # Reuse each side independently to exercise both cold and cached
+      # methods without letting a reference call populate amatrix's input.
+      for (i in 1:2) compare(run(plain), reference(control))
     }
   }
   x <- adgeMatrix(a, mode = "exact")
@@ -896,6 +906,9 @@ local({
   h <- new("dgeMatrix", Dim = c(2L, 2L), x = c(3, 1, 1, 2))
   s <- as(h, "CsparseMatrix")
   f <- with_amatrix(keep_classes = TRUE, code = function(x) list(qr(x), lu(x), chol(x)))
+  extra <- with_amatrix(keep_classes = TRUE, code = {
+    function(x) list(chol2inv(x), BunchKaufman(x), Schur(x), Cholesky(x))
+  })
   invisible(f(h))
   invisible(f(s))
   local({
@@ -910,6 +923,16 @@ local({
     setMethod("chol", cls, function(x, ...) 103L, where = globalenv())
     stopifnot(identical(f(x), list(Matrix::qr(x), Matrix::lu(x), Matrix::chol(x))),
               identical(f(x), list(101L, 102L, 103L)))
+    setMethod("chol2inv", cls, function(x, ...) 104L, where = globalenv())
+    setMethod("BunchKaufman", cls, function(x, ...) 105L, where = globalenv())
+    # Older releases dispatch Schur on both x and the missing vectors
+    # argument. An x-only replacement loses to the installed exact match.
+    sig <- if (length(Matrix::Schur@signature) == 1L) cls else c(cls, "missing")
+    setMethod("Schur", sig, function(x, vectors, ...) 106L, where = globalenv())
+    setMethod("Cholesky", cls, function(A, ...) 107L, where = globalenv())
+    stopifnot(identical(extra(x), list(Matrix::chol2inv(x), Matrix::BunchKaufman(x),
+                                      Matrix::Schur(x), Matrix::Cholesky(x))),
+              identical(extra(x), list(104L, 105L, 106L, 107L)))
   }
 })
-message("Retained functions observed live QR, LU and Cholesky methods")
+message("Retained functions observed live QR, LU, Cholesky, BunchKaufman and Schur methods")
