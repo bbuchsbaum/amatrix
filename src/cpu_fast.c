@@ -401,17 +401,17 @@ static SEXP margin_entry(SEXP state, SEXP obj, const am_view *a) {
 }
 
 /* Called only after view() has excluded deferred and modified data. */
-static int cached_margin(SEXP state, SEXP registry, SEXP obj, const am_view *a) {
-    if (ALTREP(a->data)) return 0;
+static SEXP cached_margin_entry(SEXP state, SEXP registry, SEXP obj, const am_view *a) {
+    if (ALTREP(a->data)) return R_NilValue;
     SEXP entry = margin_entry(state, obj, a);
     if (entry == R_NilValue ||
         Rf_asLogical(binding(VECTOR_ELT(entry, 3), s_host_cache_valid)) != TRUE ||
-        binding(Rf_getAttrib(obj, s_finalizer_env), s_host_view) != R_NilValue) return 0;
+        binding(Rf_getAttrib(obj, s_finalizer_env), s_host_view) != R_NilValue) return R_NilValue;
     SEXP rule = cold_support(state, registry, VECTOR_ELT(entry, 0), Rf_getAttrib(obj, s_policy));
-    if (rule == R_NilValue) return 0;
+    if (rule == R_NilValue) return R_NilValue;
     SEXP max = VECTOR_ELT(rule, 4), flag = VECTOR_ELT(rule, 2);
     return TYPEOF(max) == REALSXP && XLENGTH(max) == 1 && XLENGTH(a->data) <= REAL(max)[0] &&
-           TYPEOF(flag) == SYMSXP && Rf_GetOption1(flag) == R_NilValue;
+           TYPEOF(flag) == SYMSXP && Rf_GetOption1(flag) == R_NilValue ? entry : R_NilValue;
 }
 
 static int builtin_cpu(SEXP state, SEXP obj, SEXP op, SEXP y, const am_view *a) {
@@ -423,7 +423,8 @@ static int builtin_cpu(SEXP state, SEXP obj, SEXP op, SEXP y, const am_view *a) 
     if (generation != R_NilValue) {
         if (TYPEOF(generation) != ENVSXP) return 0;
         if (!host_only(state, obj, generation))
-            return a && (op == s_rowSums || op == s_colSums) && cached_margin(state, registry, obj, a);
+            return a && (op == s_rowSums || op == s_colSums) &&
+                   cached_margin_entry(state, registry, obj, a) != R_NilValue;
         if (obj != y && Rf_isS4(y)) {
             SEXP cls = string_value(Rf_getAttrib(y, R_ClassSymbol));
             if (cls != cls_dge && cls != cls_dgc && !host_only(state, y, generation))
@@ -507,7 +508,7 @@ SEXP am_cached_margin(SEXP state, SEXP x) {
     am_view a;
     SEXP registry = binding(state, s_backends);
     return Rf_ScalarLogical(view(x, &a) && original_cpu(state, registry) &&
-                            cached_margin(state, registry, x, &a));
+                            cached_margin_entry(state, registry, x, &a) != R_NilValue);
 }
 
 /* Only the opt-in, class-preserving scope can accelerate two unwrapped
@@ -2352,6 +2353,9 @@ SEXP am_default_matmul(SEXP x, SEXP y) {
 #define MARGIN_BITS 5
 #define MARGIN_SLOTS (MARGIN_WAYS << MARGIN_BITS)
 #define MARGIN_CELLS 4096
+/* A resident record has several extra live checks. Above 32 x 32 the
+ * snapshot comparison can cost more than another host reduction. */
+#define EAGER_MARGIN_CELLS 1024
 #define MARGIN_LENGTH 128
 /* The previous run of calls predicts whether a snapshot will pay off.
  * For streams of different inputs, never copy the data on first use.
@@ -2399,7 +2403,7 @@ static inline margin_slot *margin_find(SEXP x) {
 }
 enum {
     M_OWNER, M_VALUES, M_SNAPSHOT, M_GENERATION, M_SESSION,
-    M_DEVICE, M_DRIVER, M_OVERRIDE, M_RESULT, M_SCALAR = M_RESULT + 8,
+    M_DEVICE, M_DRIVER, M_OVERRIDE, M_ENTRY, M_RESULT, M_SCALAR = M_RESULT + 8,
     M_VECTOR = M_SCALAR + 6, M_SIZE
 };
 
@@ -2416,18 +2420,33 @@ static void clear_margins(void) {
     }
 }
 
+/* The same object id can be rebound or written through a handle without
+ * replacing the R object. An eager copy is reusable only while both the
+ * registry and its cache still identify the original, unmodified data. */
+static int eager_margin_current(SEXP state, SEXP x, SEXP env, SEXP entry) {
+    SEXP cache = VECTOR_ELT(entry, 3);
+    SEXP key = binding(cache, s_registry_key);
+    return TYPEOF(key) == SYMSXP && binding(env, s_cache_state) == cache &&
+           binding(binding(state, s_residency), key) == entry &&
+           Rf_asLogical(binding(cache, s_host_cache_valid)) == TRUE &&
+           Rf_asLogical(binding(cache, s_modified)) != TRUE &&
+           binding(env, s_host_view) == R_NilValue &&
+           R_compute_identical(binding(env, s_object_id), Rf_getAttrib(x, s_object_id), 0);
+}
+
 /* A C NULL denotes an invalid record. A valid record may still have
  * an empty (R NULL) result for a new operation. */
 static inline SEXP margin_read(SEXP state, SEXP x, SEXP ref, int key) {
     SEXP env = R_WeakRefKey(ref);
-    if (env == R_NilValue || R_existsVarInFrame(env, s_host_deferred) ||
-        R_existsVarInFrame(env, s_cache_state)) return NULL;
+    if (env == R_NilValue || R_existsVarInFrame(env, s_host_deferred)) return NULL;
     SEXP saved = PROTECT(R_WeakRefValue(ref));
     const SEXP *r = DATAPTR_RO(saved);
     SEXP result = NULL;
     /* Deserialization and slot replacements never inherit the owner's
      * identity. A device write, even through an alias, takes precedence. */
-    if (r[M_OWNER] == x && binding(state, s_residency_generation) == r[M_GENERATION]) {
+    if (r[M_OWNER] == x && binding(state, s_residency_generation) == r[M_GENERATION] &&
+        (r[M_ENTRY] == R_NilValue ? !R_existsVarInFrame(env, s_cache_state) :
+         key < M_SCALAR && eager_margin_current(state, x, env, r[M_ENTRY]))) {
         SEXP registry = binding(state, s_backends);
         SEXP device = r[M_DEVICE];
         SEXP data = Rf_getAttrib(x, s_x);
@@ -2455,27 +2474,35 @@ static void margin_save(SEXP state, SEXP x, int key,
         string_value(Rf_getAttrib(x, R_ClassSymbol)) != cls_dense ||
         Rf_getAttrib(result, R_NamesSymbol) != R_NilValue) return;
     SEXP env = Rf_getAttrib(x, s_finalizer_env);
-    if (TYPEOF(env) != ENVSXP || R_existsVarInFrame(env, s_cache_state) ||
-        R_existsVarInFrame(env, s_host_deferred)) return;
-    /* A resident object elsewhere must not disable summaries for every
-     * cold matrix. Require a confirmed miss in the current generation. */
+    if (TYPEOF(env) != ENVSXP || R_existsVarInFrame(env, s_host_deferred)) return;
+    int eager = R_existsVarInFrame(env, s_cache_state);
+    if (eager && (key >= M_SCALAR || XLENGTH(data) > EAGER_MARGIN_CELLS)) return;
+    /* Cold owners require a confirmed registry miss in this generation.
+     * For eager owners the registered driver must explicitly allow reuse. */
     SEXP generation = binding(state, s_residency_generation);
-    if (generation != R_NilValue && binding(env, s_host_only) != generation) return;
-    /* Remember only a CPU answer. For a cold accelerator, a declared
-     * shape restriction must rule it out independently of calibration.
-     * Its registration, policy and live override are rechecked on hits. */
+    if (!eager && generation != R_NilValue && binding(env, s_host_only) != generation) return;
     PROTECT(generation);
     SEXP rec = PROTECT(Rf_allocVector(VECSXP, M_SIZE));
     SET_VECTOR_ELT(rec, M_GENERATION, generation);
     SEXP pref = Rf_getAttrib(x, s_preferred_backend);
-    if (string_value(pref) != name_cpu) {
-        am_view a;
+    am_view a;
+    if (eager) {
+        SEXP entry = matrix_slots(x, &a, 0) ?
+            cached_margin_entry(state, binding(state, s_backends), x, &a) : R_NilValue;
+        if (entry == R_NilValue || !eager_margin_current(state, x, env, entry)) {
+            UNPROTECT(2);
+            return;
+        }
+        SET_VECTOR_ELT(rec, M_ENTRY, entry);
+        pref = VECTOR_ELT(entry, 0);
+    }
+    if (eager || string_value(pref) != name_cpu) {
         SEXP policy = Rf_getAttrib(x, s_policy);
         SEXP rule = cold_support(state, binding(state, s_backends), pref, policy);
-        /* Either axis may use the same record. Both must be ruled out
-         * by the device independently of calibration. */
-        if (!matrix_slots(x, &a, 0) || !dense_cpu(rule, s_rowSums, &a) ||
-            !dense_cpu(rule, s_colSums, &a)) {
+        /* For cold data, rule out both axes independently of calibration. */
+        if (rule == R_NilValue || (!eager &&
+            (!matrix_slots(x, &a, 0) || !dense_cpu(rule, s_rowSums, &a) ||
+             !dense_cpu(rule, s_colSums, &a)))) {
             UNPROTECT(2);
             return;
         }

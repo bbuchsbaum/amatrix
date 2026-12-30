@@ -36,6 +36,79 @@ test_that("tiny summaries survive R replacement, reuse, serialization and collec
   expect_true(collected)
 })
 
+test_that("tiny eager copies stop supplying answers when the live driver takes over", {
+  withr::local_options(list(amatrix.optional_backends = FALSE, amatrix.test.force = NULL))
+  counter <- new.env(parent = emptyenv())
+  b <- make_recording_backend(counter)
+  b$supports_resident <- function(...) TRUE
+  attr(b$supports, "amatrix.dense_min_dim") <- list(override = quote(amatrix.test.force))
+  attr(b$supports_resident, "amatrix.cached_margin_max") <- 64L
+  b$rowSums_resident <- function(...) c(41, 42)
+  a <- matrix(c(1, NA, 3, 2, 4, 8), 2L)
+  amatrix_with_test_backend(local({
+    x <- amatrix_bind_resident(adgeMatrix(a, backend = "amatrix_test", precision = "fast",
+                                          policy = "auto"), "amatrix_test")
+    on.exit(amatrix_release_resident(x), add = TRUE)
+    warm <- function() {
+      for (i in seq_len(40L)) result <- rowSums(x, na.rm = TRUE)
+      expect_identical(result, base::rowSums(a, na.rm = TRUE))
+      result[1L] <- -100
+      expect_identical(rowSums(x, na.rm = TRUE), base::rowSums(a, na.rm = TRUE))
+    }
+    warm()
+    withr::with_options(list(amatrix.test.force = TRUE),
+      expect_identical(rowSums(x, na.rm = TRUE), c(41, 42)))
+    cache <- x@finalizer_env$cache_state
+    warm()
+    cache$host_cache_valid <- FALSE
+    expect_identical(rowSums(x, na.rm = TRUE), c(41, 42))
+    cache$host_cache_valid <- TRUE
+    warm()
+    cache$modified <- TRUE
+    expect_identical(rowSums(x, na.rm = TRUE), c(41, 42))
+    cache$modified <- NULL
+    warm()
+    x@finalizer_env$host_view <- TRUE
+    expect_identical(rowSums(x, na.rm = TRUE), c(41, 42))
+    x@finalizer_env$host_view <- NULL
+    warm()
+    b$supports_resident <- function(...) TRUE
+    b$rowSums_resident <- function(...) c(51, 52)
+    amatrix_register_backend("amatrix_test", b, overwrite = TRUE)
+    expect_identical(rowSums(x, na.rm = TRUE), c(51, 52))
+  }), backend = b, name = "amatrix_test")
+})
+
+test_that("a write through another handle invalidates every warm eager margin", {
+  skip_if_not_installed("amatrix.mlx")
+  withr::local_options(amatrix.mlx.available = NULL, amatrix.defer_host = FALSE)
+  skip_if_not(isTRUE(try(amatrix.mlx::amatrix_mlx_is_available(), silent = TRUE)),
+              "mlx backend not available")
+  old <- amatrix_default_policy()
+  on.exit(amatrix_set_default_policy(old), add = TRUE)
+  amatrix_set_default_policy("auto")
+  expect_identical(amatrix_backend_health_probe("mlx")$status, "healthy")
+  margins <- function(x) {
+    list(rowSums(x), colSums(x), rowMeans(x), colMeans(x),
+         rowSums(x, TRUE), colSums(x, TRUE), rowMeans(x, TRUE), colMeans(x, TRUE))
+  }
+  for (n in c(4L, 32L, 33L)) {
+    m <- matrix((seq_len(n * 32L) %% 59L - 27) / 8, n)
+    m[1L, 1L] <- NA_real_
+    m[2L, 2L] <- NaN
+    ref <- new("dgeMatrix", Dim = dim(m), x = as.vector(m))
+    x <- amatrix_bind_resident(adgeMatrix(ref, mode = "fast", policy = "auto"), "mlx")
+    h <- resident_handle(x, "mlx")
+    for (i in seq_len(24L)) result <- margins(x)
+    expect_identical(result, margins(ref))
+    am_sweep_inplace(h, 1L, 2, "+")
+    ref@x <- ref@x + 2
+    expect_identical(margins(x), margins(ref))
+    expect_true(amatrix_release_resident(x))
+    expect_identical(margins(x), margins(ref))
+  }
+})
+
 test_that("interleaved margins and scalar totals keep their inputs and flags separate", {
   summarize <- function(x) {
     list(rowSums(x), colSums(x), rowMeans(x), colMeans(x),
