@@ -27,7 +27,7 @@ extern bool amatrix_mlx_has_device(void);
 typedef struct {
   char* key;
   mlx_array array;
-  SEXP na_bits; /* NULL on an ordinary array, otherwise a preserved bit map */
+  SEXP na_bits; /* NULL on an ordinary array, otherwise a preserved missing-value map */
   bool in_use;
 } amatrix_mlx_resident_entry;
 
@@ -338,6 +338,53 @@ static int narrow_range(float *restrict dst, const double *restrict src, size_t 
   return status;
 }
 
+/* R distinguishes a signalling NA from the quiet NA returned by an
+ * arithmetic operation when the other operand is NaN. A raw map means
+ * all NA values are signalling. A pair adds a subset of quiet positions
+ * (NULL for all quiet). Scalar operations can share the original bytes. */
+static SEXP na_positions(SEXP map) {
+  return TYPEOF(map) == VECSXP ? VECTOR_ELT(map, 0) : map;
+}
+
+static SEXP quiet_positions(SEXP map) {
+  if (TYPEOF(map) != VECSXP) return R_NilValue;
+  SEXP subset = VECTOR_ELT(map, 1);
+  return subset == R_NilValue ? VECTOR_ELT(map, 0) : subset;
+}
+
+static SEXP quiet_map(SEXP positions, SEXP subset) {
+  SEXP map = PROTECT(allocVector(VECSXP, 2));
+  SET_VECTOR_ELT(map, 0, positions);
+  SET_VECTOR_ELT(map, 1, subset);
+  UNPROTECT(1);
+  return map;
+}
+
+/* Only examine marked cells. The common finite upload never enters here. */
+static SEXP uploaded_map(SEXP positions, const double *values) {
+  R_xlen_t len = XLENGTH(positions);
+  const unsigned char *mask = RAW(positions);
+  SEXP subset = R_NilValue;
+  for (R_xlen_t j = 0; j < len; ++j) {
+    for (unsigned byte = mask[j]; byte; byte &= byte - 1) {
+      unsigned bit = (unsigned)__builtin_ctz(byte);
+      uint64_t word;
+      memcpy(&word, values + 8 * j + bit, sizeof(word));
+      if (word & UINT64_C(0x0008000000000000)) {
+        if (subset == R_NilValue) {
+          subset = PROTECT(allocVector(RAWSXP, len));
+          memset(RAW(subset), 0, len);
+        }
+        RAW(subset)[j] |= 1u << bit;
+      }
+    }
+  }
+  if (subset == R_NilValue) return positions;
+  SEXP map = quiet_map(positions, memcmp(mask, RAW(subset), len) ? subset : R_NilValue);
+  UNPROTECT(1);
+  return map;
+}
+
 /* The map is in host column-major order, even after a transpose.
  * Each worker restores only its own complete bytes. */
 static void restore_range(double *restrict dst, const unsigned char *mask,
@@ -433,36 +480,41 @@ static bool narrow_values(float *restrict out, const double *restrict in, size_t
 }
 
 static void widen_values(double *restrict out, const float *restrict in,
-                         size_t count, unsigned char *mask) {
+                         size_t count, unsigned char *mask, double na) {
 #ifdef MLX_PARALLEL_COPY
   size_t parts = copy_parts(count, true);
   if (parts > 1) {
-    struct copy_range range = {in, out, count, parts, mask, 0, {0}, NA_REAL};
+    struct copy_range range = {in, out, count, parts, mask, 0, {0}, na};
     dispatch_apply_f(parts, DISPATCH_APPLY_AUTO, &range, widen_block);
     return;
   }
 #endif
   for (size_t i = 0; i < count; ++i) out[i] = in[i];
-  restore_range(out, mask, count, NA_REAL);
+  restore_range(out, mask, count, na);
 }
 
 static void copy_mlx_to_r(double* restrict out, const float* in,
-                          int nrow, int ncol, size_t rs, size_t cs, SEXP bits) {
+                          int nrow, int ncol, size_t rs, size_t cs, SEXP map) {
   size_t n = (size_t)nrow * ncol;
+  SEXP bits = na_positions(map), quiet = quiet_positions(map);
   if (bits != R_NilValue && (TYPEOF(bits) != RAWSXP || (size_t)XLENGTH(bits) != (n + 7) / 8))
     error("invalid MLX missing-value map");
+  if (quiet != R_NilValue && (TYPEOF(quiet) != RAWSXP || (size_t)XLENGTH(quiet) != (n + 7) / 8))
+    error("invalid MLX quiet NA map");
   unsigned char *mask = bits == R_NilValue ? NULL : RAW(bits);
+  double na = quiet != R_NilValue && quiet == bits ? NA_REAL + 0.0 : NA_REAL;
   if (rs == 1 && (cs == (size_t)nrow || ncol == 1)) {
-    widen_values(out, in, n, mask);
-    return;
+    widen_values(out, in, n, mask, na);
+  } else {
+    for (size_t base = 0; base < ncol; base += 16) {
+      size_t end = base + 16 < ncol ? base + 16 : ncol;
+      for (size_t i = 0; i < nrow; ++i)
+        for (size_t j = base; j < end; ++j)
+          out[i + (size_t)nrow * j] = in[i * rs + j * cs];
+    }
+    restore_range(out, mask, n, na);
   }
-  for (size_t base = 0; base < ncol; base += 16) {
-    size_t end = base + 16 < ncol ? base + 16 : ncol;
-    for (size_t i = 0; i < nrow; ++i)
-      for (size_t j = base; j < end; ++j)
-        out[i + (size_t)nrow * j] = in[i * rs + j * cs];
-  }
-  restore_range(out, mask, n, NA_REAL);
+  if (quiet != R_NilValue && quiet != bits) restore_range(out, RAW(quiet), n, NA_REAL + 0.0);
 }
 
 static void copy_r_to_row_major_double(double* out, const double* in, int nrow, int ncol) {
@@ -1187,7 +1239,7 @@ static mlx_array amatrix_mlx_matrix_from_r_layout(SEXP x, bool column_major, SEX
         float *values = aligned;
         bool missing = narrow_values(values, data, size, mask);
         mlx_array result = amatrix_mlx_upload(values, shape, size, capacity);
-        if (missing) *na_bits = bits;
+        if (missing) *na_bits = uploaded_map(bits, data);
         UNPROTECT(1);
         return result;
       }
@@ -1195,7 +1247,7 @@ static mlx_array amatrix_mlx_matrix_from_r_layout(SEXP x, bool column_major, SEX
   }
   float* buffer = (float*) R_alloc(size, sizeof(float));
   if (column_major) {
-    if (narrow_values(buffer, data, size, mask)) *na_bits = bits;
+    if (narrow_values(buffer, data, size, mask)) *na_bits = uploaded_map(bits, data);
   } else {
     copy_r_to_row_major_float(buffer, data, nrow, ncol);
   }
@@ -2146,6 +2198,61 @@ static SEXP amatrix_mlx_tsqr_build_real(SEXP x, SEXP block_rows, SEXP q_keys, SE
   return result;
 }
 
+/* When both operands are missing, selecting a payload can depend on
+ * the operator, operand order and vector length. In that rare case use
+ * R's own primitive on the original shapes, including scalar recycling. */
+static SEXP arithmetic_input(SEXP x) {
+  if (XLENGTH(x) == 1) return ScalarReal(REAL(x)[0]);
+  if (!isObject(x)) return x;
+  /* This call is for payload selection only. Do not dispatch on classes
+   * such as a matrix subclass with its own arithmetic method. */
+  SEXP plain = PROTECT(allocVector(REALSXP, XLENGTH(x)));
+  memcpy(REAL(plain), REAL(x), XLENGTH(x) * sizeof(double));
+  UNPROTECT(1);
+  return plain;
+}
+
+static SEXP missing_reference(SEXP x, SEXP y, char op) {
+  const char *name = op == '+' ? "+" : op == '-' ? "-" : op == '*' ? "*" : "/";
+  SEXP a = PROTECT(arithmetic_input(x));
+  SEXP b = PROTECT(arithmetic_input(y));
+  SEXP call = PROTECT(lang3(install(name), a, b));
+  SEXP value = eval(call, R_BaseEnv);
+  R_xlen_t n = XLENGTH(x) > XLENGTH(y) ? XLENGTH(x) : XLENGTH(y);
+  if (TYPEOF(value) != REALSXP || XLENGTH(value) != n)
+    error("unexpected R result for MLX missing values");
+  UNPROTECT(3);
+  return value;
+}
+
+static void restore_ewise(SEXP result, SEXP lhs, SEXP rhs, char op) {
+  R_xlen_t n = XLENGTH(result);
+  bool unary = rhs == R_NilValue;
+  if (TYPEOF(lhs) != REALSXP || (XLENGTH(lhs) != 1 && XLENGTH(lhs) != n) ||
+      (!unary && (TYPEOF(rhs) != REALSXP || (XLENGTH(rhs) != 1 && XLENGTH(rhs) != n))))
+    return;
+  const double *a = REAL(lhs), *b = unary ? NULL : REAL(rhs);
+  double *values = REAL(result);
+  const double *reference = NULL;
+  int sa = XLENGTH(lhs) != 1, sb = !unary && XLENGTH(rhs) != 1;
+  for (R_xlen_t i = 0; i < n; ++i) {
+    if (!isnan(values[i])) continue;
+    double x = a[i * sa];
+    if (unary) values[i] = -x;
+    else {
+      double y = b[i * sb];
+      if (isnan(x) && isnan(y) && ISNA(x) != ISNA(y)) {
+        if (!reference) {
+          SEXP both = PROTECT(missing_reference(lhs, rhs, op));
+          reference = REAL(both);
+        }
+        values[i] = reference[i];
+      } else if (ISNA(x) || ISNA(y)) values[i] = NA_REAL + 0.0;
+    }
+  }
+  if (reference) UNPROTECT(1);
+}
+
 static SEXP amatrix_mlx_ewise_real(SEXP lhs, SEXP rhs, SEXP op) {
   mlx_stream stream;
   mlx_array a = mlx_array_new();
@@ -2226,12 +2333,13 @@ static SEXP amatrix_mlx_ewise_real(SEXP lhs, SEXP rhs, SEXP op) {
     error("mlx_synchronize failed");
   }
 
-  result = amatrix_mlx_result_to_r_matrix(out);
-
+  result = PROTECT(amatrix_mlx_result_to_r_matrix(out));
   mlx_stream_free(stream);
   amatrix_mlx_free_array_if_needed(a);
   amatrix_mlx_free_array_if_needed(b);
   amatrix_mlx_free_array_if_needed(out);
+  restore_ewise(result, lhs, rhs, op_name[0]);
+  UNPROTECT(1);
   return result;
 }
 
@@ -2376,6 +2484,14 @@ static mlx_array *amatrix_mlx_reusable_view(SEXP data, SEXP dim) {
 }
 
 static SEXP transpose_na_bits(SEXP bits, size_t nr, size_t nc) {
+  if (TYPEOF(bits) == VECSXP) {
+    SEXP mask = PROTECT(transpose_na_bits(VECTOR_ELT(bits, 0), nr, nc));
+    SEXP subset = VECTOR_ELT(bits, 1);
+    SEXP quiet = PROTECT(subset == R_NilValue ? subset : transpose_na_bits(subset, nr, nc));
+    SEXP map = quiet_map(mask, quiet);
+    UNPROTECT(2);
+    return map;
+  }
   SEXP out = PROTECT(allocVector(RAWSXP, XLENGTH(bits)));
   const unsigned char *mask = RAW(bits);
   unsigned char *dst = RAW(out);
@@ -2689,12 +2805,93 @@ static SEXP amatrix_mlx_tcrossprod_resident_real(SEXP x_key, SEXP y_key, SEXP ou
   return amatrix_mlx_resident_result(entry->array, defer);
 }
 
+typedef struct {
+  const float *values;
+  size_t rs, cs;
+} missing_source;
+
+static missing_source mapped_input(mlx_array x) {
+  if (mlx_array_dtype(x) != MLX_FLOAT32 || mlx_array_eval(x))
+    error("cannot read MLX missing values");
+  const size_t *strides = mlx_array_strides(x);
+  missing_source src = {mlx_array_data_float32(x), strides[0], strides[1]};
+  if (!src.values && mlx_array_size(x)) error("MLX input data is unavailable");
+  return src;
+}
+
+static inline bool nan_at(missing_source src, size_t pos, size_t nr) {
+  return isnan(src.values[(pos % nr) * src.rs + (pos / nr) * src.cs]);
+}
+
+/* Check only positions where one operand is NA. Neither the clean path
+ * nor an operation with an ordinary scalar reads a device buffer here.
+ * An NA/NaN collision needs R's vector operation to disambiguate it. */
+static SEXP ewise_map(mlx_array a, SEXP left, mlx_array b, SEXP right,
+                      SEXP rhs, const char *op) {
+  if (rhs == R_NilValue) return left;
+  bool pair = isString(rhs) && XLENGTH(rhs) == 1;
+  if (!pair && (TYPEOF(rhs) != REALSXP || XLENGTH(rhs) != 1)) return R_NilValue;
+  double scalar = pair ? 0 : REAL_ELT(rhs, 0);
+  bool all = isnan(scalar) && ISNA(scalar);
+  if (left == R_NilValue && right == R_NilValue && !all) return R_NilValue;
+  if (!pair && !isnan(scalar)) {
+    if (quiet_positions(left) == na_positions(left)) return left;
+    return quiet_map(na_positions(left), R_NilValue);
+  }
+  if (mlx_array_ndim(a) != 2 || (pair && (mlx_array_ndim(b) != 2 ||
+      mlx_array_dim(a, 0) != mlx_array_dim(b, 0) ||
+      mlx_array_dim(a, 1) != mlx_array_dim(b, 1))))
+    error("MLX missing-value maps require identical matrix dimensions");
+  size_t nr = mlx_array_dim(a, 0), n = mlx_array_size(a), len = (n + 7) / 8;
+  if ((left != R_NilValue && (size_t)XLENGTH(na_positions(left)) != len) ||
+      (right != R_NilValue && (size_t)XLENGTH(na_positions(right)) != len))
+    error("invalid MLX operand map");
+  const unsigned char *p = left == R_NilValue ? NULL : RAW(na_positions(left));
+  const unsigned char *q = right == R_NilValue ? NULL : RAW(na_positions(right));
+  missing_source x = {0}, y = {0};
+  if (q || all) x = mapped_input(a);
+  if (p && pair) y = mapped_input(b);
+  SEXP positions = PROTECT(allocVector(RAWSXP, len));
+  unsigned char *dst = RAW(positions);
+  const double *reference = NULL;
+  bool any = false;
+  for (size_t j = 0; j < len; ++j) {
+    unsigned lhs_na = p ? p[j] : 0, rhs_na = q ? q[j] : 0;
+    if (all) rhs_na = n - 8 * j < 8 ? (1u << (n - 8 * j)) - 1u : 255u;
+    unsigned byte = lhs_na | rhs_na;
+    for (unsigned candidates = lhs_na ^ rhs_na; candidates; candidates &= candidates - 1) {
+      unsigned bit = (unsigned)__builtin_ctz(candidates);
+      size_t pos = j * 8 + bit;
+      if (pos >= n) error("invalid MLX missing-value index");
+      if (!reference) {
+        bool collision = (rhs_na & (1u << bit)) ? nan_at(x, pos, nr)
+                                                : (!pair || nan_at(y, pos, nr));
+        if (!collision) continue;
+        SEXP l = PROTECT(result_to_matrix(a, left));
+        SEXP r = PROTECT(pair ? result_to_matrix(b, right) : rhs);
+        SEXP value = PROTECT(op[0] == 'r' ? missing_reference(r, l, op[1]) :
+                                             missing_reference(l, r, op[0]));
+        reference = REAL(value);
+      }
+      if (!ISNA(reference[pos])) byte &= ~(1u << bit);
+    }
+    dst[j] = (unsigned char)byte;
+    any |= byte != 0;
+  }
+  SEXP map = any ? quiet_map(positions, R_NilValue) : R_NilValue;
+  UNPROTECT(reference ? 4 : 1);
+  return map;
+}
+
 static SEXP amatrix_mlx_ewise_resident_real(SEXP lhs_key, SEXP rhs, SEXP op, SEXP out_key, SEXP defer) {
   mlx_stream stream;
   amatrix_mlx_resident_entry *source = resident_entry(lhs_key);
   mlx_array a = source->array;
-  SEXP bits = PROTECT(source->na_bits ? source->na_bits : R_NilValue);
-  mlx_array b = mlx_array_new();
+  SEXP left = PROTECT(source->na_bits ? source->na_bits : R_NilValue);
+  amatrix_mlx_resident_entry *other = isString(rhs) && XLENGTH(rhs) == 1
+    ? resident_entry(rhs) : NULL;
+  mlx_array b = other ? other->array : mlx_array_new();
+  SEXP right = PROTECT(other && other->na_bits ? other->na_bits : R_NilValue);
   mlx_array out = mlx_array_new();
   const char* op_name = CHAR(asChar(op));
   SEXP result = R_NilValue;
@@ -2702,6 +2899,7 @@ static SEXP amatrix_mlx_ewise_resident_real(SEXP lhs_key, SEXP rhs, SEXP op, SEX
   bool owns_rhs = false;
 
   amatrix_mlx_install_error_handler();
+  SEXP bits = PROTECT(ewise_map(a, left, b, right, rhs, op_name));
   if (!amatrix_mlx_gpu_stream_ok(&stream)) {
     error("mlx GPU stream is unavailable");
   }
@@ -2718,9 +2916,7 @@ static SEXP amatrix_mlx_ewise_resident_real(SEXP lhs_key, SEXP rhs, SEXP op, SEX
       error("unsupported unary op for resident mlx bridge");
     }
   } else {
-    if (isString(rhs) && XLENGTH(rhs) == 1) {
-      b = amatrix_mlx_array_from_resident_key(rhs);
-    } else {
+    if (!other) {
       b = amatrix_mlx_array_from_r_value(rhs);
       owns_rhs = true;
     }
@@ -2766,16 +2962,10 @@ static SEXP amatrix_mlx_ewise_resident_real(SEXP lhs_key, SEXP rhs, SEXP op, SEX
 
   /* The output is evaluated synchronously by amatrix_mlx_resident_result.
    * A stream barrier here would run before scheduling that expression. */
-  /* A nonmissing scalar or unary minus keeps every original NA.
-   * New NaNs such as 0 / 0 have no corresponding bit. A matrix RHS
-   * can change the set of missing values and the broadcast shape. */
-  if (bits != R_NilValue && !(rhs_was_null ||
-      (TYPEOF(rhs) == REALSXP && XLENGTH(rhs) == 1 && !isnan(REAL_ELT(rhs, 0)))))
-    bits = R_NilValue;
   store_mapped(out_key, out, bits);
   result = bits != R_NilValue && asLogical(defer) != TRUE
     ? result_to_matrix(out, bits) : amatrix_mlx_resident_result(out, defer);
-  UNPROTECT(1);
+  UNPROTECT(3);
 
   if (owns_rhs) {
     amatrix_mlx_free_array_if_needed(b);

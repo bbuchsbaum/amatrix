@@ -309,8 +309,8 @@ am_sweep_inplace <- function(h, MARGIN, STATS, FUN = "+") {
 #' replacing the handle's device buffer with the result.
 #'
 #' @param h A \code{resident_handle}.
-#' @param rhs A length-1 numeric scalar, or a \code{resident_handle}
-#'   with identical dimensions to \code{h}.
+#' @param rhs A length-1 numeric scalar, or an active \code{resident_handle}
+#'   on the same backend with identical dimensions to \code{h}.
 #' @param op Character string. Arithmetic operator: \code{"+"}, \code{"-"},
 #'   \code{"*"}, or \code{"/"}.
 #'
@@ -329,9 +329,16 @@ am_ewise_inplace <- function(h, rhs, op) {
   if (!is.function(backend$ewise_resident))
     stop("backend does not support ewise_resident")
 
-  rhs_payload <- if (inherits(rhs, "resident_handle")) rhs$resident_key
-                 else if (is.numeric(rhs) && length(rhs) == 1L) as.double(rhs)
-                 else stop("rhs must be a scalar or resident_handle")
+  rhs_payload <- if (inherits(rhs, "resident_handle")) {
+    .rh_check(rhs)
+    if (!identical(h$backend_name, rhs$backend_name))
+      stop("resident handles must use the same backend")
+    if (!identical(h$dim, rhs$dim))
+      stop("resident handles must have identical dimensions")
+    rhs$resident_key
+  } else if (is.numeric(rhs) && length(rhs) == 1L) {
+    as.double(rhs)
+  } else stop("rhs must be a scalar or resident_handle")
 
   old_key <- h$resident_key
   new_key <- .amatrix_next_resident_key(h$backend_name)
