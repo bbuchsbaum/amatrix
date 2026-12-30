@@ -58,27 +58,27 @@ am_tcrossprod <- function(x, y = NULL, ...) {
 # match extra arguments such as sparseResult. The ordinary na.rm case
 # can go directly to the kernel without a second R call.
 .amatrix_rowSums <- function(x, na.rm = FALSE, dims = 1L, ...) {
-  if (nargs() == 1L) .Call(am_default_rowSums, x) else if (...length()) {
-    Matrix::rowSums(amatrix_materialize_host(x), na.rm = na.rm, dims = dims, ...)
-  } else .Call(am_explicit_margin, x, 0L, na.rm)
+  if (nargs() == 1L) .Call(am_default_rowSums, x) else if (missing(...)) {
+    .Call(am_na_rowSums, x, na.rm)
+  } else Matrix::rowSums(amatrix_materialize_host(x), na.rm = na.rm, dims = dims, ...)
 }
 
 .amatrix_colSums <- function(x, na.rm = FALSE, dims = 1L, ...) {
-  if (nargs() == 1L) .Call(am_default_colSums, x) else if (...length()) {
-    Matrix::colSums(amatrix_materialize_host(x), na.rm = na.rm, dims = dims, ...)
-  } else .Call(am_explicit_margin, x, 1L, na.rm)
+  if (nargs() == 1L) .Call(am_default_colSums, x) else if (missing(...)) {
+    .Call(am_na_colSums, x, na.rm)
+  } else Matrix::colSums(amatrix_materialize_host(x), na.rm = na.rm, dims = dims, ...)
 }
 
 .amatrix_rowMeans <- function(x, na.rm = FALSE, dims = 1L, ...) {
-  if (nargs() == 1L) .Call(am_default_rowMeans, x) else if (...length()) {
-    Matrix::rowMeans(amatrix_materialize_host(x), na.rm = na.rm, dims = dims, ...)
-  } else .Call(am_explicit_margin, x, 2L, na.rm)
+  if (nargs() == 1L) .Call(am_default_rowMeans, x) else if (missing(...)) {
+    .Call(am_na_rowMeans, x, na.rm)
+  } else Matrix::rowMeans(amatrix_materialize_host(x), na.rm = na.rm, dims = dims, ...)
 }
 
 .amatrix_colMeans <- function(x, na.rm = FALSE, dims = 1L, ...) {
-  if (nargs() == 1L) .Call(am_default_colMeans, x) else if (...length()) {
-    Matrix::colMeans(amatrix_materialize_host(x), na.rm = na.rm, dims = dims, ...)
-  } else .Call(am_explicit_margin, x, 3L, na.rm)
+  if (nargs() == 1L) .Call(am_default_colMeans, x) else if (missing(...)) {
+    .Call(am_na_colMeans, x, na.rm)
+  } else Matrix::colMeans(amatrix_materialize_host(x), na.rm = na.rm, dims = dims, ...)
 }
 
 .amatrix_sparse_qr <- function(x, ...) {

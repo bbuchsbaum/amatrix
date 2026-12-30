@@ -1705,56 +1705,21 @@ SEXP am_matrix_arith(SEXP state, SEXP x, SEXP y, SEXP op, SEXP route) {
     return cpu_arith(state, x, y, op, route);
 }
 
-/* Column-major traversal keeps row updates contiguous. Independent column
- * accumulators hide the latency of addition without reassociating a sum. */
-static void column_sums(double *restrict out, const double *x, int m, int n) {
-    int j = 0;
-    /* Reading two successive rows together allows the compiler to pair
-     * neighboring loads and vectorize across independent columns. The
-     * order of additions within each column stays unchanged. */
-    for (; j <= n - 16; j += 16) {
-        const double *p = x + (R_xlen_t) j * m;
-        double sums[16] = {0};
-        int i = 0;
-        for (; i <= m - 2; i += 2) {
-            for (int h = 0; h < 16; ++h) sums[h] += p[(R_xlen_t) h * m + i];
-            for (int h = 0; h < 16; ++h) sums[h] += p[(R_xlen_t) h * m + i + 1];
-        }
-        if (i < m)
-            for (int h = 0; h < 16; ++h) sums[h] += p[(R_xlen_t) h * m + i];
-        for (int h = 0; h < 16; ++h) out[j + h] = sums[h];
-    }
-    for (; j <= n - 8; j += 8) {
-        const double *a = x + (R_xlen_t) j * m, *b = a + m, *c = b + m, *d = c + m;
-        const double *e = d + m, *f = e + m, *g = f + m, *h = g + m;
-        double p = 0, q = 0, r = 0, s = 0, t = 0, u = 0, v = 0, w = 0;
-        for (int i = 0; i < m; ++i) {
-            p += a[i]; q += b[i]; r += c[i]; s += d[i];
-            t += e[i]; u += f[i]; v += g[i]; w += h[i];
-        }
-        out[j] = p; out[j+1] = q; out[j+2] = r; out[j+3] = s;
-        out[j+4] = t; out[j+5] = u; out[j+6] = v; out[j+7] = w;
-    }
-    for (; j <= n - 4; j += 4) {
-        const double *a = x + (R_xlen_t) j * m, *b = a + m, *c = b + m, *d = c + m;
-        double w = 0, r = 0, s = 0, t = 0;
-        for (int i = 0; i < m; ++i) {
-            w += a[i]; r += b[i]; s += c[i]; t += d[i];
-        }
-        out[j] = w; out[j+1] = r; out[j+2] = s; out[j+3] = t;
-    }
-    for (; j < n; ++j) {
-        double sum = 0;
-        for (int i = 0; i < m; ++i) sum += x[(R_xlen_t) j * m + i];
-        out[j] = sum;
-    }
-}
-
-/* The first pass has checked the compressed offsets or row indices it
- * used. Only revisit non-finite results when na.rm was explicitly true.
- * Count from the full margin so unstored sparse zeros stay in the mean. */
+/* The first pass checked the compressed offsets or row indices it used.
+ * Repair isolated non-finite margins, or stream through a dense matrix
+ * again when too many individual rows would need strided reads. Count
+ * from the full margin so unstored sparse zeros stay in the mean. */
 static void omit_missing(double *out, const am_view *a, int cols, int mean, double empty) {
     const double *x = REAL_RO(a->data);
+    if (a->p == R_NilValue) {
+        int n = cols ? a->nc : a->nr;
+        int affected = 0, limit = n < 8 ? 1 : n < 64 ? n / 8 : 8;
+        for (int i = 0; i < n && affected <= limit; ++i) affected += !isfinite(out[i]);
+        if (affected > limit) {
+            am_dense_sums(out, x, a->nr, a->nc, cols, 1, mean, empty);
+            return;
+        }
+    }
     if (cols) {
         const int *p = a->p == R_NilValue ? NULL : INTEGER(a->p);
         for (int j = 0; j < a->nc; ++j) {
@@ -1773,49 +1738,32 @@ static void omit_missing(double *out, const am_view *a, int cols, int mean, doub
             out[j] = !mean ? sum : (n ? sum / n : empty);
         }
     } else {
-        /* Dense rows are independent. When only a few have missing
-         * values, revisit those rows in column order. For a large fraction
-         * of non-finite rows the sequential pass below has better locality. */
         if (a->p == R_NilValue) {
-            int limit = a->nr < 8 ? 1 : (a->nr < 64 ? a->nr / 8 : 8);
-            int affected = 0;
-            for (int r = 0; r < a->nr && affected <= limit; ++r)
-                affected += !isfinite(out[r]);
-            if (affected <= limit) {
-                for (int r = 0; r < a->nr; ++r) {
-                    if (isfinite(out[r])) {
-                        if (mean) out[r] /= a->nc;
-                        continue;
-                    }
-                    double sum = 0;
-                    int n = a->nc;
-                    for (int j = 0; j < a->nc; ++j) {
-                        double value = x[r + (R_xlen_t) j * a->nr];
-                        if (isnan(value)) --n;
-                        else sum += value;
-                    }
-                    out[r] = !mean ? sum : (n ? sum / n : empty);
+            for (int r = 0; r < a->nr; ++r) {
+                if (isfinite(out[r])) {
+                    if (mean) out[r] /= a->nc;
+                    continue;
                 }
-                return;
+                double sum = 0;
+                int n = a->nc;
+                for (int j = 0; j < a->nc; ++j) {
+                    double value = x[r + (R_xlen_t) j * a->nr];
+                    if (isnan(value)) --n;
+                    else sum += value;
+                }
+                out[r] = !mean ? sum : (n ? sum / n : empty);
             }
+            return;
         }
+
         int *count = mean ? (int *) R_alloc(a->nr, sizeof(int)) : NULL;
         if (mean) for (int r = 0; r < a->nr; ++r) count[r] = a->nc;
         memset(out, 0, (size_t) a->nr * sizeof(double));
-        if (a->p == R_NilValue) {
-            for (int j = 0; j < a->nc; ++j, x += a->nr) {
-                for (int r = 0; r < a->nr; ++r) {
-                    if (!isnan(x[r])) out[r] += x[r];
-                    else if (mean) --count[r];
-                }
-            }
-        } else {
-            const int *i = INTEGER(a->i);
-            int nnz = (int) XLENGTH(a->i);
-            for (int k = 0; k < nnz; ++k) {
-                if (!isnan(x[k])) out[i[k]] += x[k];
-                else if (mean) --count[i[k]];
-            }
+        const int *i = INTEGER(a->i);
+        int nnz = (int) XLENGTH(a->i);
+        for (int k = 0; k < nnz; ++k) {
+            if (!isnan(x[k])) out[i[k]] += x[k];
+            else if (mean) --count[i[k]];
         }
         if (mean) for (int r = 0; r < a->nr; ++r)
             out[r] = count[r] ? out[r] / count[r] : empty;
@@ -1878,6 +1826,7 @@ static SEXP cpu_reduce(SEXP state, SEXP x, int kind, int remove, SEXP route) {
     }
     SEXP ans = PROTECT(Rf_allocVector(REALSXP, len));
     double *restrict out = REAL(ans);
+    SEXP names = VECTOR_ELT(a.names, kind & 1);
     /* A user may reuse a dense result vector as the values of a CSC
      * matrix. Its original shape has no bearing on the sparse indices. */
     const double *upper = ALTREP(a.data) && a.p == R_NilValue && a.nr == a.nc ?
@@ -1896,41 +1845,45 @@ static SEXP cpu_reduce(SEXP state, SEXP x, int kind, int remove, SEXP route) {
             out[j] = sum + data[j];
             data += len;
         }
-    } else if (!cols && a.p == R_NilValue && a.nr <= 16 && a.nc <= 16) {
-        short_rows(out, data, a.nr, a.nc);
-    } else if (!cols) {
-        memset(out, 0, (size_t) len * sizeof(double));
-        if (a.p == R_NilValue) {
-            for (int j = 0; j < a.nc; ++j) {
-                for (int i = 0; i < a.nr; ++i) out[i] += data[i];
-                data += a.nr;
-            }
-        } else {
-            const int *i = INTEGER(a.i);
-            int nnz = (int) XLENGTH(a.i);
-            /* Load independent indices together. Keep the additions in
-             * order since the same row can occur in adjacent columns. */
-            int k = 0;
-            for (; k <= nnz - 4; k += 4) {
-                unsigned r = i[k], s = i[k+1], t = i[k+2], u = i[k+3];
-                if (r >= (unsigned)len || s >= (unsigned)len ||
-                    t >= (unsigned)len || u >= (unsigned)len) {
-                    UNPROTECT(1);
-                    return R_NilValue;
-                }
-                out[r] += data[k]; out[s] += data[k+1];
-                out[t] += data[k+2]; out[u] += data[k+3];
-            }
-            for (; k < nnz; ++k) {
-                if ((unsigned)i[k] >= (unsigned)len) {
-                    UNPROTECT(1);
-                    return R_NilValue;
-                }
-                out[i[k]] += data[k];
+    } else if (a.p == R_NilValue) {
+        /* A short contiguous sample selects a kernel, never a result.
+         * With few missing entries, correct just the affected margins. */
+        if (remove && XLENGTH(a.data) >= 256) {
+            int missing = 0;
+            for (int i = 0; i < 256; ++i) missing += isnan(data[i]) != 0;
+            if (missing >= 2) {
+                double empty = kind >= 2 ? Rf_asReal(binding(state, s_empty_mean)) : 0;
+                am_dense_sums(out, data, a.nr, a.nc, cols, 1, kind >= 2, empty);
+                goto labels;
             }
         }
-    } else if (a.p == R_NilValue) {
-        column_sums(out, data, a.nr, a.nc);
+        if (!cols && a.nr <= 16 && a.nc <= 16)
+            short_rows(out, data, a.nr, a.nc);
+        else am_dense_sums(out, data, a.nr, a.nc, cols, 0, 0, 0);
+    } else if (!cols) {
+        memset(out, 0, (size_t)len * sizeof(double));
+        const int *i = INTEGER(a.i);
+        int nnz = (int) XLENGTH(a.i);
+        /* Load independent indices together. Keep the additions in
+         * order since the same row can occur in adjacent columns. */
+        int k = 0;
+        for (; k <= nnz - 4; k += 4) {
+            unsigned r = i[k], s = i[k+1], t = i[k+2], u = i[k+3];
+            if (r >= (unsigned)len || s >= (unsigned)len ||
+                t >= (unsigned)len || u >= (unsigned)len) {
+                UNPROTECT(1);
+                return R_NilValue;
+            }
+            out[r] += data[k]; out[s] += data[k+1];
+            out[t] += data[k+2]; out[u] += data[k+3];
+        }
+        for (; k < nnz; ++k) {
+            if ((unsigned)i[k] >= (unsigned)len) {
+                UNPROTECT(1);
+                return R_NilValue;
+            }
+            out[i[k]] += data[k];
+        }
     } else {
         const int *p = INTEGER(a.p);
         for (int j = 0; j < a.nc; ++j) {
@@ -1964,7 +1917,7 @@ static SEXP cpu_reduce(SEXP state, SEXP x, int kind, int remove, SEXP route) {
         if (kind >= 2)
             for (int i = 0; i < len; ++i) out[i] /= count;
     }
-    SEXP names = VECTOR_ELT(a.names, kind & 1);
+labels:
     if (names != R_NilValue) Rf_setAttrib(ans, R_NamesSymbol, names);
     UNPROTECT(1);
     return ans;
@@ -2221,11 +2174,10 @@ static SEXP default_reduce(SEXP x, int kind, SEXP flag) {
     return ans;
 }
 
-SEXP am_explicit_margin(SEXP x, SEXP op, SEXP flag) {
-    if (TYPEOF(op) != INTSXP || XLENGTH(op) != 1 || (unsigned) INTEGER(op)[0] > 3)
-        Rf_error("invalid amatrix margin operation");
-    return default_reduce(x, INTEGER(op)[0], flag);
-}
+SEXP am_na_rowSums(SEXP x, SEXP flag) { return default_reduce(x, 0, flag); }
+SEXP am_na_colSums(SEXP x, SEXP flag) { return default_reduce(x, 1, flag); }
+SEXP am_na_rowMeans(SEXP x, SEXP flag) { return default_reduce(x, 2, flag); }
+SEXP am_na_colMeans(SEXP x, SEXP flag) { return default_reduce(x, 3, flag); }
 
 SEXP am_default_rowSums(SEXP x)  { return default_reduce(x, 0, NULL); }
 SEXP am_default_colSums(SEXP x)  { return default_reduce(x, 1, NULL); }

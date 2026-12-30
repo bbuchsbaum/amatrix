@@ -214,12 +214,12 @@ amatrix_mlx_ewise <- function(lhs, rhs = NULL, op) {
   .Call("amatrix_mlx_ewise_bridge", lhs_mat, rhs_mat, op)
 }
 
-amatrix_mlx_axis_sums <- function(x, axis) {
+amatrix_mlx_axis_sums <- function(x, axis, na.rm = FALSE) {
   x_mat <- as.matrix(x)
   if (!is.double(x_mat)) {
     storage.mode(x_mat) <- "double"
   }
-  .Call("amatrix_mlx_sum_axis_bridge", x_mat, as.integer(axis))
+  .Call(amatrix_mlx_sum_axis_bridge, x_mat, as.integer(axis), na.rm)
 }
 
 .amatrix_mlx_qr_rank_from_r <- function(r_mat) {
@@ -818,19 +818,17 @@ amatrix_mlx_svd <- function(x, nu, nv) {
 }
 
 amatrix_mlx_rowSums_resident <- function(x_key, na.rm = FALSE, dims = 1L) {
-  if (isTRUE(na.rm) || !identical(dims, 1L)) {
+  if (!identical(dims, 1L) && !identical(dims, 1)) {
     return(base::rowSums(amatrix_mlx_resident_materialize(x_key), na.rm = na.rm, dims = dims))
   }
-  .Call("amatrix_mlx_sum_axis_resident_bridge", as.character(x_key), 1L,
-        PACKAGE = "amatrix.mlx")
+  .Call(amatrix_mlx_sum_axis_resident_bridge, as.character(x_key), 1L, na.rm)
 }
 
 amatrix_mlx_colSums_resident <- function(x_key, na.rm = FALSE, dims = 1L) {
-  if (isTRUE(na.rm) || !identical(dims, 1L)) {
+  if (!identical(dims, 1L) && !identical(dims, 1)) {
     return(base::colSums(amatrix_mlx_resident_materialize(x_key), na.rm = na.rm, dims = dims))
   }
-  .Call("amatrix_mlx_sum_axis_resident_bridge", as.character(x_key), 0L,
-        PACKAGE = "amatrix.mlx")
+  .Call(amatrix_mlx_sum_axis_resident_bridge, as.character(x_key), 0L, na.rm)
 }
 
 # Factoring a square system on the host and applying its inverse by GEMM
@@ -929,16 +927,16 @@ amatrix_mlx_broadcast_ewise_resident <- function(lhs_key, v, margin, op, out_key
 }
 
 amatrix_mlx_rowSums_resident_key <- function(x_key, out_key, na.rm = FALSE, dims = 1L) {
-  .Call("amatrix_mlx_sum_axis_resident_key_bridge",
-        as.character(x_key), 1L, as.character(out_key),
-        PACKAGE = "amatrix.mlx")
+  if (!identical(dims, 1L) && !identical(dims, 1)) stop("invalid 'dims'")
+  .Call(amatrix_mlx_sum_axis_resident_key_bridge,
+        as.character(x_key), 1L, as.character(out_key), na.rm)
   invisible(NULL)
 }
 
 amatrix_mlx_colSums_resident_key <- function(x_key, out_key, na.rm = FALSE, dims = 1L) {
-  .Call("amatrix_mlx_sum_axis_resident_key_bridge",
-        as.character(x_key), 0L, as.character(out_key),
-        PACKAGE = "amatrix.mlx")
+  if (!identical(dims, 1L) && !identical(dims, 1)) stop("invalid 'dims'")
+  .Call(amatrix_mlx_sum_axis_resident_key_bridge,
+        as.character(x_key), 0L, as.character(out_key), na.rm)
   invisible(NULL)
 }
 
@@ -1281,16 +1279,16 @@ amatrix_mlx_backend <- function() {
     colargmax_resident = function(x_key) amatrix_mlx_argreduce(x_key, 0L, TRUE),
     colargmin_resident = function(x_key) amatrix_mlx_argreduce(x_key, 0L, FALSE),
     rowSums = function(x, na.rm = FALSE, dims = 1L) {
-      if (isTRUE(na.rm) || !identical(dims, 1L)) {
+      if (!identical(dims, 1L) && !identical(dims, 1)) {
         return(cpu$rowSums(x, na.rm = na.rm, dims = dims))
       }
-      amatrix_mlx_axis_sums(x, axis = 1L)
+      amatrix_mlx_axis_sums(x, axis = 1L, na.rm = na.rm)
     },
     colSums = function(x, na.rm = FALSE, dims = 1L) {
-      if (isTRUE(na.rm) || !identical(dims, 1L)) {
+      if (!identical(dims, 1L) && !identical(dims, 1)) {
         return(cpu$colSums(x, na.rm = na.rm, dims = dims))
       }
-      amatrix_mlx_axis_sums(x, axis = 0L)
+      amatrix_mlx_axis_sums(x, axis = 0L, na.rm = na.rm)
     },
     qr = function(x, ...) {
       amatrix_mlx_qr(x)
@@ -1346,10 +1344,10 @@ amatrix_mlx_backend <- function() {
             as.double(eps), PACKAGE = "amatrix.mlx")
     },
     rowSums_resident_key = function(x_key, out_key, na.rm = FALSE, dims = 1L) {
-      amatrix_mlx_rowSums_resident_key(x_key, out_key)
+      amatrix_mlx_rowSums_resident_key(x_key, out_key, na.rm, dims)
     },
     colSums_resident_key = function(x_key, out_key, na.rm = FALSE, dims = 1L) {
-      amatrix_mlx_colSums_resident_key(x_key, out_key)
+      amatrix_mlx_colSums_resident_key(x_key, out_key, na.rm, dims)
     },
     broadcast_ewise_resident_inplace = function(lhs_key, v, margin, op) {
       amatrix_mlx_broadcast_ewise_resident_inplace(lhs_key, v, margin, op)

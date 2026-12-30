@@ -449,7 +449,8 @@
   force(generic)
   force(route)
   function(x, na.rm = FALSE, ...) {
-    if (!...length() && (missing(na.rm) || inherits(x, c("dgeMatrix", "dgCMatrix")))) {
+    if (nargs() == 1L || (!...length() &&
+        (missing(na.rm) || inherits(x, c("dgeMatrix", "dgCMatrix"))))) {
       value <- .Call(am_matrix_reduce, .amatrix_state, x, kind, na.rm, route)
       if (is.list(value)) {
         input <- .amatrix_matrix_input(x, route)

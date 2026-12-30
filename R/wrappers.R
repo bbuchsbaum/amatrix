@@ -1242,6 +1242,10 @@ am_rowsums <- function(x, na.rm = FALSE, dims = 1L) {
     args = list(na.rm = na.rm, dims = dims),
     fallback = function() Matrix::rowSums(amatrix_materialize_host(x), na.rm = na.rm, dims = dims)
   )
+  # A float NaN alone cannot distinguish a missing input from Inf - Inf.
+  # Resolve ambiguous margins with the installed version of Matrix.
+  if (anyNA(resident) && !isTRUE(na.rm))
+    return(Matrix::rowSums(amatrix_materialize_host(x), na.rm = na.rm, dims = dims))
   if (inherits(x, "aMatrix") && length(resident) == nrow(x)) names(resident) <- x@Dimnames[[1L]]
   resident
 }
@@ -1269,6 +1273,8 @@ am_colsums <- function(x, na.rm = FALSE, dims = 1L) {
     args = list(na.rm = na.rm, dims = dims),
     fallback = function() Matrix::colSums(amatrix_materialize_host(x), na.rm = na.rm, dims = dims)
   )
+  if (anyNA(resident) && !isTRUE(na.rm))
+    return(Matrix::colSums(amatrix_materialize_host(x), na.rm = na.rm, dims = dims))
   if (inherits(x, "aMatrix") && length(resident) == ncol(x)) names(resident) <- x@Dimnames[[2L]]
   resident
 }

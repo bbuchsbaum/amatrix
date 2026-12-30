@@ -62,6 +62,53 @@ test_that("a masked combiner keeps lazy arguments and dynamic lookup", {
   })
 })
 
+test_that("nested summaries resolve each call and operand in evaluation order", {
+  a <- new("dgeMatrix", Dim = c(2L, 2L), x = c(2, -2, 1, -5))
+  b <- a + 3
+  local({
+    here <- environment()
+    # The first sum has already been selected when this promise runs.
+    delayedAssign("x", {
+      assign("sum", function(...) 99, here)
+      assign("x", b, here)
+      a
+    })
+    got <- with_amatrix(keep_classes = TRUE, code = c(
+      total = sum(rowSums(x)), peak = max(abs(colMeans(x))), last = sum(colSums(x))
+    ))
+    expect_identical(got, c(total = base::sum(rowSums(a)), peak = max(abs(colMeans(b))),
+                            last = 99))
+  })
+  local({
+    here <- environment()
+    makeActiveBinding("x", function() {
+      assign("max", function(z) substitute(z), here)
+      a
+    }, here)
+    got <- with_amatrix(keep_classes = TRUE, code = c(
+      total = sum(rowSums(x)), peak = max(abs(colMeans(unbound)))
+    ))
+    expect_identical(got, list(total = sum(rowSums(a)), peak = quote(abs(colMeans(unbound)))))
+  })
+})
+
+test_that("grouped warnings keep the original summary call", {
+  observe <- function(value) {
+    warnings <- list()
+    result <- withCallingHandlers(value, warning = function(w) {
+      warnings[[length(warnings) + 1L]] <<- list(conditionCall(w), conditionMessage(w))
+      invokeRestart("muffleWarning")
+    })
+    list(result, warnings)
+  }
+  a <- new("dgeMatrix", Dim = c(2L, 1L), x = c(-2, -3))
+  b <- new("dgeMatrix", Dim = c(0L, 2L))
+  expect_identical(
+    observe(with_amatrix(keep_classes = TRUE, code = c(sqrt(colMeans(a)), min(rowSums(b))))),
+    observe(c(sqrt(colMeans(a)), min(rowSums(b))))
+  )
+})
+
 test_that("flat result lists preserve partial names, duplicates and ordinary inputs", {
   x <- new("dgeMatrix", Dim = c(2L, 2L), x = c(3, 1, 1, 2),
            Dimnames = list(letters[1:2], LETTERS[1:2]))

@@ -8,6 +8,9 @@
 # define R_ParentEnv(x) ENCLOS(x)
 #endif
 
+static const char *const base_calls[] = {"c", "sum", "min", "max", "abs", "sqrt"};
+#define N_BASE_CALLS (sizeof(base_calls) / sizeof(*base_calls))
+
 /* A closed expression can use a small fresh frame. Never reuse a caller,
  * cache a lookup result, or force a caller's binding while inspecting it.
  * Return NULL before evaluation if we need delayed bindings, a closure
@@ -16,7 +19,8 @@ typedef struct {
     SEXP state, policy, precision, code, parent, local, route;
     SEXP set_policy, set_precision, preferred, inputs;
     const SEXP *symbols, *original;
-    int count, used;
+    int count, used, base_count;
+    SEXP base[N_BASE_CALLS + 1]; /* also list */
     uint64_t mask;
     int refs[64];
     PROTECT_INDEX answer;
@@ -25,8 +29,6 @@ typedef struct {
 static SEXP s_policy, s_precision, s_auto, s_strict, s_fast, s_auto_fast, s_scopes, s_wrap, s_visible;
 static SEXP s_cpu, s_cpu_fast, s_first_fast, s_backends, s_health, s_healthy;
 static SEXP s_simple[7], s_named_inputs, s_probe;
-static const char *const base_calls[] = {"c", "sum", "min", "max", "abs", "sqrt"};
-#define N_BASE_CALLS (sizeof(base_calls) / sizeof(*base_calls))
 static SEXP s_list, s_base[N_BASE_CALLS];
 static SEXP s_loop, s_assign, s_sequence, s_paren, s_colon;
 
@@ -134,7 +136,12 @@ static int collect_scope(am_scope *s, SEXP x, int depth) {
                 while (j < N_BASE_CALLS && s_base[j] != key) ++j;
                 if (j == N_BASE_CALLS) return !call;
             }
-            if (!call || !ordinary_base(s->parent, key)) return 0;
+            if (!call) return 0;
+            /* Check each distinct name during the operator lookup below.
+             * Leave the actual summaries and their arguments to R. */
+            int k = 0;
+            while (k < s->base_count && s->base[k] != key) ++k;
+            if (k == s->base_count) s->base[s->base_count++] = key;
         } else {
             uint64_t bit = UINT64_C(1) << i;
             if (!(s->mask & bit)) {
@@ -154,7 +161,7 @@ static int short_bindings(am_scope *s) {
     uint64_t pending = s->mask;
     for (SEXP env = s->parent; env != R_EmptyEnv; env = R_ParentEnv(env)) {
         if (Rf_isObject(env)) return 0;
-        for (int j = 0; j < s->used; ++j) {
+        for (int j = 0; pending && j < s->used; ++j) {
             int i = s->refs[j];
             uint64_t bit = UINT64_C(1) << i;
             if (!(pending & bit)) continue;
@@ -164,8 +171,11 @@ static int short_bindings(am_scope *s) {
                 (env != R_BaseEnv && !R_IsPackageEnv(env) && !R_IsNamespaceEnv(env)) ||
                 scope_binding(env, key) != s->original[i]) return 0;
             pending &= ~bit;
-            if (!pending) return 1;
         }
+        if (!pending && !s->base_count) return 1;
+        if (env == R_BaseEnv) return !pending;
+        for (int j = 0; j < s->base_count; ++j)
+            if (R_existsVarInFrame(env, s->base[j])) return 0;
     }
     return 0;
 }

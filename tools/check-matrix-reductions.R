@@ -86,3 +86,44 @@ for (i in seq_len(nrow(grid))) for (sample_id in 1:4) {
 stopifnot(count == 36480L)
 message("Matrix ", packageDescription("Matrix")$Version, " matched ", count,
         " dense and sparse reduction comparisons")
+
+# Split independent outputs across workers. Check odd boundaries, counts
+# at the end of a row block, and missing values outside the initial sample.
+bulk <- 0L
+for (shape in list(c(2053L, 129L), c(1027L, 1023L), c(129L, 2053L))) {
+  m <- shape[1L]
+  n <- shape[2L]
+  values <- (seq_len(m * n) %% 257L - 128L) / 128
+  for (pattern in c("finite", "first", "late", "scattered")) {
+    v <- values
+    if (pattern == "first") v[1L] <- NA_real_
+    if (pattern == "late") v[seq.int(m * n %/% 2L, m * n, by = 37L)] <- NaN
+    if (pattern == "scattered") {
+      v[seq.int(1L, m * n, by = 5L)] <- NA_real_
+      v[seq.int(m, m * n, by = m)] <- NaN
+      v[(m * (n - 1L) + 1L):(m * n)] <- NA_real_
+      v[2:3] <- c(Inf, -Inf)
+    }
+    host <- new("dgeMatrix", Dim = shape, x = v,
+                Dimnames = list(as.character(seq_len(m)), as.character(seq_len(n))))
+    wrapped <- adgeMatrix(host, mode = "exact")
+    for (cap in c(1L, 4L)) {
+      options(amatrix.cpu_threads = cap)
+      for (i in seq_along(reference)) {
+        for (remove in if (pattern == "finite") c(FALSE, TRUE) else TRUE) {
+          expected <- reference[[i]](host, na.rm = remove)
+          for (path in names(paths)) {
+            x <- if (path == "ordinary") host else wrapped
+            got <- paths[[path]][[i]](x, na.rm = remove)
+            if (!identical(got, expected))
+              stop(sprintf("%s %s (%d x %d), pattern %s, na.rm = %s, cap %d",
+                           path, names(reference)[i], m, n, pattern, remove, cap))
+            bulk <- bulk + 1L
+          }
+        }
+      }
+    }
+  }
+}
+stopifnot(bulk == 360L)
+message(bulk, " large dense reduction comparisons matched Matrix")
