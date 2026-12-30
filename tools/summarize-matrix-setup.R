@@ -23,13 +23,14 @@ summarize_setup <- function(files, suite, rounds = 7L, single_pass = FALSE) {
     stop("The number of rounds must be a positive integer")
   grid <- grids[[suite]]
   if (single_pass) {
-    if (suite != "margins") stop("--single-pass requires --margins")
+    if (!suite %in% c("margins", "scalars")) stop("--single-pass requires --margins or --scalars")
     grid$series <- "single-pass"
   }
   by <- names(grid)
   grid$round <- seq_len(rounds)
   metrics <- c("Matrix_us", "amatrix_us", "speedup")
   variant <- if (suite == "margins") c("storage", "na_rm", "scope")
+  if (suite == "single") variant <- "settings"
   read_run <- function(i) {
     path <- files[i]
     d <- read.csv(path, stringsAsFactors = FALSE)
@@ -44,13 +45,21 @@ summarize_setup <- function(files, suite, rounds = 7L, single_pass = FALSE) {
       stop("Invalid paired speedup in ", path)
     d$speedup <- ratio
     if (suite == "margins" && !"preferred" %in% names(d)) stop("Missing device in ", path)
-    if (suite == "scalars" && (!all(c("enabled", "calls") %in% names(d)) ||
-        anyNA(d$calls) || any(d$calls != ifelse(startsWith(d$op, "is."), 48L, 512L))))
-      stop("Invalid scalar batch settings in ", path)
+    if (suite == "scalars") {
+      expected <- if (single_pass) 257L else ifelse(startsWith(d$op, "is."), 48L, 512L)
+      if (!all(c("enabled", "calls") %in% names(d)) || anyNA(d$calls) ||
+          any(d$calls != expected) || (!single_pass && "series" %in% names(d) &&
+                                      !all(d$series %in% "repeated")))
+        stop("Invalid scalar batch settings in ", path)
+    }
     d$device <- if (suite == "margins") d$preferred else if ("enabled" %in% names(d)) d$enabled else "cpu"
     if (anyNA(d$device) || !is.character(d$device) || any(!nzchar(d$device)))
       stop("Invalid device in ", path)
     if ("prepared" %in% names(d)) stop("Prepared functions exclude setup in ", path)
+    if (suite == "single") {
+      if (!"settings" %in% names(d)) d$settings <- "default"
+      if (!all(d$settings %in% c("default", "literal"))) stop("Invalid block settings in ", path)
+    }
     if (suite == "margins") {
       # Before these fields were recorded, the only inputs were dense
       # with no explicit removal. Never pool them with another workload.
@@ -70,7 +79,8 @@ summarize_setup <- function(files, suite, rounds = 7L, single_pass = FALSE) {
   runs <- do.call(rbind, lapply(seq_along(files), read_run))
   if (length(unique(runs$device)) != 1L) stop("Cannot combine different devices")
   if (length(variant) && nrow(unique(runs[variant])) != 1L)
-    stop("Cannot combine different reduction settings")
+    stop(if (suite == "single") "Cannot combine different block settings" else
+      "Cannot combine different reduction settings")
   rows <- lapply(split(runs, runs[by], drop = TRUE), function(g) {
     process_speedup <- tapply(g$speedup, g$process, median)
     data.frame(g[1L, c(by, "device", variant)],

@@ -292,9 +292,14 @@ local({
   w@x[1L] <- 8
   stopifnot(h[1L] == 1L)
   stopifnot(identical(with_amatrix(keep_classes = TRUE, code = a %*% b), a %*% b),
+            identical(with_amatrix(policy = "cpu", precision = "strict", wrap = FALSE,
+                                    keep_classes = TRUE, code = a %*% b), a %*% b),
             identical(with_amatrix(keep_classes = TRUE, code = rowSums(a)), rowSums(a)),
             identical(with_amatrix(policy = "cpu", precision = "strict", keep_classes = TRUE,
                                     code = colMeans(a)), colMeans(a)))
+  msg <- tryCatch(with_amatrix(policy = "cpu", wrap = NA, keep_classes = stop("too early"),
+                                code = a), error = conditionMessage)
+  stopifnot(startsWith(msg, "wrap must"))
 })
 message("Direct S4 summaries and single-expression blocks matched Matrix")
 

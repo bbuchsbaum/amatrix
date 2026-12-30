@@ -59,6 +59,16 @@ test_that("setup reports validate pairs and separate devices, processes and bloc
   expect_error(env$summarize_setup(save(transform(inputs, na_rm = TRUE)), "margins", 2),
                "Invalid reduction settings")
   expect_error(env$summarize_setup(save(inputs), "single", 2), "grid")
+  single <- expand.grid(n = c(1, 4, 16, 32), round = 1:2,
+                        op = c("product", "gram", "tgram", "rows", "cols", "row_means", "col_means"))
+  single <- transform(single, Matrix_us = 8, amatrix_us = 4, speedup = 2)
+  literal <- transform(single, settings = "literal")
+  expect_true(all(env$summarize_setup(save(single), "single", 2)$settings == "default"))
+  expect_true(all(env$summarize_setup(save(literal), "single", 2)$settings == "literal"))
+  expect_error(env$summarize_setup(c(save(single), save(literal)), "single", 2),
+               "different block settings")
+  expect_error(env$summarize_setup(save(transform(single, settings = "other")), "single", 2),
+               "Invalid block settings")
   grouped <- expand.grid(n = c(1L, 4L, 16L, 32L),
                          op = c("sums", "margins", "summary", "products", "product_means", "qr"),
                          round = 1:2)
@@ -81,6 +91,12 @@ test_that("setup reports validate pairs and separate devices, processes and bloc
   expect_error(env$summarize_setup(save(scalars[-1L, ]), "scalars", 2), "grid")
   expect_error(env$summarize_setup(save(transform(scalars, calls = 512L)), "scalars", 2),
                "batch settings")
+  once <- transform(scalars, series = "single-pass", calls = 257L)
+  first <- env$summarize_setup(save(once), "scalars", 2, single_pass = TRUE)
+  expect_equal(nrow(first), 105L)
+  expect_true(all(first$series == "single-pass" & first$wins == 2L))
+  expect_error(env$summarize_setup(save(once), "scalars", 2), "batch settings")
+  expect_error(env$summarize_setup(c(save(once), save(scalars)), "scalars", 2, TRUE), "grid")
   expect_error(env$summarize_setup(save(scalars), "margins", 2), "grid")
   withr::local_envvar(AMATRIX_BENCH_ROUNDS = "2")
   files <- c(save(inputs), save(inputs), save(transform(inputs, Matrix_us = 4, speedup = 1)))

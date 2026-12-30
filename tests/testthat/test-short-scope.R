@@ -262,6 +262,23 @@ test_that("nonliteral settings and invalid arguments retain their evaluation ord
                             keep_classes = TRUE, code = x), class = "amatrix_bad_arg")
   expect_error(with_amatrix(policy = stop("too early"), wrap = TRUE, keep_classes = TRUE,
                             code = x), "requires wrap")
+  expect_error(with_amatrix(policy = "cpu", wrap = NA, keep_classes = stop("too early"),
+                            code = stop("unused")), "wrap must")
+  expect_error(with_amatrix(precision = "strict", wrap = stop("wrap first"),
+                            keep_classes = stop("too early"), code = x), "wrap first")
+  history <- character()
+  observed <- with_amatrix(policy = "cpu", precision = "strict",
+                           wrap = { history <- c(history, "wrap"); FALSE },
+                           keep_classes = { history <- c(history, "keep"); TRUE },
+                           code = rowMeans(x))
+  expect_identical(history, c("wrap", "keep"))
+  expect_identical(observed, Matrix::rowMeans(x))
+  check <- function(keep = TRUE) {
+    with_amatrix(policy = "cpu", precision = "strict", wrap = FALSE,
+                 keep_classes = keep, code = colMeans(x))
+  }
+  expect_identical(check(), 2.5)
+  expect_error(check(NA), "keep_classes must")
   expect_identical(list(amatrix_default_policy(), amatrix_default_precision()), saved)
   expect_identical(withVisible(with_amatrix(wrap = TRUE, code = NULL)), withVisible(NULL))
   expect_identical(with_amatrix(keep_classes = TRUE, code = x), x)

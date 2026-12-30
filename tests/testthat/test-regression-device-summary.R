@@ -1,4 +1,4 @@
-# Mote bd-01MB2RBN1XE21TZPZ1QT1BQ9GF. Literal 2 x 3, 8 x 9 and column matrices, no RNG.
+# Mote bd-01MB2RBN1XE21TZPZ1QT1BQ9GF. Literal 2 x 3, 8 x 9, 16 x 16 and column matrices, no RNG.
 # R 4.5.1 aarch64-apple-darwin20 / Matrix 1.7-3. Strict recording
 # backend. Direct S4 calls on deferred, updated and released residents.
 .summary_observe <- function(expr) {
@@ -47,16 +47,18 @@ test_that("warm scalar calls preserve overflow, missing values and mask classes"
 })
 
 test_that("dense repetition and coercion preserve warnings and non-vector argument errors", {
-  h <- new("dgeMatrix", Dim = c(8L, 9L), x = seq_len(72L) + 0.25)
-  x <- adgeMatrix(h, mode = "exact")
-  for (times in list(2L, 3, 0, 1.5, NULL, quote(q), quote(f()), identity, new.env())) {
-    expect_identical(.summary_observe(rep(x, times)), .summary_observe(rep(h, times)))
-  }
-  expect_identical(rep(x, each = 3), rep(h, each = 3))
-  expect_identical(rep(x, length.out = 11L), rep(h, length.out = 11L))
-  for (value in c(-2147483648, -2147483647.9, 2147483647.5, 2147483648, NA, NaN, Inf)) {
-    h@x[2L] <- x@x[2L] <- value
-    expect_identical(.summary_observe(as.integer(x)), .summary_observe(as.integer(h)))
+  for (shape in list(c(8L, 9L), c(16L, 16L))) {
+    h <- new("dgeMatrix", Dim = shape, x = seq_len(prod(shape)) + 0.25)
+    x <- adgeMatrix(h, mode = "exact")
+    for (times in list(2L, 3, 0, 1.5, NULL, quote(q), quote(f()), identity, new.env())) {
+      expect_identical(.summary_observe(rep(x, times)), .summary_observe(rep(h, times)))
+    }
+    expect_identical(rep(x, each = 3), rep(h, each = 3))
+    expect_identical(rep(x, length.out = 11L), rep(h, length.out = 11L))
+    for (value in c(-2147483648, -2147483647.9, 2147483647.5, 2147483648, NA, NaN, Inf)) {
+      h@x[2L] <- x@x[2L] <- value
+      expect_identical(.summary_observe(as.integer(x)), .summary_observe(as.integer(h)))
+    }
   }
 })
 

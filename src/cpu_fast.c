@@ -39,7 +39,7 @@
     F(dpo_prototype) F(dsc_prototype) F(uplo) F(perm) F(lu) F(BunchKaufman) F(modern) \
     F(chol2inv) F(diag) F(dpp_prototype) F(defaults) F(dspMatrix) F(dsyMatrix) \
     F(matrix_methods) F(resolve) F(rowMeans) F(colMeans) F(t) F(dpoMatrix) F(V) \
-    F(sum) F(prod) F(min) F(max) F(range) F(nnzero)
+    F(sum) F(prod) F(min) F(max) F(range) F(nnzero) F(rep)
 
 #define DECLARE(name) static SEXP s_##name;
 AM_SYMBOLS(DECLARE)
@@ -2176,35 +2176,27 @@ SEXP am_summary_data(SEXP x, SEXP op) {
     return a.data;
 }
 
-SEXP am_dense_repeat(SEXP data, SEXP times) {
-    if (TYPEOF(data) != REALSXP || ALTREP(data) || Rf_isObject(data) ||
-        (TYPEOF(times) != INTSXP && TYPEOF(times) != REALSXP) ||
-        XLENGTH(times) != 1 || Rf_isObject(times) || ALTREP(times))
-        return R_NilValue;
-    double copies = Rf_asReal(times);
-    R_xlen_t n = XLENGTH(data);
-    if (!(copies >= 1 && copies <= INT_MAX) || copies != (int)copies ||
-        !n || n > INT_MAX / (int)copies)
-        return R_NilValue;
-    R_xlen_t size = n * (int)copies;
-    SEXP ans = PROTECT(Rf_allocVector(REALSXP, size));
-    double *out = REAL(ans);
-    const double *p = REAL(data);
-    for (R_xlen_t i = 0; i < size; i += n)
-        memcpy(out + i, p, n * sizeof(double));
-    UNPROTECT(1);
-    return ans;
-}
-
 /* Modern Matrix delegates to mean.default. Match its correction pass
  * on finite data and leave its overflow recovery to R. The live method
  * and the argument name have been checked before forcing na.rm. */
-SEXP am_dense_mean(SEXP data, SEXP remove) {
-    int omit = margin_flag(remove);
-    if (omit == NA_LOGICAL || TYPEOF(data) != REALSXP || ALTREP(data))
-        return R_NilValue;
+static SEXP dense_mean(SEXP data, int omit) {
     const double *p = REAL(data);
     R_xlen_t n = XLENGTH(data), count = n;
+#if LDBL_MANT_DIG > DBL_MANT_DIG
+    /* Avoid alternating extended precision arithmetic with NaN tests
+     * in both passes on x87. Compact in order with at most 512 KiB
+     * of scratch. Larger mixed inputs use the streaming loops below. */
+    if (omit && n >= 128 && Rf_asLogical(am_all_finite(data))) omit = 0;
+    if (omit && n >= 128 && n <= 65536) {
+        double *values = (double *) R_alloc(n, sizeof(double));
+        count = 0;
+        for (R_xlen_t i = 0; i < n; ++i)
+            if (!isnan(p[i])) values[count++] = p[i];
+        p = values;
+        n = count;
+        omit = 0;
+    }
+#endif
     long double v = 0, correction = 0;
     if (omit) {
         for (R_xlen_t i = 0; i < n; ++i) {
@@ -2349,8 +2341,8 @@ static margin_slot *last_margin;
 static SEXP margin_refs;
 static unsigned margin_clock;
 
-/* Margins and scalar totals share a single input snapshot. A
- * collision never displaces a recently used snapshot on its own. */
+/* Margins, totals and at most one vector share an input snapshot.
+ * A collision alone never displaces a recently used snapshot. */
 static inline margin_slot *margin_find(SEXP x) {
     uintptr_t key = (uintptr_t)x;
     margin_slot *slot = last_margin;
@@ -2376,7 +2368,8 @@ static inline margin_slot *margin_find(SEXP x) {
 }
 enum {
     M_OWNER, M_VALUES, M_SNAPSHOT, M_GENERATION, M_SESSION,
-    M_DEVICE, M_DRIVER, M_OVERRIDE, M_RESULT, M_SCALAR = M_RESULT + 8, M_SIZE = M_SCALAR + 4
+    M_DEVICE, M_DRIVER, M_OVERRIDE, M_RESULT, M_SCALAR = M_RESULT + 8,
+    M_VECTOR = M_SCALAR + 6, M_SIZE
 };
 
 static void clear_margins(void) {
@@ -2420,10 +2413,14 @@ static inline SEXP margin_read(SEXP state, SEXP x, SEXP ref, int key) {
     return result;
 }
 
+static inline R_xlen_t result_limit(int key) {
+    return key == M_VECTOR ? 2 * MARGIN_CELLS : MARGIN_LENGTH;
+}
+
 static void margin_save(SEXP state, SEXP x, int key,
                         SEXP result, margin_slot *slot) {
     SEXP data = Rf_getAttrib(x, s_x);
-    if (ALTREP(data) || XLENGTH(data) > MARGIN_CELLS || XLENGTH(result) > MARGIN_LENGTH ||
+    if (ALTREP(data) || XLENGTH(data) > MARGIN_CELLS || XLENGTH(result) > result_limit(key) ||
         string_value(Rf_getAttrib(x, R_ClassSymbol)) != cls_dense ||
         Rf_getAttrib(result, R_NamesSymbol) != R_NilValue) return;
     SEXP env = Rf_getAttrib(x, s_finalizer_env);
@@ -2527,7 +2524,7 @@ static inline void margin_update(SEXP state, SEXP x, int key, SEXP ans, margin_s
         slot->admit = -1;
         margin_save(state, x, key, ans, slot);
         UNPROTECT(1);
-    } else if (!slot->admit && slot->ref && XLENGTH(ans) <= MARGIN_LENGTH) {
+    } else if (!slot->admit && slot->ref && XLENGTH(ans) <= result_limit(key)) {
         /* Only extend an unchanged snapshot after the full CPU call. */
         PROTECT(ans);
         SEXP rec = margin_read(state, x, slot->ref, -1);
@@ -2541,6 +2538,128 @@ static inline void margin_update(SEXP state, SEXP x, int key, SEXP ans, margin_s
         }
         UNPROTECT(1);
     }
+}
+
+/* One optional vector per warm input. The result type distinguishes
+ * logical, integer and repeated double values. For whole repetitions
+ * the output length uniquely identifies the repeat count. */
+static SEXP dense_vector(SEXP x, SEXP data, SEXPTYPE type, R_xlen_t size) {
+    R_xlen_t n = XLENGTH(data);
+    margin_slot *slot = n >= 128 && n <= MARGIN_CELLS && size <= 2 * MARGIN_CELLS
+                      ? margin_find(x) : NULL;
+    SEXP state = R_NilValue;
+    if (slot) {
+        state = PROTECT(context_ref ? R_WeakRefKey(context_ref) : R_NilValue);
+        SEXP known = margin_lookup(state, x, M_VECTOR, slot);
+        if (TYPEOF(known) == (int)type && XLENGTH(known) == size) {
+            UNPROTECT(1);
+            return known;
+        }
+    }
+    SEXP ans = PROTECT(Rf_allocVector(type, size));
+    const double *p = REAL(data);
+    if (type == REALSXP) {
+        double *out = REAL(ans);
+        for (R_xlen_t i = 0; i < size; i += n)
+            memcpy(out + i, p, n * sizeof(double));
+    } else if (type == LGLSXP) {
+        int *restrict out = LOGICAL(ans);
+        for (R_xlen_t i = 0; i < n; ++i)
+            out[i] = isnan(p[i]) ? NA_LOGICAL : p[i] != 0;
+    } else {
+        int *restrict out = INTEGER(ans);
+        int invalid = 0;
+        for (R_xlen_t i = 0; i < n; ++i) {
+            double v = p[i];
+            int ok = v > INT_MIN && v < (double)INT_MAX + 1;
+            invalid |= !ok;
+            out[i] = ok ? (int)v : NA_INTEGER;
+        }
+        /* R owns range warnings. Never reuse or suppress one. */
+        if (invalid) {
+            UNPROTECT(slot ? 2 : 1);
+            return Rf_coerceVector(data, INTSXP);
+        }
+    }
+    if (slot) margin_update(state, x, M_VECTOR, ans, slot);
+    UNPROTECT(slot ? 2 : 1);
+    return ans;
+}
+
+/* Check the method and host copy before forcing any of the dots.
+ * Small vectors go straight to base rep. TRUE selects the bulk path,
+ * and NULL defers to Matrix (including a user's replacement method). */
+SEXP am_repeat_input(SEXP x) {
+    SEXP data = am_summary_data(x, s_rep);
+    if (data == R_NilValue || XLENGTH(data) < 256) return data;
+    return Rf_ScalarLogical(TRUE);
+}
+
+SEXP am_dense_repeat(SEXP x, SEXP data, SEXP times) {
+    if (TYPEOF(data) != REALSXP || ALTREP(data) || Rf_isObject(data) ||
+        (TYPEOF(times) != INTSXP && TYPEOF(times) != REALSXP) ||
+        XLENGTH(times) != 1 || Rf_isObject(times) || ALTREP(times) ||
+        Rf_getAttrib(x, s_x) != data)
+        return R_NilValue;
+    double copies = Rf_asReal(times);
+    R_xlen_t n = XLENGTH(data);
+    if (!(copies >= 1 && copies <= INT_MAX) || copies != (int)copies ||
+        !n || n > INT_MAX / (int)copies)
+        return R_NilValue;
+    return dense_vector(x, data, REALSXP, n * (int)copies);
+}
+
+static SEXP ordered_total(SEXP data, int product, int omit) {
+    R_xlen_t n = XLENGTH(data);
+    const double *p = REAL(data);
+    long double v;
+    if (product) {
+        v = 1;
+        if (omit) {
+            for (R_xlen_t i = 0; i < n; ++i) v *= isnan(p[i]) ? 1 : p[i];
+        } else {
+            for (R_xlen_t i = 0; i < n; ++i) v *= p[i];
+        }
+    } else {
+        v = 0;
+        if (omit) {
+            for (R_xlen_t i = 0; i < n; ++i) v += isnan(p[i]) ? 0 : p[i];
+        } else {
+            for (R_xlen_t i = 0; i < n; ++i) v += p[i];
+        }
+    }
+    return fabsl(v) <= DBL_MAX ? Rf_ScalarReal((double)v) : R_NilValue;
+}
+
+/* Reading a snapshot costs more than adding a handful of values.
+ * The corrected mean needs two passes and repays that check sooner. */
+static SEXP dense_total(SEXP x, SEXP data, int kind, int omit) {
+    int index = M_SCALAR + 2 * kind + omit;
+    R_xlen_t n = XLENGTH(data);
+    margin_slot *slot = n >= (kind == 2 ? 128 : 512) && n <= MARGIN_CELLS
+                      ? margin_find(x) : NULL;
+    SEXP state = R_NilValue;
+    if (slot) {
+        state = PROTECT(context_ref ? R_WeakRefKey(context_ref) : R_NilValue);
+        SEXP known = margin_lookup(state, x, index, slot);
+        if (known != R_NilValue) {
+            UNPROTECT(1);
+            return known;
+        }
+    }
+    SEXP ans = kind == 2 ? dense_mean(data, omit) : ordered_total(data, kind, omit);
+    if (slot) {
+        if (ans != R_NilValue) margin_update(state, x, index, ans, slot);
+        UNPROTECT(1);
+    }
+    return ans;
+}
+
+SEXP am_dense_mean(SEXP x, SEXP data, SEXP remove) {
+    int omit = margin_flag(remove);
+    if (omit == NA_LOGICAL || TYPEOF(data) != REALSXP || ALTREP(data) ||
+        Rf_getAttrib(x, s_x) != data) return R_NilValue;
+    return dense_total(x, data, 2, omit);
 }
 
 /* Resolve a current installed method before using general dense data.
@@ -2558,24 +2677,12 @@ SEXP am_dense_summary(SEXP x, SEXP op, SEXP remove) {
     }
     SEXP data = am_summary_data(x, key);
     if (data == R_NilValue) return R_NilValue;
-    if (key == op_logical) return Rf_coerceVector(data, LGLSXP);
     R_xlen_t n = XLENGTH(data);
-    const double *p = REAL(data);
-    if (key == op_integer) {
-        if (n < 32) return Rf_coerceVector(data, INTSXP);
-        SEXP ans = PROTECT(Rf_allocVector(INTSXP, n));
-        int *restrict out = INTEGER(ans);
-        int invalid = 0;
-        for (R_xlen_t i = 0; i < n; ++i) {
-            double v = p[i];
-            int ok = v > INT_MIN && v < (double)INT_MAX + 1;
-            invalid |= !ok;
-            out[i] = ok ? (int)v : NA_INTEGER;
-        }
-        UNPROTECT(1);
-        /* The installed coercion issues range warnings and handles NaNs. */
-        return invalid ? Rf_coerceVector(data, INTSXP) : ans;
+    if (key == op_integer || key == op_logical) {
+        SEXPTYPE type = key == op_integer ? INTSXP : LGLSXP;
+        return n < 32 ? Rf_coerceVector(data, type) : dense_vector(x, data, type, n);
     }
+    const double *p = REAL(data);
     if (key == s_nnzero) {
         if (n > INT_MAX) return R_NilValue;
         int count = 0, missing = 0;
@@ -2585,47 +2692,8 @@ SEXP am_dense_summary(SEXP x, SEXP op, SEXP remove) {
         }
         return Rf_ScalarInteger(missing ? NA_INTEGER : count);
     }
-    if (key == s_sum || key == s_prod) {
-        /* On a tiny vector an ordered total costs less than checking a
-         * snapshot. Admit only larger totals after repeated use. */
-        int index = M_SCALAR + (key == s_prod) + 2 * omit;
-        margin_slot *slot = n >= 512 && n <= MARGIN_CELLS ? margin_find(x) : NULL;
-        SEXP state = R_NilValue;
-        if (slot) {
-            state = PROTECT(context_ref ? R_WeakRefKey(context_ref) : R_NilValue);
-            SEXP cached = margin_lookup(state, x, index, slot);
-            if (cached != R_NilValue) {
-                UNPROTECT(1);
-                return cached;
-            }
-        }
-        long double v;
-        if (key == s_prod) {
-            v = 1;
-            if (omit) {
-                for (R_xlen_t i = 0; i < n; ++i) v *= isnan(p[i]) ? 1 : p[i];
-            } else {
-                for (R_xlen_t i = 0; i < n; ++i) v *= p[i];
-            }
-        } else {
-            v = 0;
-            if (omit) {
-                for (R_xlen_t i = 0; i < n; ++i) v += isnan(p[i]) ? 0 : p[i];
-            } else {
-                for (R_xlen_t i = 0; i < n; ++i) v += p[i];
-            }
-        }
-        if (!(fabsl(v) <= DBL_MAX)) {
-            if (slot) UNPROTECT(1);
-            return R_NilValue;
-        }
-        SEXP ans = Rf_ScalarReal((double) v);
-        if (slot) {
-            margin_update(state, x, index, ans, slot);
-            UNPROTECT(1);
-        }
-        return ans;
-    }
+    if (key == s_sum || key == s_prod)
+        return dense_total(x, data, key == s_prod, omit);
     if (key == s_min || key == s_max || key == s_range) {
         R_xlen_t i = 0;
         if (omit) while (i < n && isnan(p[i])) ++i;

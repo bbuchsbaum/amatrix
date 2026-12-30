@@ -6,11 +6,14 @@
 # Use --blocks to include scope entry and cleanup for short product loops.
 # Use --prepared to define both functions once, then time the same loops.
 # Use --single for one expression, including block setup and cleanup.
+# Add --literal to --single to pass policy and precision on every call.
 # Use --grouped to include block setup in a calculation with several results.
 # Add --auto to --single, --grouped, --blocks or --prepared for the cost of
 # live device selection. On Apple Silicon use Rscript -e 'source(...)'.
 args <- commandArgs(trailingOnly = TRUE)
 auto <- "--auto" %in% args
+literal <- "--literal" %in% args
+if (literal && !"--single" %in% args) stop("Use --literal with --single")
 if (!auto) options(amatrix.optional_backends = FALSE)
 suppressPackageStartupMessages(library(amatrix))
 if (!requireNamespace("bench", quietly = TRUE)) stop("Install bench to run this script")
@@ -153,6 +156,18 @@ measure_single <- function(i) {
     row_means = function(x) with_amatrix(keep_classes = TRUE, code = rowMeans(x)),
     col_means = function(x) with_amatrix(keep_classes = TRUE, code = colMeans(x))
   )
+  if (literal) {
+    # Build the actual literal calls outside the timed loop. Passing
+    # symbols would instead measure the general policy evaluation path.
+    scoped <- lapply(scoped, function(f) {
+      call <- body(f)
+      stopifnot(identical(call[[1L]], quote(with_amatrix)))
+      call$policy <- if (auto) "auto" else "cpu"
+      call$precision <- if (auto) "fast" else "strict"
+      body(f) <- call
+      f
+    })
+  }
   do.call(rbind, lapply(c(1L, 4L, 16L, 32L), function(n) {
     a <- new("dgeMatrix", Dim = c(n, n), x = rnorm(n * n))
     do.call(rbind, lapply(names(scoped), function(op) {
@@ -261,6 +276,7 @@ if ("--inputs" %in% args) {
   measure <- measure_inputs
 }
 results <- do.call(rbind, lapply(1:7, measure))
+if ("--single" %in% args) results$settings <- if (literal) "literal" else "default"
 if ("--prepared" %in% args) results$prepared <- TRUE
 if (auto) results$enabled <- device
 write.csv(results, row.names = FALSE)

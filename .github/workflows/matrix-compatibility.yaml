@@ -250,6 +250,8 @@ jobs:
           Rscript --vanilla tools/benchmark-matrix-setup.R > paired/setup.csv
           Rscript --vanilla tools/benchmark-matrix-setup.R --blocks > paired/blocks.csv
           Rscript --vanilla tools/benchmark-matrix-setup.R --single > paired/single.csv
+          Rscript --vanilla tools/benchmark-matrix-setup.R --single --literal > paired/single-literal.csv
+          Rscript --vanilla tools/summarize-matrix-setup.R --single paired/single-literal.csv
           Rscript --vanilla tools/benchmark-matrix-setup.R --grouped > paired/grouped.csv
           Rscript --vanilla tools/benchmark-matrix-scalars.R > paired/scalars.csv
           Rscript --vanilla tools/summarize-matrix-setup.R --scalars paired/scalars.csv

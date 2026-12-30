@@ -353,10 +353,12 @@ setMethod("as.logical", "adgeMatrix", function(x, ...) {
 })
 
 setMethod("rep", "adgeMatrix", function(x, ...) {
-  data <- .Call(am_summary_data, x, quote(rep))
+  data <- .Call(am_repeat_input, x)
+  if (is.double(data)) return(rep(data, ...))
   if (is.null(data)) return(rep(amatrix_materialize_host(x), ...))
-  if (length(data) >= 64L && nargs() == 2L && is.null(...names()) && !missing(..1)) {
-    value <- .Call(am_dense_repeat, data, ..1)
+  data <- x@x
+  if (nargs() == 2L && is.null(...names()) && !missing(..1)) {
+    value <- .Call(am_dense_repeat, x, data, ..1)
     if (!is.null(value)) return(value)
   }
   rep(data, ...)
@@ -367,10 +369,10 @@ setMethod("mean", "adgeMatrix", function(x, ...) {
   data <- .Call(am_summary_data, x, quote(mean))
   if (is.null(data)) return(Matrix::mean(amatrix_materialize_host(x), ...))
   if (nargs() == 1L) {
-    value <- .Call(am_dense_mean, data, FALSE)
+    value <- .Call(am_dense_mean, x, data, FALSE)
     if (!is.null(value)) return(value)
   } else if (nargs() == 2L && !missing(..1) && identical(...names(), "na.rm")) {
-    value <- .Call(am_dense_mean, data, ..1)
+    value <- .Call(am_dense_mean, x, data, ..1)
     if (!is.null(value)) return(value)
   }
   mean.default(data, ...)

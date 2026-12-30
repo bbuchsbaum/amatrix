@@ -1,4 +1,4 @@
-# Mote bd-01MB2SQ0Z4BKQXQDJJE3E4JMWF. Literal 2 x 2 matrix, no RNG.
+# Mote bd-01MB2SQ0Z4BKQXQDJJE3E4JMWF. Literal 2 x 2 and 16 x 16 matrices, no RNG.
 # R 4.5.1 aarch64-apple-darwin20, Matrix 1.7-3, strict CPU.
 # Direct S4 calls on a cold host, then with the methods already selected.
 test_that("live summary methods see the caller's original arguments", {
@@ -13,6 +13,11 @@ test_that("live summary methods see the caller's original arguments", {
     run <- function(z) list(mean(z), sum(z), anyNA(z), Matrix::nnzero(z),
                             anyNA(z, recursive = FALSE), Matrix::nnzero(z, na.counted = NA))
     for (i in 1:2) stopifnot(identical(run(x), run(h)))
+    large <- adgeMatrix(matrix(0.5, 16L, 16L), mode = "exact")
+    for (i in 1:24) rep(large, 2L)
+    setMethod("rep", "dgeMatrix", function(x, ...) 711L, where = globalenv())
+    for (z in list(h, x, large))
+      stopifnot(identical(rep(z, stop("forced an unused repeat count")), 711L))
     setMethod("mean", "dgeMatrix", function(x, ...) 712L, where = globalenv())
     setMethod("Summary", "dgeMatrix", function(x, ..., na.rm = FALSE) 713L,
               where = globalenv())

@@ -346,12 +346,19 @@ amatrix_set_default_precision <- function(precision) {
 #' @export
 with_amatrix <- function(policy = NULL, precision = NULL, code, wrap = FALSE,
                          keep_classes = FALSE) {
-  # With code and one other argument, at most one switch can have been
-  # supplied. Neither policy nor precision is forced here. A NULL reply
-  # leaves the expression unevaluated.
-  if (nargs() == 2L && !missing(code)) {
-    result <- .Call(am_short_scope, .amatrix_state, wrap, keep_classes,
-                    substitute(code), parent.frame())
+  # If both switches are supplied, leave a computed keep_classes to the
+  # R validators. An invalid wrap must fail before keep_classes is forced.
+  # Pass policy and precision as expressions so precision can still depend
+  # on the newly installed policy when the settings are not literals.
+  if (!missing(code)) {
+    result <- if (nargs() == 2L) {
+      .Call(am_short_scope, .amatrix_state, wrap, keep_classes,
+            substitute(code), parent.frame())
+    } else if (nargs() > 2L) {
+      .Call(am_literal_scope, .amatrix_state, wrap,
+            if (missing(wrap)) keep_classes else substitute(keep_classes),
+            substitute(code), parent.frame(), substitute(policy), substitute(precision))
+    }
     if (!is.null(result)) {
       if (result[[2L]]) return(result[[1L]])
       return(invisible(result[[1L]]))
@@ -368,18 +375,6 @@ with_amatrix <- function(policy = NULL, precision = NULL, code, wrap = FALSE,
     stop("keep_classes must be TRUE or FALSE", call. = FALSE)
   if (keep_classes && wrap)
     stop("keep_classes requires wrap = FALSE", call. = FALSE)
-  # Literal settings need no R callback to evaluate or validate them.
-  # A symbol, promise expression or unfamiliar value falls through, so
-  # that precision can still depend on the newly installed policy.
-  if (nargs() > 2L && (wrap || keep_classes) && !missing(code)) {
-    result <- .Call(am_literal_scope, .amatrix_state, if (is.null(inputs)) wrap else inputs,
-                    keep_classes, substitute(code), parent.frame(),
-                    substitute(policy), substitute(precision))
-    if (!is.null(result)) {
-      if (result[[2L]]) return(result[[1L]])
-      return(invisible(result[[1L]]))
-    }
-  }
   old_policy <- .amatrix_state$default_policy
   old_precision <- .amatrix_state$default_precision
 

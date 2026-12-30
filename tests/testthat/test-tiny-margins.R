@@ -167,6 +167,54 @@ test_that("single cell margins follow the installed Matrix missing-value convent
   }
 })
 
+test_that("warm summaries keep means, integer, logical and repeated results separate", {
+  skip_if(packageVersion("Matrix") < "1.6-5", "uses modern dense vector methods")
+  for (n in c(128L, 512L, 4096L, 4097L)) {
+    vals <- rep_len(c(1.25, 0, -1.25, 0.75), n)
+    h <- new("dgeMatrix", Dim = c(n, 1L), x = vals)
+    x <- adgeMatrix(h, mode = "exact")
+    ops <- list(as.logical, as.integer, function(x) rep(x, 3L), function(x) rep(x, 2),
+                function(x) rep(x, 1L), sum, prod, mean, function(x) mean(x, na.rm = TRUE))
+    for (op in ops) {
+      for (i in 1:24) y <- op(x)
+      expect_identical(y, op(h))
+      y[1L] <- NA
+      expect_identical(op(x), op(h))
+    }
+    for (op in rev(ops)) expect_identical(op(x), op(h))
+    x@x[c(1L, n)] <- h@x[c(1L, n)] <- c(NA_real_, NaN)
+    for (op in ops) expect_identical(op(x), op(h))
+    for (i in 1:24) y <- mean(x, na.rm = TRUE)
+    expect_identical(y, mean(h, na.rm = TRUE))
+    expect_identical(mean(x), mean(h))
+    expect_identical(sum(x, na.rm = TRUE), sum(h, na.rm = TRUE))
+    expect_identical(prod(x, na.rm = TRUE), prod(h, na.rm = TRUE))
+  }
+})
+
+test_that("masked means preserve the order of cancellation and missing values", {
+  for (n in c(127L, 128L, 4097L, 65536L, 65537L)) {
+    for (pattern in list(c(2^54, 1, NA_real_, NaN, -2^54, 0.25),
+                         c(1, Inf, NA_real_, -Inf), c(NA_real_, NaN))) {
+      h <- new("dgeMatrix", Dim = c(n, 1L), x = rep_len(pattern, n))
+      x <- adgeMatrix(h, mode = "exact")
+      expect_identical(mean(x, na.rm = TRUE), mean(h, na.rm = TRUE))
+    }
+  }
+})
+
+test_that("out-of-range conversion still warns on every call after reuse", {
+  skip_if(packageVersion("Matrix") < "1.6-5", "uses modern dense vector methods")
+  h <- new("dgeMatrix", Dim = c(16L, 16L), x = rep(1, 256L))
+  x <- adgeMatrix(h, mode = "exact")
+  for (i in 1:24) as.integer(x)
+  h@x[4L] <- x@x[4L] <- 2^31
+  for (i in 1:24) {
+    expect_warning(actual <- as.integer(x))
+    expect_identical(actual, suppressWarnings(as.integer(h)))
+  }
+})
+
 test_that("omission preserves row order across isolated and widespread non-finite data", {
   for (nr in c(1L, 4L, 16L, 32L, 128L)) {
     for (k in unique(pmin(nr, c(1L, nr %/% 8L + 1L, 8L, 9L, nr)))) {
