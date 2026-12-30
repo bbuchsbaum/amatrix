@@ -16,6 +16,20 @@ test_that("finite checks match R at vector and scan boundaries", {
   }
 })
 
+test_that("finite scans check every exponent, including partial groups", {
+  check <- amatrix:::.amatrix_all_finite
+  finite <- c(0, -0, .Machine$double.xmin, 2^-1074, 1, -1,
+              .Machine$double.xmax, -.Machine$double.xmax)
+  for (n in 7:23) {
+    x <- rep_len(finite, n)
+    expect_true(check(x))
+    for (bad in c(NA_real_, NaN, Inf, -Inf)) {
+      found <- vapply(seq_along(x), function(i) check(replace(x, i, bad)), logical(1))
+      expect_false(any(found))
+    }
+  }
+})
+
 test_that("model and metric validation reads the current payload", {
   check <- amatrix:::.amatrix_model_all_finite
   x <- matrix(seq_len(16384L) / 16384, 128L)

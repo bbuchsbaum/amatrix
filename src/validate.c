@@ -4,6 +4,11 @@
 #include <math.h>
 #include <stdint.h>
 #include <string.h>
+#if defined(__aarch64__) && defined(__ARM_NEON)
+# include <arm_neon.h>
+#elif defined(__x86_64__) && defined(__SSE2__)
+# include <emmintrin.h>
+#endif
 
 #if R_VERSION < R_Version(4, 5, 0)
 # define R_ParentEnv(x) ENCLOS(x)
@@ -98,6 +103,47 @@ SEXP am_scope_matches(SEXP visible, SEXP original) {
     return Rf_ScalarLogical(TRUE);
 }
 
+/* A binary64 value is infinite or NaN (including R's NA) exactly when
+ * all 11 exponent bits are set. Keep only the high word of each double.
+ * The loads allow unaligned input and never do arithmetic on a NaN. */
+#if defined(__aarch64__) && defined(__ARM_NEON)
+static inline uint32x4_t high_words(const double *p) {
+    uint64x2_t a = vreinterpretq_u64_f64(vld1q_f64(p));
+    uint64x2_t b = vreinterpretq_u64_f64(vld1q_f64(p + 2));
+    return vshrn_high_n_u64(vshrn_n_u64(a, 32), b, 32);
+}
+#elif defined(__x86_64__) && defined(__SSE2__)
+static inline __m128i high_words(const double *p) {
+    __m128 a = _mm_castpd_ps(_mm_loadu_pd(p));
+    __m128 b = _mm_castpd_ps(_mm_loadu_pd(p + 2));
+    return _mm_castps_si128(_mm_shuffle_ps(a, b, _MM_SHUFFLE(3, 1, 3, 1)));
+}
+#endif
+
+static inline int finite_region(const double *p, R_xlen_t len) {
+    R_xlen_t i = 0;
+#if defined(__aarch64__) && defined(__ARM_NEON)
+    const uint32x4_t mask = vdupq_n_u32(0x7ff00000);
+    uint32x4_t a = vdupq_n_u32(0), b = a;
+    for (; i + 7 < len; i += 8) {
+        a = vmaxq_u32(a, vandq_u32(high_words(p + i), mask));
+        b = vmaxq_u32(b, vandq_u32(high_words(p + i + 4), mask));
+    }
+    if (vmaxvq_u32(vmaxq_u32(a, b)) == 0x7ff00000) return 0;
+#elif defined(__x86_64__) && defined(__SSE2__)
+    const __m128i mask = _mm_set1_epi32(0x7ff00000);
+    __m128i a = _mm_setzero_si128(), b = a;
+    for (; i + 7 < len; i += 8) {
+        a = _mm_or_si128(a, _mm_cmpeq_epi32(_mm_and_si128(high_words(p + i), mask), mask));
+        b = _mm_or_si128(b, _mm_cmpeq_epi32(_mm_and_si128(high_words(p + i + 4), mask), mask));
+    }
+    if (_mm_movemask_epi8(_mm_or_si128(a, b))) return 0;
+#endif
+    int finite = 1;
+    for (; i < len; ++i) finite &= isfinite(p[i]) != 0;
+    return finite;
+}
+
 /* Check a real payload without allocating a logical vector as large as the
  * input. Never request a writable pointer from a shared matrix or a lazy
  * device result. Read pointerless ALTREP vectors in bounded regions. */
@@ -119,9 +165,7 @@ SEXP am_all_finite(SEXP x) {
             len = count;
             p = region;
         }
-        int finite = 1;
-        for (R_xlen_t i = 0; i < len; ++i) finite &= isfinite(p[i]) != 0;
-        if (!finite) return Rf_ScalarLogical(FALSE);
+        if (!finite_region(p, len)) return Rf_ScalarLogical(FALSE);
         pos += len;
         if (pos < n && (data || pos % 1048576 == 0)) R_CheckUserInterrupt();
     }

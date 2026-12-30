@@ -447,7 +447,13 @@ local({
   singleton <- new("dtpMatrix", Dim = c(1L, 1L), x = 3)
   stopifnot(identical(with_amatrix(keep_classes = TRUE, code = chol2inv(singleton)),
                       Matrix::chol2inv(singleton)))
-  # Do not invoke the reference here. DSPTRF can crash on a NaN pivot.
+  # Check every lane of the guard independently. DSPTRF can crash on
+  # a NaN pivot, so never give a bad packed input to the reference.
+  probe <- rep_len(c(0, -1, .Machine$double.xmax, -.Machine$double.xmax), 19L)
+  finite <- get(".amatrix_all_finite", asNamespace("amatrix"))
+  stopifnot(finite(probe))
+  for (i in seq_along(probe)) for (bad in c(NA_real_, NaN, Inf, -Inf))
+    stopifnot(!finite(replace(probe, i, bad)))
   packed_na <- new("dspMatrix", Dim = c(1L, 1L), x = NA_real_)
   blocked <- observe(with_amatrix(keep_classes = TRUE, code = BunchKaufman(packed_na)))
   stopifnot(is.list(blocked$value), grepl("non-finite", blocked$value$error, fixed = TRUE))
