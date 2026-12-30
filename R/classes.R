@@ -80,6 +80,31 @@ setClass(
 #' generics dispatch through the amatrix backend system rather than
 #' directly to BLAS.
 #'
+#' For direct Matrix factorizations and structural operations such as
+#' \code{lu}, \code{Schur}, \code{forceSymmetric} and \code{pack}, a device-only
+#' result or a matrix modified through a shared handle supplies its current
+#' values to Matrix. Matrix chooses the storage and factor classes. The
+#' \code{qr} and \code{chol} methods retain the backend-aware interface.
+#' Use \code{with_amatrix(keep_classes = TRUE, code = ...)} to request the
+#' installed Matrix classes for those methods as well.
+#'
+#' @aliases forceSymmetric,adgeMatrix,missing-method
+#' @aliases forceSymmetric,adgeMatrix,character-method
+#' @aliases symmpart,adgeMatrix-method
+#' @aliases skewpart,adgeMatrix-method
+#' @aliases pack,adgeMatrix-method
+#' @aliases band,adgeMatrix-method
+#' @aliases triu,adgeMatrix-method
+#' @aliases tril,adgeMatrix-method
+#' @aliases isDiagonal,adgeMatrix-method
+#' @aliases isTriangular,adgeMatrix-method
+#' @aliases rcond,adgeMatrix,character-method
+#' @aliases expm,adgeMatrix-method
+#' @aliases chol2inv,adgeMatrix-method
+#' @aliases lu,adgeMatrix-method
+#' @aliases Schur,adgeMatrix-method
+#' @aliases Schur,adgeMatrix,logical-method
+#' @aliases Schur,adgeMatrix,missing-method
 #' @exportClass adgeMatrix
 #' @seealso \code{\link{adgeMatrix}} for the user-facing constructor,
 #'   \code{\link{adgCMatrix}} for the sparse counterpart

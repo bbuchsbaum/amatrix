@@ -734,6 +734,65 @@ setMethod("determinant", signature(x = "adgeMatrix", logarithm = "logical"),
 setMethod("determinant", signature(x = "adgeMatrix", logarithm = "missing"),
   function(x, logarithm, ...) determinant.adgeMatrix(x, logarithm = TRUE, ...))
 
+# These Matrix methods read @x directly. A deferred result or a write through
+# a shared handle can leave it pointing at a placeholder or an older value.
+# Give Matrix the current dgeMatrix and let the installed methods choose
+# packed storage, pivoting, defaults and return classes.
+setMethod("forceSymmetric", signature(x = "adgeMatrix", uplo = "missing"),
+  function(x, uplo) Matrix::forceSymmetric(amatrix_materialize_host(x)))
+setMethod("forceSymmetric", signature(x = "adgeMatrix", uplo = "character"),
+  function(x, uplo) Matrix::forceSymmetric(amatrix_materialize_host(x), uplo))
+setMethod("symmpart", "adgeMatrix", function(x) Matrix::symmpart(amatrix_materialize_host(x)))
+setMethod("skewpart", "adgeMatrix", function(x) Matrix::skewpart(amatrix_materialize_host(x)))
+setMethod("pack", "adgeMatrix", function(x, ...) Matrix::pack(amatrix_materialize_host(x), ...))
+setMethod("band", "adgeMatrix", function(x, k1, k2, ...) {
+  Matrix::band(amatrix_materialize_host(x), k1, k2, ...)
+})
+setMethod("triu", "adgeMatrix", function(x, k, ...) {
+  Matrix::triu(amatrix_materialize_host(x), k, ...)
+})
+setMethod("tril", "adgeMatrix", function(x, k, ...) {
+  Matrix::tril(amatrix_materialize_host(x), k, ...)
+})
+setMethod("isDiagonal", "adgeMatrix", function(object) {
+  Matrix::isDiagonal(amatrix_materialize_host(object))
+})
+setMethod("isTriangular", "adgeMatrix", function(object, upper, ...) {
+  Matrix::isTriangular(amatrix_materialize_host(object), upper, ...)
+})
+setMethod("rcond", signature(x = "adgeMatrix", norm = "character"),
+  function(x, norm, ...) {
+    # An initial square estimate can populate the input's LU cache.
+    # Matrix's dense method can reuse it on a plain view thereafter.
+    if (!length(x@factors) && x@Dim[1L] == x@Dim[2L] && !.amatrix_host_slot_stale(x)) {
+      tables <- .amatrix_state$factor_methods
+      method <- tables$rcond[["dgeMatrix#character"]]
+      if (is.null(method)) method <- methods::selectMethod(
+        "rcond", c("dgeMatrix", "character"), fdef = Matrix::rcond, doCache = TRUE)
+      if (identical(environment(method), tables$namespace)) return(method(x, norm, ...))
+    }
+    Matrix::rcond(amatrix_materialize_host(x), norm, ...)
+  })
+setMethod("expm", "adgeMatrix", function(x) Matrix::expm(amatrix_materialize_host(x)))
+setMethod("chol2inv", "adgeMatrix", function(x, ...) {
+  Matrix::chol2inv(amatrix_materialize_host(x), ...)
+})
+setMethod("lu", "adgeMatrix", function(x, ...) {
+  # Preserve Matrix's own repeated-factor cache on authoritative inputs.
+  if (!.amatrix_host_slot_stale(x)) {
+    tables <- .amatrix_state$factor_methods
+    method <- tables$lu$dgeMatrix
+    if (is.function(method) && identical(environment(method), tables$namespace))
+      return(method(x, ...))
+  }
+  Matrix::lu(amatrix_materialize_host(x), ...)
+})
+
+.amatrix_dense_schur <- function(x, vectors, ...) {
+  if (missing(vectors)) return(Matrix::Schur(amatrix_materialize_host(x), ...))
+  Matrix::Schur(amatrix_materialize_host(x), vectors, ...)
+}
+
 #' Cholesky factorization for adgeMatrix
 #'
 #' Compute the Cholesky factor of a symmetric positive-definite

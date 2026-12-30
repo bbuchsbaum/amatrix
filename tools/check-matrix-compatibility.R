@@ -997,6 +997,28 @@ if (.Platform$OS.type == "windows") local({
   message("Windows cache location changes honored")
 })
 
+# A matrix changed through a shared device handle can hold a valid
+# downloaded copy in its environment and obsolete finite slots. Reproduce
+# that state on CPU without needing a local accelerator.
+local({
+  control <- new("dgeMatrix", Dim = c(2L, 2L), x = c(3, 1, 1, 2))
+  x <- adgeMatrix(as.matrix(control) / 2, mode = "exact")
+  current <- x@finalizer_env
+  current$host_deferred <- TRUE
+  current$host_x <- control
+  observe <- function(f, v) tryCatch(f(v), error = conditionMessage)
+  for (f in list(lu, Schur, function(x) Schur(x, FALSE), Cholesky, chol2inv,
+                 expm, rcond, forceSymmetric, function(x) forceSymmetric(x, "L"),
+                 symmpart, skewpart, function(x) pack(x, symmetric = TRUE),
+                 triu, function(x) tril(x, -1L), function(x) band(x, -1L, 0L))) {
+    actual <- observe(f, x)
+    expected <- observe(f, control)
+    stopifnot(identical(class(actual), class(expected)),
+              isTRUE(all.equal(actual, expected, tolerance = 1e-10)))
+  }
+})
+message("Direct Matrix factors and structured inputs used current host data")
+
 # This worker exits immediately afterwards. Do not leave replacement
 # methods in an interactive session or a subsequent compatibility check.
 local({
@@ -1008,6 +1030,9 @@ local({
   })
   invisible(f(h))
   invisible(f(s))
+  wrapped <- adgeMatrix(h, mode = "exact")
+  invisible(Matrix::lu(wrapped))
+  invisible(Matrix::Schur(wrapped))
   symmetric <- Matrix::forceSymmetric(s)
   factorize <- with_amatrix(keep_classes = TRUE, code = function(A) Cholesky(A))
   invisible(factorize(symmetric))
@@ -1085,6 +1110,11 @@ local({
     stopifnot(identical(extra(x), list(Matrix::chol2inv(x), Matrix::BunchKaufman(x),
                                       Matrix::Schur(x), Matrix::Cholesky(x))),
               identical(extra(x), list(104L, 105L, 106L, 107L)))
+    if (cls == "dgeMatrix") {
+      stopifnot(identical(Matrix::lu(wrapped), 102L),
+                identical(Matrix::chol2inv(wrapped), 104L),
+                identical(Matrix::Schur(wrapped), 106L))
+    }
   }
 })
 message("Retained functions observed live QR, LU, Cholesky, BunchKaufman and Schur methods")

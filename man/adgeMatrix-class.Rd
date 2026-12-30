@@ -3,6 +3,23 @@
 \docType{class}
 \name{adgeMatrix-class}
 \alias{adgeMatrix-class}
+\alias{forceSymmetric,adgeMatrix,missing-method}
+\alias{forceSymmetric,adgeMatrix,character-method}
+\alias{symmpart,adgeMatrix-method}
+\alias{skewpart,adgeMatrix-method}
+\alias{pack,adgeMatrix-method}
+\alias{band,adgeMatrix-method}
+\alias{triu,adgeMatrix-method}
+\alias{tril,adgeMatrix-method}
+\alias{isDiagonal,adgeMatrix-method}
+\alias{isTriangular,adgeMatrix-method}
+\alias{rcond,adgeMatrix,character-method}
+\alias{expm,adgeMatrix-method}
+\alias{chol2inv,adgeMatrix-method}
+\alias{lu,adgeMatrix-method}
+\alias{Schur,adgeMatrix-method}
+\alias{Schur,adgeMatrix,logical-method}
+\alias{Schur,adgeMatrix,missing-method}
 \title{Dense general matrix with backend-dispatch metadata}
 \description{
 \code{adgeMatrix} extends both \code{aMatrix} and
@@ -10,6 +27,15 @@
 column-major dense double-precision matrix. All arithmetic
 generics dispatch through the amatrix backend system rather than
 directly to BLAS.
+}
+\details{
+For direct Matrix factorizations and structural operations such as
+\code{lu}, \code{Schur}, \code{forceSymmetric} and \code{pack}, a device-only
+result or a matrix modified through a shared handle supplies its current
+values to Matrix. Matrix chooses the storage and factor classes. The
+\code{qr} and \code{chol} methods retain the backend-aware interface.
+Use \code{with_amatrix(keep_classes = TRUE, code = ...)} to request the
+installed Matrix classes for those methods as well.
 }
 \seealso{
 \code{\link{adgeMatrix}} for the user-facing constructor,

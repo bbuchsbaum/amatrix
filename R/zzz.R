@@ -369,11 +369,22 @@
   if (".__T__qr.X:base" %in% keys) {
     methods::setMethod("qr.X", "amQR", .amatrix_qr_X, where = ns)
   }
+  # Matrix 1.5 dispatches Schur on both arguments. Later releases
+  # dispatch on x alone. Register against the running generic.
+  if ("vectors" %in% Matrix::Schur@signature) {
+    for (sig in c("logical", "missing")) {
+      methods::setMethod("Schur", c(x = "adgeMatrix", vectors = sig),
+                         .amatrix_dense_schur, where = ns)
+    }
+  } else {
+    methods::setMethod("Schur", "adgeMatrix", .amatrix_dense_schur, where = ns)
+  }
   .amatrix_state$sparse_qr <- methods::selectMethod("qr", "dgCMatrix", fdef = Matrix::qr)
   # The generics update these environments when methods are added or
   # reset. Multi-argument signatures on older releases need full dispatch.
   factors <- new.env(hash = FALSE, parent = emptyenv())
   factors$namespace <- asNamespace("Matrix")
+  factors$rcond <- methods::getMethodsForDispatch(Matrix::rcond, inherited = TRUE)
   for (op in c("qr", "chol", "Cholesky", "chol2inv", "lu", "BunchKaufman", "Schur", "triu")) {
     generic <- getExportedValue("Matrix", op)
     if (is(generic, "genericFunction") && length(generic@signature) == 1L)
