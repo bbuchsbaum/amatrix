@@ -118,6 +118,11 @@ stopifnot(identical(class(out[[1L]]), class(Matrix::qr(A))),
           identical(out[[2L]], Matrix::qr.R(Matrix::qr(A))))
 ```
 
+Use finite entries for packed symmetric matrices. Inside a
+`keep_classes = TRUE` block, the default `BunchKaufman()` method rejects
+non-finite entries before they reach LAPACK. Some builds can crash on a
+NaN pivot. Calling `Matrix::BunchKaufman()` directly bypasses this check.
+
 For repeated calls, define the function inside the block once. Its
 unqualified operators keep using the block's settings when you call it
 later. The function accepts ordinary Matrix objects.

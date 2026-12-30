@@ -314,8 +314,11 @@ amatrix_set_default_precision <- function(precision) {
 #'   MLX can also reuse this result for arithmetic and summaries.
 #'   Reading the values, editing the data or changing dimensions ends this
 #'   reuse. Set \code{options(amatrix.defer_host = FALSE)} for eager reads.
-#'   Constructors, specialized matrices and explicitly qualified functions
-#'   retain their usual behavior. Use \code{wrap = FALSE} (the default).
+#'   The default \code{BunchKaufman} method on a packed symmetric matrix
+#'   requires finite entries in this scope. Some LAPACK builds can crash on
+#'   a non-finite pivot. A qualified \code{Matrix::BunchKaufman} call bypasses
+#'   this check. Constructors and explicitly qualified functions retain their
+#'   usual behavior. Use \code{wrap = FALSE} (the default).
 #'   Assignments are local to the block. Functions defined elsewhere
 #'   keep their own lexical scope.
 #'
