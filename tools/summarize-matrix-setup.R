@@ -1,7 +1,7 @@
 #!/usr/bin/env Rscript
 # Summarize independent repetitions of one setup or reduction benchmark.
 # For example, Rscript tools/summarize-matrix-setup.R --single run{1,2,3}.csv
-summarize_setup <- function(files, suite, rounds = 7L) {
+summarize_setup <- function(files, suite, rounds = 7L, single_pass = FALSE) {
   grids <- list(
     single = list(n = c(1L, 4L, 16L, 32L),
                   op = c("product", "gram", "tgram", "rows", "cols", "row_means", "col_means")),
@@ -17,6 +17,10 @@ summarize_setup <- function(files, suite, rounds = 7L) {
   if (!is.finite(rounds) || rounds < 1 || rounds != floor(rounds))
     stop("The number of rounds must be a positive integer")
   grid <- grids[[suite]]
+  if (single_pass) {
+    if (suite != "margins") stop("--single-pass requires --margins")
+    grid$series <- "single-pass"
+  }
   by <- names(grid)
   grid$round <- seq_len(rounds)
   metrics <- c("Matrix_us", "amatrix_us", "speedup")
@@ -75,11 +79,11 @@ summarize_setup <- function(files, suite, rounds = 7L) {
 if (sys.nframe() == 0L) {
   args <- commandArgs(trailingOnly = TRUE)
   flags <- startsWith(args, "--")
-  suite <- args[flags & !args %in% c("--require-faster", "--require-every-process")]
+  suite <- args[flags & !args %in% c("--require-faster", "--require-every-process", "--single-pass")]
   if (length(suite) != 1L || !suite %in% c("--single", "--grouped", "--blocks", "--margins") || all(flags))
-    stop("Usage: summarize-matrix-setup.R --single|--grouped|--blocks|--margins [--require-faster] [--require-every-process] run1.csv [run2.csv ...]")
+    stop("Usage: summarize-matrix-setup.R --single|--grouped|--blocks|--margins [--single-pass] [--require-faster] [--require-every-process] run1.csv [run2.csv ...]")
   rounds <- if (suite == "--margins") as.numeric(Sys.getenv("AMATRIX_BENCH_ROUNDS", "7")) else 7L
-  d <- summarize_setup(args[!flags], substring(suite, 3), rounds)
+  d <- summarize_setup(args[!flags], substring(suite, 3), rounds, "--single-pass" %in% args)
   write.csv(d, row.names = FALSE)
   message(sprintf(paste("amatrix was faster than Matrix in %d/%d cases (%s, %s).",
                         "Median %.3fx, minimum %.3fx. %d/%d rounds won."),

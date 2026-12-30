@@ -1018,6 +1018,13 @@ local({
   invisible(invert(triangle))
   setMethod("chol2inv", "dtrMatrix", function(x, ...) 109L, where = globalenv())
   stopifnot(identical(invert(triangle), 109L))
+  setClass("schurNumeric", contains = "numeric", where = globalenv())
+  setMethod("dim<-", "schurNumeric", function(x, value) stop("unexpected dim replacement"),
+            where = globalenv())
+  classed <- new("dgeMatrix", Dim = h@Dim, x = new("schurNumeric", h@x))
+  expected <- Matrix::Schur(classed)
+  stopifnot(validObject(classed),
+            identical(with_amatrix(keep_classes = TRUE, code = Schur(classed)), expected))
   factor_packed <- with_amatrix(keep_classes = TRUE, code = function(x, ...) BunchKaufman(x, ...))
   packed <- Matrix::pack(Matrix::forceSymmetric(h))
   invisible(factor_packed(packed))
@@ -1047,6 +1054,14 @@ local({
       new("dtrMatrix", Dim = from@Dim, x = rep(42, prod(from@Dim)))
     }, where = globalenv())
     stopifnot(identical(upper(dense), Matrix::chol(dense)), upper(dense)@x[1L] == 42)
+  }
+  if (packageVersion("Matrix") >= "1.6-0") {
+    decompose <- with_amatrix(keep_classes = TRUE, code = function(x) Schur(x))
+    invisible(decompose(h))
+    setMethod("triu", "matrix", function(x, k = 0, ...) stop("custom triu"),
+              where = globalenv())
+    stopifnot(identical(tryCatch(decompose(h), error = conditionMessage),
+                        tryCatch(Matrix::Schur(h), error = conditionMessage)))
   }
   local({
     qr.dgeMatrix <- function(x, ...) 101L

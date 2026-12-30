@@ -349,9 +349,15 @@
   empty <- list(NULL, NULL)
   if (cls == "dgeMatrix") {
     decompose <- tables$Schur$matrix
-    if (!is.function(decompose) || !identical(environment(decompose), tables$namespace) ||
-        !all(is.finite(range(x@x)))) return(method(x))
+    # Reshaping a numeric subclass can dispatch its own dim<- method.
+    # Leave that payload and any non-finite diagnostics to Matrix.
     a <- x@x
+    # The real form normally calls triu(matrix). A replacement may
+    # change the class, issue diagnostics or decline the conversion.
+    trim <- tables$triu$matrix
+    if (!is.function(trim) || !identical(environment(trim), tables$namespace) ||
+        !is.function(decompose) || !identical(environment(decompose), tables$namespace) ||
+        is.object(a) || !is.double(a) || !.Call(am_all_finite, a)) return(method(x))
     dim(a) <- shape
     dec <- decompose(a)
     values <- dec$EValues

@@ -374,7 +374,7 @@
   # reset. Multi-argument signatures on older releases need full dispatch.
   factors <- new.env(hash = FALSE, parent = emptyenv())
   factors$namespace <- asNamespace("Matrix")
-  for (op in c("qr", "chol", "Cholesky", "chol2inv", "lu", "BunchKaufman", "Schur")) {
+  for (op in c("qr", "chol", "Cholesky", "chol2inv", "lu", "BunchKaufman", "Schur", "triu")) {
     generic <- getExportedValue("Matrix", op)
     if (is(generic, "genericFunction") && length(generic@signature) == 1L)
       factors[[op]] <- methods::getMethodsForDispatch(generic, inherited = TRUE)
