@@ -257,8 +257,14 @@ jobs:
             args=()
             if [[ $suite == *-sparse* ]]; then args+=(--sparse); fi
             if [[ $suite == *-na ]]; then args+=(--na-rm); fi
-            Rscript --vanilla tools/benchmark-matrix-margins.R "${args[@]}" > "paired/$suite.csv"
-            Rscript --vanilla tools/summarize-matrix-setup.R --margins "paired/$suite.csv"
+            for scope in s4 scoped matrix; do
+              extra=()
+              name=$suite
+              if [ "$scope" = scoped ]; then extra=(--scoped); name=$suite-scoped; fi
+              if [ "$scope" = matrix ]; then extra=(--keep-classes); name=$suite-matrix; fi
+              Rscript --vanilla tools/benchmark-matrix-margins.R "${args[@]}" "${extra[@]}" > "paired/$name.csv"
+              Rscript --vanilla tools/summarize-matrix-setup.R --margins "paired/$name.csv"
+            done
           done
           Rscript --vanilla tools/benchmark-matrix-short-products.R > paired/short-products.csv
           Rscript --vanilla tools/benchmark-matrix-mixed.R > paired/mixed.csv

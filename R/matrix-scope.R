@@ -385,7 +385,9 @@
 # A non-finite pivot can crash DSPTRF before it reports a singularity.
 # Check only the installed packed method. A user method may handle NAs.
 .amatrix_checked_bk_input <- function(x) {
-  if (isS4(x) && is(x, "dspMatrix") && any(!is.finite(x@x))) {
+  # LAPACK reads the doubles even when the slot is a numeric subclass
+  # with its own is.finite method. Scan without allocating a packed mask.
+  if (isS4(x) && is(x, "dspMatrix") && is.double(x@x) && !.Call(am_all_finite, x@x)) {
     m <- methods::selectMethod("BunchKaufman", class(x)[1L],
                                fdef = Matrix::BunchKaufman, optional = TRUE)
     if (is.function(m) && identical(environment(m), .amatrix_state$factor_methods$namespace))
@@ -449,16 +451,19 @@
   force(generic)
   force(route)
   function(x, na.rm = FALSE, ...) {
-    if (nargs() == 1L || (!...length() &&
-        (missing(na.rm) || inherits(x, c("dgeMatrix", "dgCMatrix"))))) {
-      value <- .Call(am_matrix_reduce, .amatrix_state, x, kind, na.rm, route)
-      if (is.list(value)) {
-        input <- .amatrix_matrix_input(x, route)
-        on.exit(amatrix_release_resident(input))
-        return(generic(input, na.rm = na.rm))
-      }
-      if (!is.null(value)) return(value)
+    if (nargs() == 1L) {
+      value <- .Call(am_matrix_reduce, .amatrix_state, x, kind, NULL, route)
+    } else if (!...length()) {
+      # A live S4 method may never force na.rm. Pass the frame until
+      # dispatch has selected an ordinary Matrix method.
+      value <- .Call(am_matrix_reduce, .amatrix_state, x, kind, environment(), route)
+    } else value <- NULL
+    if (is.list(value)) {
+      input <- .amatrix_matrix_input(x, route)
+      on.exit(amatrix_release_resident(input))
+      return(generic(input, na.rm = na.rm))
     }
+    if (!is.null(value)) return(value)
     x <- .amatrix_plain_factor(x)
     if (missing(na.rm)) generic(x, ...) else generic(x, na.rm = na.rm, ...)
   }

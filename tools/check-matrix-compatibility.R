@@ -170,6 +170,12 @@ if (identical(packages, "Matrix")) {
     y <- NULL
     stopifnot(identical(f(x), as.list(201:206)), calls == 4L,
               identical(with_amatrix(keep_classes = TRUE, code = tcrossprod(x, y)), 207L))
+    lazy <- with_amatrix(keep_classes = TRUE, code = function(z) {
+      rowSums(z, na.rm = stop("unused flag"))
+    })
+    stopifnot(identical(lazy(x), 202L),
+              identical(with_amatrix(keep_classes = TRUE, code =
+                rowSums(x, na.rm = stop("unused flag"))), 202L), calls == 6L)
   })
   message("Cold and prepared scopes observed live Matrix operators")
 }
@@ -1015,6 +1021,19 @@ local({
   factor_packed <- with_amatrix(keep_classes = TRUE, code = function(x, ...) BunchKaufman(x, ...))
   packed <- Matrix::pack(Matrix::forceSymmetric(h))
   invisible(factor_packed(packed))
+  # Check only the guard with non-finite storage. A numeric subclass can
+  # redefine is.finite even though DSPTRF always reads the raw doubles.
+  setClass("packedNumeric", contains = "numeric", where = globalenv())
+  setMethod("is.finite", "packedNumeric", function(x) rep(TRUE, length(x)),
+            where = globalenv())
+  guard <- get(".amatrix_checked_bk_input", asNamespace("amatrix"))
+  hidden <- new("packedNumeric", c(4, NaN, 4))
+  for (cls in c("dspMatrix", "dppMatrix")) {
+    obj <- new(cls, Dim = c(2L, 2L), x = hidden)
+    stopifnot(validObject(obj), all(is.finite(obj@x)),
+              tryCatch({ guard(obj); FALSE }, error = function(e)
+                grepl("non-finite", conditionMessage(e), fixed = TRUE)))
+  }
   setMethod("BunchKaufman", "dspMatrix", function(x, ...) 110L, where = globalenv())
   stopifnot(identical(factor_packed(packed), 110L))
   packed@x[1L] <- NA_real_

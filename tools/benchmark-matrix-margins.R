@@ -1,20 +1,57 @@
 #!/usr/bin/env Rscript
-# Compare direct S4 calls on one matrix and on a stream of 32 distinct
-# matrices. Give both packages the same loop, data, and number of calls.
-# --sparse uses compressed column storage. --na-rm places one missing
-# entry in each input and times the explicit na.rm = TRUE call.
-# The --auto run permits a real device. Use a fresh process and Rscript -e
-# 'source("tools/benchmark-matrix-margins.R")' --auto on Apple Silicon.
+# Compare one matrix with a stream of 32 distinct inputs. The default
+# uses direct S4 calls. --keep-classes and --scoped retain the operators
+# from one block, excluding setup. --sparse uses compressed columns.
+# --na-rm puts one missing value in each input and passes na.rm = TRUE.
+# Use Rscript -e 'source("tools/benchmark-matrix-margins.R")' --auto
+# in a fresh process on Apple Silicon.
 suppressPackageStartupMessages(library(amatrix))
 if (!requireNamespace("bench", quietly = TRUE)) stop("Install bench to run this script")
 args <- commandArgs(trailingOnly = TRUE)
 auto <- "--auto" %in% args
 sparse <- "--sparse" %in% args
 drop_na <- "--na-rm" %in% args
-if (auto) amatrix_use_gpu(quiet = TRUE)
+keep <- "--keep-classes" %in% args
+scoped <- "--scoped" %in% args
+if (keep && scoped) stop("Choose one type of block")
+device <- if (auto) amatrix_use_gpu(quiet = TRUE) else "cpu"
+if (identical(device, FALSE)) stop("No accelerator enabled")
 rounds <- as.integer(Sys.getenv("AMATRIX_BENCH_ROUNDS", "7"))
 stopifnot(rounds > 0L)
 set.seed(322L)
+
+reference <- list(rowSums = rowSums, colSums = colSums, rowMeans = rowMeans, colMeans = colMeans)
+candidate <- if (keep) {
+  with_amatrix(keep_classes = TRUE, code = list(rowSums, colSums, rowMeans, colMeans))
+} else if (scoped) {
+  with_amatrix(wrap = TRUE, code = list(rowSums, colSums, rowMeans, colMeans))
+} else reference
+if (keep || scoped) stopifnot(!any(mapply(identical, reference, candidate)))
+
+# Give both sides the same loop and number of calls. Choose the function
+# before timing so neither side pays a per-call branch inside the loop.
+runner <- function(fun, count) {
+  force(fun)
+  if (is.na(count)) {
+    if (drop_na) function(x) fun(x, na.rm = TRUE) else function(x) fun(x)
+  } else if (count == 1L) {
+    if (drop_na) function(batch) {
+      for (x in batch) answer <- fun(x, na.rm = TRUE)
+      answer
+    } else function(batch) {
+      for (x in batch) answer <- fun(x)
+      answer
+    }
+  } else {
+    if (drop_na) function(batch) {
+      for (x in batch) for (i in seq_len(count)) answer <- fun(x, na.rm = TRUE)
+      answer
+    } else function(batch) {
+      for (x in batch) for (i in seq_len(count)) answer <- fun(x)
+      answer
+    }
+  }
+}
 
 measure <- function(n) {
   ordinary <- lapply(seq_len(32L), function(i) {
@@ -24,53 +61,39 @@ measure <- function(n) {
     a <- new("dgeMatrix", Dim = c(n, n), x = v)
     if (sparse) as(a, "CsparseMatrix") else a
   })
-  wrapped <- lapply(ordinary, if (sparse) adgCMatrix else adgeMatrix,
-                    mode = if (auto) "fast" else "exact")
-  functions <- list(rowSums = rowSums, colSums = colSums, rowMeans = rowMeans, colMeans = colMeans)
-  do.call(rbind, lapply(names(functions), function(op) {
-    fun <- functions[[op]]
-    # Create the measured function once. Neither side pays a per-call
-    # branch to select the case, even inside the changing-input loop.
-    one <- if (drop_na) function(x) fun(x, na.rm = TRUE) else function(x) fun(x)
+  inputs <- if (keep) ordinary else lapply(ordinary, if (sparse) adgCMatrix else adgeMatrix,
+                                           mode = if (auto) "fast" else "exact")
+  preferred <- if (keep) device else inputs[[1L]]@preferred_backend
+  scope <- if (keep) "matrix" else if (scoped) "scoped" else "s4"
+  do.call(rbind, lapply(seq_along(reference), function(k) {
+    op <- names(reference)[k]
+    ref <- runner(reference[[k]], NA_integer_)
+    alt <- runner(candidate[[k]], NA_integer_)
     for (j in seq_along(ordinary)) {
-      stopifnot(isTRUE(all.equal(one(ordinary[[j]]), one(wrapped[[j]]),
-                                 tolerance = if (auto) 1e-4 else 1e-10)))
+      expected <- ref(ordinary[[j]])
+      actual <- alt(inputs[[j]])
+      stopifnot(identical(class(actual), class(expected)),
+                isTRUE(all.equal(expected, actual, tolerance = if (auto) 1e-4 else 1e-10)))
     }
     # A batch always crosses input boundaries, including between iterations.
     do.call(rbind, lapply(c(1L, 2L, 8L, 32L, NA_integer_), function(count) {
-      run <- if (is.na(count)) {
-        one
-      } else if (count == 1L) {
-        if (drop_na) function(batch) {
-          for (x in batch) answer <- fun(x, na.rm = TRUE)
-          answer
-        } else function(batch) {
-          for (x in batch) answer <- fun(x)
-          answer
-        }
-      } else {
-        if (drop_na) function(batch) {
-          for (x in batch) for (i in seq_len(count)) answer <- fun(x, na.rm = TRUE)
-          answer
-        } else function(batch) {
-          for (x in batch) for (i in seq_len(count)) answer <- fun(x)
-          answer
-        }
-      }
       a <- if (is.na(count)) ordinary[[1L]] else ordinary
-      b <- if (is.na(count)) wrapped[[1L]] else wrapped
+      b <- if (is.na(count)) inputs[[1L]] else inputs
       calls <- if (is.na(count)) 1L else length(a) * count
-      stopifnot(isTRUE(all.equal(run(a), run(b), tolerance = if (auto) 1e-4 else 1e-10)))
+      native <- runner(reference[[k]], count)
+      block <- runner(candidate[[k]], count)
+      stopifnot(isTRUE(all.equal(native(a), block(b), tolerance = if (auto) 1e-4 else 1e-10)))
       do.call(rbind, lapply(seq_len(rounds), function(round) {
         first <- if (round %% 2L) a else b
         second <- if (round %% 2L) b else a
-        timing <- bench::mark(run(first), run(second), iterations = max(3L, 512L %/% calls),
+        f <- if (round %% 2L) native else block
+        g <- if (round %% 2L) block else native
+        timing <- bench::mark(f(first), g(second), iterations = max(3L, 512L %/% calls),
                               check = FALSE)
         us <- as.numeric(timing$median) * 1e6 / calls
         if (!(round %% 2L)) us <- rev(us)
-        data.frame(n, op, preferred = wrapped[[1L]]@preferred_backend,
-                   storage = if (sparse) "sparse" else "dense", na_rm = drop_na,
-                   round, series = if (is.na(count)) "repeated" else as.character(count),
+        data.frame(n, op, preferred, scope, storage = if (sparse) "sparse" else "dense",
+                   na_rm = drop_na, round, series = if (is.na(count)) "repeated" else as.character(count),
                    Matrix_us = us[1L], amatrix_us = us[2L], speedup = us[1L] / us[2L])
       }))
     }))

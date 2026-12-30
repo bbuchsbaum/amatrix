@@ -39,7 +39,7 @@ SEXP am_transpose_data(SEXP data, SEXP dim, SEXP pool);
 int am_untranspose(am_view *v);
 SEXP am_matrix_arith(SEXP state, SEXP x, SEXP y, SEXP op, SEXP route);
 SEXP am_matrix_simple(SEXP state, SEXP x, SEXP y, int kind, SEXP route);
-SEXP am_matrix_reduce(SEXP state, SEXP x, SEXP op, SEXP remove, SEXP route);
+SEXP am_matrix_reduce(SEXP state, SEXP x, SEXP op, SEXP frame, SEXP route);
 SEXP am_matrix_upper(SEXP state, SEXP x);
 SEXP am_matrix_read(SEXP state, SEXP x);
 SEXP am_matrix_diagonal(SEXP state, SEXP x, SEXP names);

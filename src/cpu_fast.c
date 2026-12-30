@@ -43,7 +43,7 @@
 AM_SYMBOLS(DECLARE)
 
 static SEXP cls_dense, cls_sparse, cls_dge, cls_dgc, name_cpu, name_auto;
-static SEXP qr_dge, qr_default, s3_table;
+static SEXP qr_dge, qr_default, s3_table, s_na_rm;
 static SEXP opt_min_elements, opt_blas, opt_cache_lu;
 /* Keys of the live methods tables. Intern them once, never build a
  * signature string in a product or reduction. */
@@ -83,6 +83,7 @@ void am_cpu_init(void) {
     cls_sparse = PRINTNAME(Rf_install("adgCMatrix"));
     cls_dge = PRINTNAME(Rf_install("dgeMatrix"));
     cls_dgc = PRINTNAME(Rf_install("dgCMatrix"));
+    s_na_rm = Rf_install("na.rm");
     qr_dge = Rf_install("qr.dgeMatrix");
     qr_default = Rf_install("qr.default");
     s3_table = Rf_install(".__S3MethodsTable__.");
@@ -2007,9 +2008,17 @@ static inline void short_rows(double *restrict out, const double *x, int nr, int
     }
 }
 
+/* Only an ordinary scalar logical can take the native shortcut.
+ * The installed method owns coercion, errors and nonstandard flags. */
+static inline int margin_flag(SEXP x) {
+    if (TYPEOF(x) != LGLSXP || XLENGTH(x) != 1 || Rf_isObject(x) ||
+        Rf_getAttrib(x, R_DimSymbol) != R_NilValue) return NA_LOGICAL;
+    return LOGICAL(x)[0];
+}
+
 /* op = 0 rowSums, 1 colSums, 2 rowMeans, 3 colMeans. Leave empty
  * margins and sparseResult to the installed Matrix methods. */
-static SEXP cpu_reduce(SEXP state, SEXP x, int kind, int remove, SEXP route) {
+static SEXP cpu_reduce(SEXP state, SEXP x, int kind, int remove, SEXP route, SEXP frame) {
     am_view a;
     if (kind < 0 || kind > 3) return R_NilValue;
     if (route != R_NilValue) {
@@ -2017,6 +2026,12 @@ static SEXP cpu_reduce(SEXP state, SEXP x, int kind, int remove, SEXP route) {
         SEXP methods[] = {s_rowSums, s_colSums, s_rowMeans, s_colMeans};
         if (!matrix_operator(state, methods[kind], arg_key[a.p == R_NilValue ? ARG_DGE : ARG_DGC]))
             return R_NilValue;
+        if (frame != R_NilValue) {
+            SEXP flag = PROTECT(Rf_eval(s_na_rm, frame));
+            remove = margin_flag(flag);
+            UNPROTECT(1);
+            if (remove == NA_LOGICAL) return R_NilValue;
+        }
         if (!matrix_cpu(state, route, x, R_NilValue, (kind & 1) ? s_colSums : s_rowSums, &a))
             return route;
     } else if (!view(x, &a) ||
@@ -2134,7 +2149,7 @@ labels:
 
 SEXP am_cpu_reduce(SEXP state, SEXP x, SEXP op) {
     if (TYPEOF(op) != INTSXP || XLENGTH(op) != 1) return R_NilValue;
-    return cpu_reduce(state, x, INTEGER(op)[0], 0, R_NilValue);
+    return cpu_reduce(state, x, INTEGER(op)[0], 0, R_NilValue, R_NilValue);
 }
 
 /* Only an opted-in, healthy, currently available first-choice driver
@@ -2182,25 +2197,16 @@ static SEXP shared_margin(SEXP state, SEXP x, int kind, int remove) {
     return out;
 }
 
-/* Only an ordinary scalar logical can take the native shortcut.
- * The installed method owns coercion, errors and nonstandard flags. */
-static inline int margin_flag(SEXP x) {
-    if (TYPEOF(x) != LGLSXP || XLENGTH(x) != 1 || Rf_isObject(x) ||
-        Rf_getAttrib(x, R_DimSymbol) != R_NilValue) return NA_LOGICAL;
-    return LOGICAL(x)[0];
-}
-
-SEXP am_matrix_reduce(SEXP state, SEXP x, SEXP op, SEXP remove, SEXP route) {
-    int flag = margin_flag(remove);
-    if (TYPEOF(op) != INTSXP || XLENGTH(op) != 1 || flag == NA_LOGICAL)
-        return R_NilValue;
-    return cpu_reduce(state, x, INTEGER(op)[0], flag, route);
+SEXP am_matrix_reduce(SEXP state, SEXP x, SEXP op, SEXP frame, SEXP route) {
+    if (TYPEOF(op) != INTSXP || XLENGTH(op) != 1 ||
+        (frame != R_NilValue && TYPEOF(frame) != ENVSXP)) return R_NilValue;
+    return cpu_reduce(state, x, INTEGER(op)[0], 0, route, frame);
 }
 
 /* Operation indices follow s_simple in short_scope.c. */
 SEXP am_matrix_simple(SEXP state, SEXP x, SEXP y, int kind, SEXP route) {
     return kind < 3 ? cpu_product(state, x, y, kind, 0, route) :
-                      cpu_reduce(state, x, kind - 3, 0, route);
+                      cpu_reduce(state, x, kind - 3, 0, route, R_NilValue);
 }
 
 SEXP am_margin_options(SEXP state, SEXP x, SEXP op, SEXP remove, SEXP dims) {
@@ -2210,7 +2216,7 @@ SEXP am_margin_options(SEXP state, SEXP x, SEXP op, SEXP remove, SEXP dims) {
         Rf_isObject(dims) || Rf_asReal(dims) != 1 ||
         Rf_getAttrib(dims, R_DimSymbol) != R_NilValue) return R_NilValue;
     int kind = INTEGER(op)[0];
-    SEXP result = cpu_reduce(state, x, kind, flag, R_NilValue);
+    SEXP result = cpu_reduce(state, x, kind, flag, R_NilValue, R_NilValue);
     return result == R_NilValue ? shared_margin(state, x, kind, flag) : result;
 }
 
@@ -2402,7 +2408,7 @@ static SEXP default_reduce(SEXP x, int kind, SEXP flag) {
         slot->admit = MARGIN_WARMUP;
     }
     SEXP ans = remove == NA_LOGICAL ? R_NilValue :
-               cpu_reduce(state, x, kind, remove, R_NilValue);
+               cpu_reduce(state, x, kind, remove, R_NilValue, R_NilValue);
     if (ans != R_NilValue) {
         if (!repeat) {
             slot->admit = slot->repeats >= MARGIN_LONG ? MARGIN_SHORT :

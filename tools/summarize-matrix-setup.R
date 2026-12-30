@@ -1,5 +1,5 @@
 #!/usr/bin/env Rscript
-# Summarize independent repetitions of one setup or direct S4 benchmark.
+# Summarize independent repetitions of one setup or reduction benchmark.
 # For example, Rscript tools/summarize-matrix-setup.R --single run{1,2,3}.csv
 summarize_setup <- function(files, suite, rounds = 7L) {
   grids <- list(
@@ -20,7 +20,7 @@ summarize_setup <- function(files, suite, rounds = 7L) {
   by <- names(grid)
   grid$round <- seq_len(rounds)
   metrics <- c("Matrix_us", "amatrix_us", "speedup")
-  variant <- if (suite == "margins") c("storage", "na_rm")
+  variant <- if (suite == "margins") c("storage", "na_rm", "scope")
   read_run <- function(i) {
     path <- files[i]
     d <- read.csv(path, stringsAsFactors = FALSE)
@@ -46,7 +46,10 @@ summarize_setup <- function(files, suite, rounds = 7L) {
         d$storage <- "dense"
         d$na_rm <- FALSE
       }
-      if (!all(variant %in% names(d)) || !all(d$storage %in% c("dense", "sparse")) ||
+      # All files without a scope field used direct S4 methods.
+      if (!"scope" %in% names(d)) d$scope <- "s4"
+      if (!all(variant %in% names(d)) || !all(d$scope %in% c("s4", "scoped", "matrix")) ||
+          !all(d$storage %in% c("dense", "sparse")) ||
           !is.logical(d$na_rm) || anyNA(d$na_rm)) stop("Invalid reduction settings in ", path)
     }
     d$process <- i

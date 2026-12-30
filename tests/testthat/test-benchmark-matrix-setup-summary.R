@@ -38,7 +38,13 @@ test_that("setup reports validate pairs and separate devices, processes and bloc
   expect_true(all(d$storage == "dense" & !d$na_rm))
   explicit <- transform(inputs, storage = "sparse", na_rm = TRUE)
   sp <- env$summarize_setup(save(explicit), "margins", 2)
-  expect_true(all(sp$storage == "sparse" & sp$na_rm))
+  expect_true(all(sp$storage == "sparse" & sp$na_rm & sp$scope == "s4"))
+  kept <- transform(explicit, scope = "matrix")
+  expect_true(all(env$summarize_setup(save(kept), "margins", 2)$scope == "matrix"))
+  expect_error(env$summarize_setup(c(save(explicit), save(kept)), "margins", 2),
+               "different reduction settings")
+  expect_error(env$summarize_setup(save(transform(kept, scope = "wrong")), "margins", 2),
+               "Invalid reduction settings")
   expect_error(env$summarize_setup(c(save(inputs), save(explicit)), "margins", 2),
                "different reduction settings")
   expect_error(env$summarize_setup(save(transform(inputs, na_rm = TRUE)), "margins", 2),
