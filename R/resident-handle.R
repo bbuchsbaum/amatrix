@@ -399,9 +399,10 @@ am_ewise_inplace <- function(h, rhs, op) {
 am_rh_rowSums <- function(h) {
   .rh_check(h)
   backend <- .rh_backend(h)
-  if (is.function(backend[["rowSums_resident"]]))
-    return(backend[["rowSums_resident"]](h$resident_key))
-  base::rowSums(as.matrix(h))
+  if (!is.function(backend[["rowSums_resident"]])) return(base::rowSums(as.matrix(h)))
+  ans <- backend[["rowSums_resident"]](h$resident_key)
+  if (!is.null(h$dimnames[[1L]])) names(ans) <- h$dimnames[[1L]]
+  ans
 }
 
 #' Column sums of a GPU-resident handle
@@ -425,9 +426,10 @@ am_rh_rowSums <- function(h) {
 am_rh_colSums <- function(h) {
   .rh_check(h)
   backend <- .rh_backend(h)
-  if (is.function(backend[["colSums_resident"]]))
-    return(backend[["colSums_resident"]](h$resident_key))
-  base::colSums(as.matrix(h))
+  if (!is.function(backend[["colSums_resident"]])) return(base::colSums(as.matrix(h)))
+  ans <- backend[["colSums_resident"]](h$resident_key)
+  if (!is.null(h$dimnames[[2L]])) names(ans) <- h$dimnames[[2L]]
+  ans
 }
 
 # ── Materialization ──────────────────────────────────────────────────────────

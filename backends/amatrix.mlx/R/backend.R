@@ -219,7 +219,13 @@ amatrix_mlx_axis_sums <- function(x, axis, na.rm = FALSE) {
   if (!is.double(x_mat)) {
     storage.mode(x_mat) <- "double"
   }
-  .Call(amatrix_mlx_sum_axis_bridge, x_mat, as.integer(axis), na.rm)
+  out <- .Call(amatrix_mlx_sum_axis_bridge, x_mat, as.integer(axis), na.rm)
+  # Cold input is still on the host. Resolve only ambiguous float results.
+  if (!isTRUE(na.rm) && anyNA(out))
+    return(if (axis == 1L) base::rowSums(x_mat, na.rm) else base::colSums(x_mat, na.rm))
+  labels <- dimnames(x_mat)[[2L - axis]]
+  if (!is.null(labels)) names(out) <- labels
+  out
 }
 
 .amatrix_mlx_qr_rank_from_r <- function(r_mat) {

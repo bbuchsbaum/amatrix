@@ -2426,6 +2426,82 @@ static SEXP amatrix_mlx_shared_axis(mlx_array x, int axis, bool remove,
   return ans;
 }
 
+typedef struct {
+  const float *values;
+  size_t rs, cs;
+} missing_source;
+
+static missing_source mapped_input(mlx_array x) {
+  if (mlx_array_dtype(x) != MLX_FLOAT32 || mlx_array_eval(x))
+    error("cannot read MLX missing values");
+  const size_t *strides = mlx_array_strides(x);
+  missing_source src = {mlx_array_data_float32(x), strides[0], strides[1]};
+  if (!src.values && mlx_array_size(x)) error("MLX input data is unavailable");
+  return src;
+}
+
+static inline bool nan_at(missing_source src, size_t pos, size_t nr) {
+  return isnan(src.values[(pos % nr) * src.rs + (pos / nr) * src.cs]);
+}
+
+static void store_mapped(SEXP key, mlx_array array, SEXP bits);
+
+/* MLX sums return the same float NaN for NA, NaN and Inf - Inf. Project
+ * the original NA positions onto the output axis. No map means no read
+ * of the input buffer, including for a keyed reduction with na.rm. */
+static SEXP sum_map(mlx_array a, SEXP left, int axis) {
+  if (left == R_NilValue) return R_NilValue;
+  size_t nr = mlx_array_dim(a, 0), nc = mlx_array_dim(a, 1);
+  size_t n = axis ? nr : nc, len = (n + 7) / 8;
+  SEXP input = na_positions(left);
+  if ((size_t)XLENGTH(input) != (nr * nc + 7) / 8)
+    error("invalid MLX sum input map");
+  SEXP mask = PROTECT(allocVector(RAWSXP, len));
+  const unsigned char *p = RAW(input);
+  unsigned char *dst = RAW(mask);
+  memset(dst, 0, len);
+  for (size_t j = 0; j < (size_t)XLENGTH(input); ++j) {
+    for (unsigned byte = p[j]; byte; byte &= byte - 1) {
+      size_t pos = 8 * j + __builtin_ctz(byte);
+      if (pos >= nr * nc) error("invalid MLX missing-value index");
+      size_t index = axis ? pos % nr : pos / nr;
+      dst[index >> 3] |= 1u << (index & 7);
+    }
+  }
+
+  /* An NA can meet an ordinary NaN or opposing infinities in the same
+   * sum. In that case R's accumulation order determines the payload. */
+  missing_source src = mapped_input(a);
+  bool ambiguous = false;
+  for (size_t k = 0; k < n && !ambiguous; ++k) {
+    if (!(dst[k >> 3] & (1u << (k & 7)))) continue;
+    size_t pos = axis ? k : k * nr, step = axis ? nr : 1;
+    for (size_t j = 0; j < (axis ? nc : nr); ++j, pos += step) {
+      if (p[pos >> 3] & (1u << (pos & 7))) continue;
+      if (!isfinite(src.values[(pos % nr) * src.rs + (pos / nr) * src.cs])) {
+        ambiguous = true;
+        break;
+      }
+    }
+  }
+  if (ambiguous) {
+    SEXP x = PROTECT(result_to_matrix(a, left));
+    SEXP call = PROTECT(lang2(install(axis ? "rowSums" : "colSums"), x));
+    SEXP ref = PROTECT(eval(call, R_BaseEnv));
+    if (TYPEOF(ref) != REALSXP || (size_t)XLENGTH(ref) != n)
+      error("invalid R reference for MLX sum");
+    const double *values = REAL(ref);
+    for (size_t k = 0; k < n; ++k)
+      if (!ISNA(values[k])) dst[k >> 3] &= ~(1u << (k & 7));
+    UNPROTECT(3);
+  }
+  bool any = false;
+  for (size_t j = 0; j < len && !any; ++j) any = dst[j] != 0;
+  SEXP result = any ? quiet_map(mask, R_NilValue) : R_NilValue;
+  UNPROTECT(1);
+  return result;
+}
+
 static SEXP amatrix_mlx_sum_axis_real(SEXP x, SEXP axis, bool resident,
                                        SEXP remove, SEXP out_key) {
   int axis_val = asInteger(axis);
@@ -2437,13 +2513,15 @@ static SEXP amatrix_mlx_sum_axis_real(SEXP x, SEXP axis, bool resident,
    * downloading the input or releasing the registry's reference. */
   /* The host buffer already holds rows of the transpose. Swap the axis
    * for a linear upload and keep a resident array's logical orientation. */
-  mlx_array ax = resident ? amatrix_mlx_array_from_resident_key(x)
-                          : amatrix_mlx_matrix_from_r_layout(x, true, NULL);
+  amatrix_mlx_resident_entry *source = resident ? resident_entry(x) : NULL;
+  mlx_array ax = source ? source->array : amatrix_mlx_matrix_from_r_layout(x, true, NULL);
   if (!resident) axis_val = 1 - axis_val;
   if (mlx_array_ndim(ax) != 2) {
     if (!resident) amatrix_mlx_free_array_if_needed(ax);
     error("mlx reduction requires a matrix");
   }
+  SEXP bits = PROTECT(source && !rm_na && source->na_bits ? source->na_bits : R_NilValue);
+  SEXP map = PROTECT(sum_map(ax, bits, axis_val));
   mlx_stream stream;
   if (!amatrix_mlx_gpu_stream_ok(&stream)) {
     if (!resident) amatrix_mlx_free_array_if_needed(ax);
@@ -2460,12 +2538,15 @@ static SEXP amatrix_mlx_sum_axis_real(SEXP x, SEXP axis, bool resident,
   }
   /* Publish only a complete result. The input and output key can coincide. */
   if (out_key != R_NilValue) {
-    amatrix_mlx_resident_entry* entry = amatrix_mlx_registry_reserve(CHAR(STRING_ELT(out_key, 0)));
-    entry->array = out;
+    store_mapped(out_key, out, map);
+    UNPROTECT(2);
     return R_NilValue;
   }
   SEXP result = make_r_numeric_vector_from_float(mlx_array_data_float32(out), (int) mlx_array_size(out));
+  if (map != R_NilValue)
+    restore_range(REAL(result), RAW(na_positions(map)), XLENGTH(result), NA_REAL + 0.0);
   amatrix_mlx_free_array_if_needed(out);
+  UNPROTECT(2);
   return result;
 }
 
@@ -2803,24 +2884,6 @@ static SEXP amatrix_mlx_tcrossprod_resident_real(SEXP x_key, SEXP y_key, SEXP ou
   entry = amatrix_mlx_registry_reserve(CHAR(asChar(out_key)));
   entry->array = out;
   return amatrix_mlx_resident_result(entry->array, defer);
-}
-
-typedef struct {
-  const float *values;
-  size_t rs, cs;
-} missing_source;
-
-static missing_source mapped_input(mlx_array x) {
-  if (mlx_array_dtype(x) != MLX_FLOAT32 || mlx_array_eval(x))
-    error("cannot read MLX missing values");
-  const size_t *strides = mlx_array_strides(x);
-  missing_source src = {mlx_array_data_float32(x), strides[0], strides[1]};
-  if (!src.values && mlx_array_size(x)) error("MLX input data is unavailable");
-  return src;
-}
-
-static inline bool nan_at(missing_source src, size_t pos, size_t nr) {
-  return isnan(src.values[(pos % nr) * src.rs + (pos / nr) * src.cs]);
 }
 
 static SEXP quiet_result(SEXP map) {
