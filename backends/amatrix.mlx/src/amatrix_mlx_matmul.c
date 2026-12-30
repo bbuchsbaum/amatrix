@@ -18,6 +18,7 @@
 #include <unistd.h>
 #if defined(__APPLE__) && defined(__aarch64__)
 #include <dispatch/dispatch.h>
+#include <arm_neon.h>
 #define MLX_PARALLEL_COPY
 #endif
 
@@ -26,6 +27,7 @@ extern bool amatrix_mlx_has_device(void);
 typedef struct {
   char* key;
   mlx_array array;
+  SEXP na_bits; /* NULL on an ordinary array, otherwise a preserved bit map */
   bool in_use;
 } amatrix_mlx_resident_entry;
 
@@ -33,6 +35,15 @@ static amatrix_mlx_resident_entry* amatrix_mlx_registry = NULL;
 static size_t amatrix_mlx_registry_capacity = 0;
 
 static void amatrix_mlx_free_array_if_needed(mlx_array arr);
+
+/* A cast to float loses R's NA payload. Only operations with known
+ * missing positions transfer this map. Reusing a key never does. */
+static void clear_na_bits(amatrix_mlx_resident_entry *entry) {
+  if (entry->na_bits) {
+    R_ReleaseObject(entry->na_bits);
+    entry->na_bits = NULL;
+  }
+}
 
 static void amatrix_mlx_registry_init(void) {
   if (amatrix_mlx_registry != NULL) {
@@ -61,6 +72,7 @@ static amatrix_mlx_resident_entry* amatrix_mlx_registry_find(const char* key) {
 static amatrix_mlx_resident_entry* amatrix_mlx_registry_reserve(const char* key) {
   amatrix_mlx_resident_entry* existing = amatrix_mlx_registry_find(key);
   if (existing != NULL) {
+    clear_na_bits(existing);
     amatrix_mlx_free_array_if_needed(existing->array);
     existing->array = mlx_array_new();
     return existing;
@@ -99,6 +111,7 @@ static void amatrix_mlx_registry_drop(const char* key) {
     free(entry->key);
     entry->key = NULL;
   }
+  clear_na_bits(entry);
   amatrix_mlx_free_array_if_needed(entry->array);
   entry->array = mlx_array_new();
   entry->in_use = false;
@@ -252,7 +265,96 @@ static void copy_r_to_row_major_float(float* restrict out, const double* in, int
   }
 }
 
+/* Test the running R's encoding, including sign and quiet variants,
+ * on the main thread. Workers can then pack ordinary missing values
+ * without R calls. Other NaN payloads request a serial check. */
+static uint64_t na_marker(void) {
+  uint64_t bits;
+  double na = NA_REAL;
+  memcpy(&bits, &na, sizeof(bits));
+  bits &= UINT64_C(0x7ff7ffffffffffff);
+  return ISNA(-na) && ISNA(na + 0.0) && bits > UINT64_C(0x7ff0000000000000) ? bits : 0;
+}
+
+enum { MAP_EMPTY = 0, MAP_NA = 1, MAP_CHECK = 2 };
+static int narrow_range(float *restrict dst, const double *restrict src, size_t count,
+                        unsigned char *restrict mask, uint64_t marker) {
+  if (!mask) {
+    for (size_t i = 0; i < count; ++i) dst[i] = (float)src[i];
+    return MAP_EMPTY;
+  }
+  int status = MAP_EMPTY;
+  size_t i = 0;
 #ifdef MLX_PARALLEL_COPY
+  const uint32x4_t weights = {1, 2, 4, 8};
+  const uint64x2_t keep = vdupq_n_u64(UINT64_C(0x7ff7ffffffffffff));
+  const uint64x2_t limit = vdupq_n_u64(UINT64_C(0x7ff0000000000000));
+  const uint64x2_t na = vdupq_n_u64(marker);
+  for (; i + 32 <= count; i += 32) {
+    uint32x4_t valid = vdupq_n_u32(UINT32_MAX);
+    for (size_t k = i; k < i + 32; k += 4) {
+      float32x4_t v = vcvt_high_f32_f64(vcvt_f32_f64(vld1q_f64(src + k)),
+                                        vld1q_f64(src + k + 2));
+      vst1q_f32(dst + k, v);
+      valid = vandq_u32(valid, vceqq_f32(v, v));
+    }
+    if (vminvq_u32(valid)) {
+      memset(mask + i / 8, 0, 4);
+      continue;
+    }
+    uint64x2_t other = vdupq_n_u64(0);
+    for (size_t k = i; k < i + 32; k += 8) {
+      uint32x4_t missing[4];
+      for (int j = 0; j < 4; ++j) {
+        uint64x2_t x = vandq_u64(vreinterpretq_u64_f64(vld1q_f64(src + k + 2 * j)), keep);
+        uint64x2_t eq = vceqq_u64(x, na);
+        other = vorrq_u64(other, vbicq_u64(vcgtq_u64(x, limit), eq));
+        missing[j] = vreinterpretq_u32_u64(eq);
+      }
+      uint32x4_t lo = vuzp1q_u32(missing[0], missing[1]);
+      uint32x4_t hi = vuzp1q_u32(missing[2], missing[3]);
+      unsigned byte = vaddvq_u32(vorrq_u32(vandq_u32(lo, weights),
+                                           vandq_u32(hi, vshlq_n_u32(weights, 4))));
+      if (byte) status |= MAP_NA;
+      mask[k / 8] = (unsigned char)byte;
+    }
+    if (!marker || vmaxvq_u32(vreinterpretq_u32_u64(other))) status |= MAP_CHECK;
+  }
+#endif
+  /* Scalar tail, or the whole range without NEON. Do not call R here. */
+  for (; i < count; ++i) {
+    dst[i] = (float)src[i];
+    if (!(i % 8)) mask[i / 8] = 0;
+    if (isnan(src[i])) {
+      uint64_t bits;
+      memcpy(&bits, src + i, sizeof(bits));
+      bits &= UINT64_C(0x7ff7ffffffffffff);
+      if (marker && bits == marker) {
+        mask[i / 8] |= 1u << (i % 8);
+        status |= MAP_NA;
+      } else if (bits != UINT64_C(0x7ff0000000000000)) status |= MAP_CHECK;
+    }
+  }
+  return status;
+}
+
+/* The map is in host column-major order, even after a transpose.
+ * Each worker restores only its own complete bytes. */
+static void restore_range(double *restrict dst, const unsigned char *mask,
+                          size_t n, double na) {
+  if (!mask) return;
+  for (size_t j = 0; j < (n + 7) / 8; ++j) {
+    unsigned byte = mask[j];
+    while (byte) {
+      unsigned bit = (unsigned)__builtin_ctz(byte);
+      if (8 * j + bit < n) dst[8 * j + bit] = na;
+      byte &= byte - 1;
+    }
+  }
+}
+
+#ifdef MLX_PARALLEL_COPY
+#define MLX_COPY_STRIPES 8
 /* Resolve the MLX/R buffers on the main thread before dispatch. Workers
  * convert only their own contiguous stripe. dispatch_apply_f returns
  * after the last write, before either buffer changes ownership. */
@@ -260,23 +362,36 @@ struct copy_range {
   const void *from;
   void *to;
   size_t n, parts;
+  unsigned char *bits;
+  uint64_t marker;
+  int status[MLX_COPY_STRIPES];
+  double na;
 };
+
+/* Align worker boundaries to a vector block and a complete mask byte.
+ * The final stripe also owns any incomplete byte. */
+static size_t copy_boundary(const struct copy_range *range, size_t part) {
+  return part == range->parts ? range->n : 32 * (part * (range->n / 32) / range->parts);
+}
+
 static void narrow_block(void *context, size_t part) {
-  const struct copy_range *range = context;
+  struct copy_range *range = context;
   const double *restrict src = range->from;
   float *restrict dst = range->to;
-  size_t first = part * range->n / range->parts;
-  size_t end = (part + 1) * range->n / range->parts;
-  for (size_t i = first; i < end; ++i) dst[i] = (float)src[i];
+  size_t first = copy_boundary(range, part), end = copy_boundary(range, part + 1);
+  range->status[part] = narrow_range(dst + first, src + first, end - first,
+                                    range->bits ? range->bits + first / 8 : NULL,
+                                    range->marker);
 }
 
 static void widen_block(void *context, size_t part) {
   const struct copy_range *range = context;
   const float *restrict src = range->from;
   double *restrict dst = range->to;
-  size_t first = part * range->n / range->parts;
-  size_t end = (part + 1) * range->n / range->parts;
+  size_t first = copy_boundary(range, part), end = copy_boundary(range, part + 1);
   for (size_t i = first; i < end; ++i) dst[i] = src[i];
+  if (range->bits)
+    restore_range(dst + first, range->bits + first / 8, end - first, range->na);
 }
 
 static size_t copy_parts(size_t n, bool widening) {
@@ -284,38 +399,61 @@ static size_t copy_parts(size_t n, bool widening) {
    * Intermediate transfers plateau at six stripes on an M3 Max. */
   if (n < (widening ? 98304 : 262144) || getenv("_R_CHECK_LIMIT_CORES_")) return 1;
   if (n < 196608) return 4;
-  return n < 1048576 ? 6 : 8;
+  return n < 1048576 ? 6 : MLX_COPY_STRIPES;
 }
 #endif
 
-static void narrow_values(float *restrict out, const double *restrict in, size_t count) {
+static bool narrow_values(float *restrict out, const double *restrict in, size_t count,
+                          unsigned char *mask) {
+  uint64_t marker = mask ? na_marker() : 0;
+  int status;
 #ifdef MLX_PARALLEL_COPY
   size_t parts = copy_parts(count, false);
   if (parts > 1) {
-    struct copy_range range = {in, out, count, parts};
+    struct copy_range range = {in, out, count, parts, mask, marker, {0}, 0};
     dispatch_apply_f(parts, DISPATCH_APPLY_AUTO, &range, narrow_block);
-    return;
-  }
+    status = range.status[0];
+    for (size_t j = 1; j < parts; ++j) status |= range.status[j];
+  } else
 #endif
-  for (size_t i = 0; i < count; ++i) out[i] = (float)in[i];
+  {
+    status = narrow_range(out, in, count, mask, marker);
+  }
+  if (status & MAP_CHECK) {
+    status = MAP_EMPTY;
+    memset(mask, 0, (count + 7) / 8);
+    for (size_t i = 0; i < count; ++i) {
+      if (isnan(in[i]) && ISNA(in[i])) {
+        mask[i / 8] |= 1u << (i % 8);
+        status = MAP_NA;
+      }
+    }
+  }
+  return status != MAP_EMPTY;
 }
 
-static void widen_values(double *restrict out, const float *restrict in, size_t count) {
+static void widen_values(double *restrict out, const float *restrict in,
+                         size_t count, unsigned char *mask) {
 #ifdef MLX_PARALLEL_COPY
   size_t parts = copy_parts(count, true);
   if (parts > 1) {
-    struct copy_range range = {in, out, count, parts};
+    struct copy_range range = {in, out, count, parts, mask, 0, {0}, NA_REAL};
     dispatch_apply_f(parts, DISPATCH_APPLY_AUTO, &range, widen_block);
     return;
   }
 #endif
   for (size_t i = 0; i < count; ++i) out[i] = in[i];
+  restore_range(out, mask, count, NA_REAL);
 }
 
 static void copy_mlx_to_r(double* restrict out, const float* in,
-                          int nrow, int ncol, size_t rs, size_t cs) {
+                          int nrow, int ncol, size_t rs, size_t cs, SEXP bits) {
+  size_t n = (size_t)nrow * ncol;
+  if (bits != R_NilValue && (TYPEOF(bits) != RAWSXP || (size_t)XLENGTH(bits) != (n + 7) / 8))
+    error("invalid MLX missing-value map");
+  unsigned char *mask = bits == R_NilValue ? NULL : RAW(bits);
   if (rs == 1 && (cs == (size_t)nrow || ncol == 1)) {
-    widen_values(out, in, (size_t)nrow * ncol);
+    widen_values(out, in, n, mask);
     return;
   }
   for (size_t base = 0; base < ncol; base += 16) {
@@ -324,6 +462,7 @@ static void copy_mlx_to_r(double* restrict out, const float* in,
       for (size_t j = base; j < end; ++j)
         out[i + (size_t)nrow * j] = in[i * rs + j * cs];
   }
+  restore_range(out, mask, n, NA_REAL);
 }
 
 static void copy_r_to_row_major_double(double* out, const double* in, int nrow, int ncol) {
@@ -952,7 +1091,7 @@ static void amatrix_mlx_free_array_if_needed(mlx_array arr) {
   }
 }
 
-static SEXP amatrix_mlx_result_to_r_matrix(const mlx_array arr) {
+static SEXP result_to_matrix(const mlx_array arr, SEXP bits) {
   if (mlx_array_dtype(arr) != MLX_FLOAT32) {
     error("mlx result must be float32");
   }
@@ -976,9 +1115,13 @@ static SEXP amatrix_mlx_result_to_r_matrix(const mlx_array arr) {
 
   SEXP out = PROTECT(allocMatrix(REALSXP, nrow, ncol));
   copy_mlx_to_r(REAL(out), data, nrow, ncol,
-                ndim ? strides[0] : 1, ndim > 1 ? strides[1] : 0);
+                ndim ? strides[0] : 1, ndim > 1 ? strides[1] : 0, bits);
   UNPROTECT(1);
   return out;
+}
+
+static SEXP amatrix_mlx_result_to_r_matrix(const mlx_array arr) {
+  return result_to_matrix(arr, R_NilValue);
 }
 
 /* Metal can map a whole number of pages. For a partial final page keep the
@@ -1011,7 +1154,7 @@ static mlx_array amatrix_mlx_upload(float *values, const int shape[2],
   return result;
 }
 
-static mlx_array amatrix_mlx_matrix_from_r_layout(SEXP x, bool column_major) {
+static mlx_array amatrix_mlx_matrix_from_r_layout(SEXP x, bool column_major, SEXP *na_bits) {
   amatrix_mlx_require_device();
   /* Plain dgeMatrix input is already column-major. Its @x slot can be
    * read directly, without an intermediate as.matrix() allocation. */
@@ -1028,6 +1171,8 @@ static mlx_array amatrix_mlx_matrix_from_r_layout(SEXP x, bool column_major) {
   size_t size = (size_t)nrow * (size_t)ncol;
   const double *data = (const double *)DATAPTR_RO(x);
 
+  SEXP bits = PROTECT(na_bits ? allocVector(RAWSXP, (size + 7) / 8) : R_NilValue);
+  unsigned char *mask = na_bits ? RAW(bits) : NULL;
   /* Resolve the R pointer before allocating native memory. MLX owns the
    * cast buffer and can call free on any thread. Never lend it R storage. */
   if (column_major && size >= 65536) {
@@ -1040,22 +1185,26 @@ static mlx_array amatrix_mlx_matrix_from_r_layout(SEXP x, bool column_major) {
       if ((capacity == size || capacity <= INT_MAX) &&
           posix_memalign(&aligned, (size_t) page, capacity * sizeof(float)) == 0) {
         float *values = aligned;
-        narrow_values(values, data, size);
-        return amatrix_mlx_upload(values, shape, size, capacity);
+        bool missing = narrow_values(values, data, size, mask);
+        mlx_array result = amatrix_mlx_upload(values, shape, size, capacity);
+        if (missing) *na_bits = bits;
+        UNPROTECT(1);
+        return result;
       }
     }
   }
   float* buffer = (float*) R_alloc(size, sizeof(float));
   if (column_major) {
-    narrow_values(buffer, data, size);
+    if (narrow_values(buffer, data, size, mask)) *na_bits = bits;
   } else {
     copy_r_to_row_major_float(buffer, data, nrow, ncol);
   }
+  UNPROTECT(1);
   return mlx_array_new_data(buffer, shape, 2, MLX_FLOAT32);
 }
 
 static mlx_array amatrix_mlx_matrix_from_r(SEXP x) {
-  return amatrix_mlx_matrix_from_r_layout(x, false);
+  return amatrix_mlx_matrix_from_r_layout(x, false, NULL);
 }
 
 static mlx_array amatrix_mlx_array_from_r_value(SEXP x) {
@@ -1075,13 +1224,17 @@ static mlx_array amatrix_mlx_array_from_r_value(SEXP x) {
   error("unsupported ewise operand");
 }
 
-static mlx_array amatrix_mlx_array_from_resident_key(SEXP key) {
+static amatrix_mlx_resident_entry *resident_entry(SEXP key) {
   const char* key_str = CHAR(asChar(key));
   amatrix_mlx_resident_entry* entry = amatrix_mlx_registry_find(key_str);
   if (entry == NULL || !entry->in_use || entry->array.ctx == NULL) {
     error("unknown resident mlx key");
   }
-  return entry->array;
+  return entry;
+}
+
+static mlx_array amatrix_mlx_array_from_resident_key(SEXP key) {
+  return resident_entry(key)->array;
 }
 
 static SEXP amatrix_mlx_matmul_real(SEXP x, SEXP y) {
@@ -2177,7 +2330,7 @@ static SEXP amatrix_mlx_sum_axis_real(SEXP x, SEXP axis, bool resident,
   /* The host buffer already holds rows of the transpose. Swap the axis
    * for a linear upload and keep a resident array's logical orientation. */
   mlx_array ax = resident ? amatrix_mlx_array_from_resident_key(x)
-                          : amatrix_mlx_matrix_from_r_layout(x, true);
+                          : amatrix_mlx_matrix_from_r_layout(x, true, NULL);
   if (!resident) axis_val = 1 - axis_val;
   if (mlx_array_ndim(ax) != 2) {
     if (!resident) amatrix_mlx_free_array_if_needed(ax);
@@ -2222,6 +2375,32 @@ static mlx_array *amatrix_mlx_reusable_view(SEXP data, SEXP dim) {
          mlx_array_dim(*held, 1) == nc ? held : NULL;
 }
 
+static SEXP transpose_na_bits(SEXP bits, size_t nr, size_t nc) {
+  SEXP out = PROTECT(allocVector(RAWSXP, XLENGTH(bits)));
+  const unsigned char *mask = RAW(bits);
+  unsigned char *dst = RAW(out);
+  memset(dst, 0, XLENGTH(out));
+  for (size_t j = 0; j < nc; ++j) {
+    for (size_t i = 0; i < nr; ++i) {
+      size_t k = i + nr * j, l = j + nc * i;
+      if (mask[k / 8] & (1u << (k % 8))) dst[l / 8] |= 1u << (l % 8);
+    }
+  }
+  UNPROTECT(1);
+  return out;
+}
+
+/* A view or scalar result can share an immutable map with an input.
+ * Preserve it before reserve, even for an in-place replacement. */
+static void store_mapped(SEXP key, mlx_array array, SEXP bits) {
+  PROTECT(bits);
+  if (bits != R_NilValue) R_PreserveObject(bits);
+  amatrix_mlx_resident_entry *entry = amatrix_mlx_registry_reserve(CHAR(asChar(key)));
+  entry->array = array;
+  entry->na_bits = bits == R_NilValue ? NULL : bits;
+  UNPROTECT(1);
+}
+
 static SEXP amatrix_mlx_resident_store_real(SEXP key, SEXP x) {
   /* A plain Matrix returned by a previous product can still own its
    * immutable MLX array. A read, edit or reshape invalidates this path. */
@@ -2236,14 +2415,15 @@ static SEXP amatrix_mlx_resident_store_real(SEXP key, SEXP x) {
         amatrix_mlx_free_array_if_needed(copy);
         error("resident_store: failed to retain MLX array");
       }
-      amatrix_mlx_resident_entry* entry = amatrix_mlx_registry_reserve(CHAR(asChar(key)));
-      entry->array = copy;
+      store_mapped(key, copy, R_ExternalPtrTag(R_altrep_data1(data)));
       return ScalarLogical(1);
     }
   }
   /* R already stores rows of the transpose contiguously. Cast the linear
    * buffer once, then represent the original orientation as an MLX view. */
-  mlx_array storage = amatrix_mlx_matrix_from_r_layout(x, true);
+  SEXP bits = R_NilValue;
+  mlx_array storage = amatrix_mlx_matrix_from_r_layout(x, true, &bits);
+  PROTECT(bits);
   mlx_array arr = mlx_array_new();
   mlx_stream stream;
   if (!amatrix_mlx_gpu_stream_ok(&stream)) {
@@ -2260,8 +2440,8 @@ static SEXP amatrix_mlx_resident_store_real(SEXP key, SEXP x) {
     amatrix_mlx_free_array_if_needed(arr);
     error("resident_store: cannot build the MLX input");
   }
-  amatrix_mlx_resident_entry* entry = amatrix_mlx_registry_reserve(CHAR(asChar(key)));
-  entry->array = arr;
+  store_mapped(key, arr, bits);
+  UNPROTECT(1);
   return ScalarLogical(1);
 }
 
@@ -2275,8 +2455,11 @@ static SEXP amatrix_mlx_resident_result(mlx_array arr, SEXP defer) {
 }
 
 static SEXP amatrix_mlx_resident_materialize_real(SEXP key) {
-  mlx_array arr = amatrix_mlx_array_from_resident_key(key);
-  return amatrix_mlx_result_to_r_matrix(arr);
+  amatrix_mlx_resident_entry *entry = resident_entry(key);
+  SEXP bits = PROTECT(entry->na_bits ? entry->na_bits : R_NilValue);
+  SEXP result = result_to_matrix(entry->array, bits);
+  UNPROTECT(1);
+  return result;
 }
 
 /* An ordinary Matrix slot can outlive the wrapper and its registry entry.
@@ -2306,7 +2489,9 @@ static SEXP mlx_view_data(SEXP x) {
   const float* in = mlx_array_data_float32(*held);
   if (in == NULL && mlx_view_length(x)) error("MLX result data is unavailable");
   data = PROTECT(allocVector(REALSXP, mlx_view_length(x)));
-  copy_mlx_to_r(REAL(data), in, shape[0], shape[1], strides[0], strides[1]);
+  copy_mlx_to_r(REAL(data), in, shape[0], shape[1], strides[0], strides[1],
+                R_ExternalPtrTag(ref));
+  R_SetExternalPtrTag(ref, R_NilValue);
   R_set_altrep_data2(x, data);
   mlx_view_release(ref);
   UNPROTECT(1);
@@ -2336,9 +2521,9 @@ static const void* mlx_view_pointer_or_null(SEXP x) {
 
 static SEXP amatrix_mlx_transpose_resident_real(SEXP x_key, SEXP out_key) {
   mlx_stream stream;
-  mlx_array ax = amatrix_mlx_array_from_resident_key(x_key);
+  amatrix_mlx_resident_entry *source = resident_entry(x_key);
+  mlx_array ax = source->array;
   mlx_array at = mlx_array_new();
-  amatrix_mlx_resident_entry* entry = NULL;
 
   amatrix_mlx_install_error_handler();
   if (!amatrix_mlx_gpu_stream_ok(&stream)) {
@@ -2357,10 +2542,12 @@ static SEXP amatrix_mlx_transpose_resident_real(SEXP x_key, SEXP out_key) {
     error("mlx resident transpose synchronize failed");
   }
 
-  entry = amatrix_mlx_registry_reserve(CHAR(asChar(out_key)));
-  entry->array = at;
-
   mlx_stream_free(stream);
+  SEXP bits = PROTECT(source->na_bits ? source->na_bits : R_NilValue);
+  if (bits != R_NilValue)
+    bits = transpose_na_bits(bits, mlx_array_dim(ax, 0), mlx_array_dim(ax, 1));
+  store_mapped(out_key, at, bits);
+  UNPROTECT(1);
   return ScalarLogical(1);
 }
 
@@ -2504,14 +2691,15 @@ static SEXP amatrix_mlx_tcrossprod_resident_real(SEXP x_key, SEXP y_key, SEXP ou
 
 static SEXP amatrix_mlx_ewise_resident_real(SEXP lhs_key, SEXP rhs, SEXP op, SEXP out_key, SEXP defer) {
   mlx_stream stream;
-  mlx_array a = amatrix_mlx_array_from_resident_key(lhs_key);
+  amatrix_mlx_resident_entry *source = resident_entry(lhs_key);
+  mlx_array a = source->array;
+  SEXP bits = PROTECT(source->na_bits ? source->na_bits : R_NilValue);
   mlx_array b = mlx_array_new();
   mlx_array out = mlx_array_new();
   const char* op_name = CHAR(asChar(op));
   SEXP result = R_NilValue;
   bool rhs_was_null = isNull(rhs);
   bool owns_rhs = false;
-  amatrix_mlx_resident_entry* entry = NULL;
 
   amatrix_mlx_install_error_handler();
   if (!amatrix_mlx_gpu_stream_ok(&stream)) {
@@ -2578,9 +2766,16 @@ static SEXP amatrix_mlx_ewise_resident_real(SEXP lhs_key, SEXP rhs, SEXP op, SEX
 
   /* The output is evaluated synchronously by amatrix_mlx_resident_result.
    * A stream barrier here would run before scheduling that expression. */
-  entry = amatrix_mlx_registry_reserve(CHAR(asChar(out_key)));
-  entry->array = out;
-  result = amatrix_mlx_resident_result(entry->array, defer);
+  /* A nonmissing scalar or unary minus keeps every original NA.
+   * New NaNs such as 0 / 0 have no corresponding bit. A matrix RHS
+   * can change the set of missing values and the broadcast shape. */
+  if (bits != R_NilValue && !(rhs_was_null ||
+      (TYPEOF(rhs) == REALSXP && XLENGTH(rhs) == 1 && !isnan(REAL_ELT(rhs, 0)))))
+    bits = R_NilValue;
+  store_mapped(out_key, out, bits);
+  result = bits != R_NilValue && asLogical(defer) != TRUE
+    ? result_to_matrix(out, bits) : amatrix_mlx_resident_result(out, defer);
+  UNPROTECT(1);
 
   if (owns_rhs) {
     amatrix_mlx_free_array_if_needed(b);
@@ -2733,7 +2928,9 @@ SEXP amatrix_mlx_resident_view_bridge(SEXP key, SEXP dim) {
   SEXP len = PROTECT(ScalarReal((double) INTEGER(dim)[0] * INTEGER(dim)[1]));
   SEXP ref = PROTECT(R_MakeExternalPtr(NULL, R_NilValue, len));
   R_RegisterCFinalizerEx(ref, mlx_view_release, TRUE);
-  mlx_array arr = amatrix_mlx_array_from_resident_key(key);
+  amatrix_mlx_resident_entry *entry = resident_entry(key);
+  if (entry->na_bits) R_SetExternalPtrTag(ref, entry->na_bits);
+  mlx_array arr = entry->array;
   if (mlx_array_dtype(arr) != MLX_FLOAT32 || mlx_array_ndim(arr) != 2 ||
       mlx_array_dim(arr, 0) != INTEGER(dim)[0] ||
       mlx_array_dim(arr, 1) != INTEGER(dim)[1])
@@ -3063,14 +3260,8 @@ SEXP amatrix_mlx_broadcast_ewise_resident_inplace_key_bridge(
   }
 
   /* Overwrite the lhs resident entry with the result */
-  entry = amatrix_mlx_registry_find(CHAR(asChar(lhs_key)));
-  if (entry != NULL) {
-    amatrix_mlx_free_array_if_needed(entry->array);
-    entry->array = out;
-  } else {
-    entry = amatrix_mlx_registry_reserve(CHAR(asChar(lhs_key)));
-    entry->array = out;
-  }
+  entry = amatrix_mlx_registry_reserve(CHAR(asChar(lhs_key)));
+  entry->array = out;
 
   mlx_stream_free(stream);
   return R_NilValue;
