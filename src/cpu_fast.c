@@ -1,6 +1,7 @@
 #define USE_FC_LEN_T
 #include "cpu_fast.h"
 #include <R_ext/BLAS.h>
+#include <R_ext/Lapack.h>
 #include <Rversion.h>
 #include <limits.h>
 #include <math.h>
@@ -31,7 +32,8 @@
     F(matmul) F(crossprod) F(tcrossprod) F(ewise) F(rowSums) F(colSums) \
     F(matmul_fallback) F(margin_fallback) F(empty_mean) F(nan_as_missing) F(resident_entry) F(cold_support) F(auto) \
     F(sparse_qr) F(qr) F(Cholesky) F(A) F(solve) F(a) F(b) F(factor_methods) F(namespace) F(package) \
-    F(dpo_prototype) F(dsc_prototype) F(uplo) F(perm)
+    F(dpo_prototype) F(dsc_prototype) F(uplo) F(perm) F(lu) F(BunchKaufman) F(modern) \
+    F(chol2inv) F(diag) F(dpp_prototype) F(defaults) F(dspMatrix) F(dsyMatrix)
 
 #define DECLARE(name) static SEXP s_##name;
 AM_SYMBOLS(DECLARE)
@@ -1132,6 +1134,60 @@ static SEXP matrix_method(SEXP tables, SEXP fn) {
     return env == binding(tables, s_namespace) ? fn : R_NilValue;
 }
 
+/* Invert an explicit Cholesky triangle in its existing layout. Copy the
+ * complete storage, including the unused triangle. Leave unit diagonals,
+ * singularities and their diagnostics to the installed Matrix method. */
+static SEXP inverse_triangle(SEXP state, SEXP x, SEXP name) {
+    int packed = !strcmp(CHAR(name), "dtpMatrix");
+    if ((!packed && strcmp(CHAR(name), "dtrMatrix")) ||
+        !string_is(Rf_getAttrib(x, s_diag), "N")) return R_NilValue;
+    SEXP dim = Rf_getAttrib(x, s_Dim), dn = Rf_getAttrib(x, s_Dimnames);
+    SEXP uplo = Rf_getAttrib(x, s_uplo), values = Rf_getAttrib(x, s_x);
+    int upper = string_is(uplo, "U");
+    if ((!upper && !string_is(uplo, "L")) || TYPEOF(values) != REALSXP ||
+        TYPEOF(dim) != INTSXP || XLENGTH(dim) != 2 ||
+        TYPEOF(dn) != VECSXP || XLENGTH(dn) != 2 || OBJECT(dn)) return R_NilValue;
+    int n = INTEGER_ELT(dim, 0), info;
+    /* For a singleton the two storage lengths coincide. Matrix releases
+     * differ in how they choose the result class in this case. */
+    if (n <= 0 || n != INTEGER_ELT(dim, 1) || (packed && (n == 1 || n > 46340)))
+        return R_NilValue;
+    R_xlen_t len = packed ? (R_xlen_t)n * (n + 1) / 2 : (R_xlen_t)n * n;
+    SEXP proto = binding(state, packed ? s_dpp_prototype : s_dpo_prototype);
+    if (XLENGTH(values) != len || !Rf_isS4(proto)) return R_NilValue;
+    SEXP data = PROTECT(Rf_allocVector(REALSXP, len));
+    memcpy(REAL(data), REAL_RO(values), (size_t)len * sizeof(double));
+    const char *side = upper ? "U" : "L";
+    if (packed) F77_CALL(dpptri)(side, &n, REAL(data), &info FCONE);
+    else F77_CALL(dpotri)(side, &n, REAL(data), &n, &info FCONE);
+    if (info != 0) {
+        UNPROTECT(1);
+        return R_NilValue;
+    }
+    SEXP names = PROTECT(margins(state, dn, upper, dn, upper, 1));
+    SEXP out = PROTECT(Rf_shallow_duplicate(proto));
+    Rf_setAttrib(out, s_Dim, dim);
+    Rf_setAttrib(out, s_Dimnames, names);
+    Rf_setAttrib(out, s_x, data);
+    Rf_setAttrib(out, s_uplo, uplo);
+    UNPROTECT(3);
+    return out;
+}
+
+/* Read only Matrix's own, unambiguous default cache entry. In particular
+ * the LU with natural column order and the unpermuted Cholesky used by
+ * chol() have different keys. Never retain the input or a factor here. */
+static SEXP default_factor(SEXP x, SEXP entry) {
+    SEXP cache = Rf_getAttrib(x, s_factors), impl = VECTOR_ELT(entry, 1);
+    if (TYPEOF(cache) != VECSXP || XLENGTH(cache) != 1 ||
+        string_value(Rf_getAttrib(cache, R_NamesSymbol)) != string_value(VECTOR_ELT(entry, 2)))
+        return impl;
+    SEXP value = VECTOR_ELT(cache, 0);
+    return Rf_isS4(value) &&
+        string_value(Rf_getAttrib(value, R_ClassSymbol)) == string_value(VECTOR_ELT(entry, 3)) ?
+        value : impl;
+}
+
 /* Consult the live dispatch table only for single-argument Matrix methods.
  * A flush, subclass or override goes back to full generic dispatch. */
 static SEXP factor_method(SEXP state, SEXP x, SEXP op) {
@@ -1141,7 +1197,33 @@ static SEXP factor_method(SEXP state, SEXP x, SEXP op) {
     if (name == R_NilValue || name == NA_STRING || !CHAR(name)[0] ||
         !string_is(Rf_getAttrib(cls, s_package), "Matrix")) return R_NilValue;
     SEXP tables = binding(state, s_factor_methods);
-    return matrix_method(tables, binding(binding(tables, op), Rf_installChar(name)));
+    SEXP key = Rf_installChar(name), method = binding(binding(tables, op), key);
+    if (TYPEOF(method) != CLOSXP) return R_NilValue;
+    if (op == s_lu || op == s_BunchKaufman || op == s_Cholesky) {
+        SEXP entry = binding(binding(tables, s_defaults), key);
+        if (TYPEOF(entry) == VECSXP && XLENGTH(entry) == 4 && VECTOR_ELT(entry, 0) == method) {
+            SEXP fast = default_factor(x, entry);
+            if (key != s_dspMatrix || TYPEOF(fast) != CLOSXP) return fast;
+            method = fast;
+        }
+    }
+    if (matrix_method(tables, method) == R_NilValue) return R_NilValue;
+    if (op == s_BunchKaufman && key != s_dsyMatrix) {
+        /* Some LAPACK builds crash in DSPTRF on a NaN pivot. Also
+         * check inherited methods and explicit options in the R path. */
+        if (key != s_dspMatrix) return R_NilValue;
+        SEXP data = Rf_getAttrib(x, s_x);
+        if (TYPEOF(data) != REALSXP) return R_NilValue;
+        const double *values = REAL_RO(data);
+        R_xlen_t n = XLENGTH(data);
+        for (R_xlen_t j = 0; j < n; ++j)
+            if (!isfinite(values[j])) return R_NilValue;
+    }
+    if (op == s_chol2inv && binding(tables, s_modern) != R_NilValue) {
+        SEXP inverse = inverse_triangle(state, x, name);
+        if (inverse != R_NilValue) return inverse;
+    }
+    return method;
 }
 
 SEXP am_matrix_factor(SEXP state, SEXP frame, SEXP op) {

@@ -54,6 +54,29 @@
   invisible(NULL)
 }
 
+# Each of these methods accepts the original input as its first formal.
+# Save the installed implementation before methods added its ... wrapper.
+# Never save a native symbol or infer defaults from another Matrix release.
+.amatrix_factor_defaults <- function(tables) {
+  defaults <- new.env(hash = FALSE, parent = emptyenv())
+  register <- function(op, cls, key, result = key) {
+    m <- tables[[op]][[cls]]
+    if (!is.function(m) || !identical(environment(m), tables$namespace)) return()
+    impl <- methods::unRematchDefinition(m)
+    if (!is.function(impl) || !identical(environment(impl), tables$namespace) ||
+        !is.call(body(impl)) || !identical(body(impl)[[1L]], quote(.Call))) return()
+    # The C fast path checks the original method against the live table
+    # before using either this implementation or this exact cache key.
+    defaults[[cls]] <- list(m, impl, key, result)
+  }
+  register("lu", "dgeMatrix", "denseLU")
+  register("lu", "dgCMatrix", "sparseLU~", "sparseLU")
+  register("BunchKaufman", "dsyMatrix", "BunchKaufman")
+  register("BunchKaufman", "dspMatrix", "pBunchKaufman")
+  register("Cholesky", "dsCMatrix", "sPDCholesky", "dCHMsimpl")
+  defaults
+}
+
 .onLoad <- function(libname, pkgname) {
   .amatrix_matrix_exports()
   # Session-unique id for object identity. Must not draw from R's RNG:
@@ -82,6 +105,19 @@
   # The inverse and matrix-RHS naming rules changed in separate releases,
   # both before Matrix started carrying axis labels through multiplication.
   matrix_version <- package_version(getNamespaceVersion("Matrix"))
+  # The factor keys and triangular chol results changed together in 1.6.
+  # Keep unfamiliar releases on their own methods.
+  if (matrix_version >= "1.6-0" && matrix_version < "1.8-0") {
+    .amatrix_state$dpp_prototype <- new("dppMatrix")
+    .amatrix_state$factor_methods$modern <- TRUE
+    .amatrix_state$factor_methods$defaults <- .amatrix_factor_defaults(.amatrix_state$factor_methods)
+    .amatrix_state$factor_methods$coerce <- methods::getMethodsForDispatch(
+      methods::getGeneric("coerce"), inherited = TRUE)
+    .amatrix_state$factor_methods$templates <- list(
+      dtrMatrix = new("dtrMatrix"), dtpMatrix = new("dtpMatrix"),
+      dtCMatrix = new("dtCMatrix", uplo = "L"), ddiMatrix = new("ddiMatrix"),
+      Schur = new("Schur"))
+  }
   .amatrix_state$unnamed_inverse <- matrix_version < "1.5-3"
   .amatrix_state$solve_rhs_names <- matrix_version < "1.6-0"
   .amatrix_state$legacy_empty_csc <- matrix_version < "1.6-0"

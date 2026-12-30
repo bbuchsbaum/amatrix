@@ -69,7 +69,7 @@
             (identical(class(x), .amatrix_dge_class) || inherits(x, "adgeMatrix")) &&
             .amatrix_standard_chol())
           return(.amatrix_matrix_compute(route, x, NULL, "chol"))
-        if (is.function(f)) return(f(x))
+        if (is.function(f)) return(.amatrix_plain_chol(x, f))
       }
       Matrix::chol(.amatrix_plain_input(x), ...)
     },
@@ -77,13 +77,22 @@
       if (nargs() == 1L) {
         f <- .Call(am_matrix_factor, .amatrix_state, environment(), quote(Cholesky))
         if (is.function(f)) return(f(A))
+        if (!is.null(f)) return(f)
       }
       Matrix::Cholesky(.amatrix_plain_input(A), ...)
     },
     chol2inv = .amatrix_factor_call(Matrix::chol2inv, quote(chol2inv)),
     lu = .amatrix_factor_call(Matrix::lu, quote(lu)),
-    BunchKaufman = .amatrix_factor_call(Matrix::BunchKaufman, quote(BunchKaufman)),
-    Schur = .amatrix_factor_call(Matrix::Schur, quote(Schur)),
+    BunchKaufman = .amatrix_factor_call(function(x, ...) {
+      Matrix::BunchKaufman(.amatrix_checked_bk_input(x), ...)
+    }, quote(BunchKaufman)),
+    Schur = function(x, ...) {
+      if (nargs() == 1L) {
+        f <- .Call(am_matrix_factor, .amatrix_state, environment(), quote(Schur))
+        if (is.function(f)) return(.amatrix_plain_schur(x, f))
+      }
+      Matrix::Schur(.amatrix_plain_input(x), ...)
+    },
     qr = function(x, ...) {
       if (!...length()) {
         value <- .Call(am_matrix_qr, .amatrix_state, environment(), parent.frame())
@@ -280,6 +289,111 @@
   identical(environment(f), tables$namespace)
 }
 
+# Reuse the triangular storage produced by Matrix's own factorization.
+# Custom coercions and unrecognized formats always go through as().
+.amatrix_chol_cast <- function(ch, to, tables) {
+  from <- class(ch)[1L]
+  convert <- tables$coerce[[paste0(from, "#", to)]]
+  if (!is.function(convert) || !identical(environment(convert), tables$namespace))
+    return(methods::as(ch, to))
+  out <- tables$templates[[to]]
+  if ((from == "Cholesky" && to == "dtrMatrix") ||
+      (from == "pCholesky" && to == "dtpMatrix")) {
+    attr(out, "uplo") <- ch@uplo
+  } else if (from == "dCHMsimpl" && to == "dtCMatrix" &&
+             identical(ch@p, c(0L, cumsum(ch@nz))) &&
+             length(ch@i) == length(ch@x) && ch@p[length(ch@p)] == length(ch@x)) {
+    # A noncompact CHOLMOD factor can have gaps between columns.
+    attr(out, "p") <- ch@p
+    attr(out, "i") <- ch@i
+  } else return(methods::as(ch, to))
+  attr(out, "Dim") <- ch@Dim
+  attr(out, "x") <- ch@x
+  out
+}
+
+.amatrix_plain_chol <- function(x, method) {
+  tables <- .amatrix_state$factor_methods
+  if (!isTRUE(tables$modern)) return(method(x))
+  cls <- class(x)[1L]
+  if (cls == "dgeMatrix" || cls == "dgCMatrix") {
+    sym <- Matrix::forceSymmetric(x, "U")
+    fun <- tables$chol[[class(sym)[1L]]]
+    ch <- if (class(sym)[1L] %in% c("dsyMatrix", "dsCMatrix") &&
+              is.function(fun) && identical(environment(fun), tables$namespace))
+      .amatrix_plain_chol(sym, fun) else Matrix::chol(sym)
+    ch@Dimnames <- x@Dimnames
+    return(ch)
+  }
+  ch <- switch(cls,
+    dsyMatrix = .amatrix_chol_cast(Matrix::Cholesky(x, perm = FALSE, tol = -1),
+                                    "dtrMatrix", tables),
+    dspMatrix = .amatrix_chol_cast(Matrix::Cholesky(x), "dtpMatrix", tables),
+    dsCMatrix = Matrix::t(.amatrix_chol_cast(
+      Matrix::Cholesky(x, perm = FALSE, LDL = FALSE, super = FALSE), "dtCMatrix", tables)),
+    return(method(x)))
+  ch@Dimnames <- dimnames(x)
+  if (cls != "dsCMatrix" && ch@uplo != "U") Matrix::t(ch) else ch
+}
+
+# Use the installed matrix Schur method for a general real input. A
+# symmetric input has a diagonal Schur form, with eigenvectors as Q.
+# Reuse checked class prototypes just as in .amatrix_plain_dge().
+.amatrix_plain_schur <- function(x, method) {
+  tables <- .amatrix_state$factor_methods
+  if (!isTRUE(tables$modern)) return(method(x))
+  cls <- class(x)[1L]
+  if (cls != "dgeMatrix" && cls != "dsyMatrix") return(method(x))
+  shape <- x@Dim
+  if (!shape[1L] || shape[1L] != shape[2L]) return(method(x))
+  empty <- list(NULL, NULL)
+  if (cls == "dgeMatrix") {
+    decompose <- tables$Schur$matrix
+    if (!is.function(decompose) || !identical(environment(decompose), tables$namespace) ||
+        !all(is.finite(range(x@x)))) return(method(x))
+    a <- x@x
+    dim(a) <- shape
+    dec <- decompose(a)
+    values <- dec$EValues
+    q <- dec$Q
+    labels <- x@Dimnames
+    if (is.complex(values)) {
+      triangular <- .amatrix_plain_dge(as.double(dec$T), shape, empty)
+    } else {
+      triangular <- tables$templates$dtrMatrix
+      attr(triangular, "Dim") <- shape
+      attr(triangular, "x") <- as.double(dec$T)
+    }
+  } else {
+    dec <- base::eigen(x, symmetric = TRUE)
+    values <- as.double(dec$values)
+    q <- dec$vectors
+    labels <- dimnames(x)
+    triangular <- tables$templates$ddiMatrix
+    attr(triangular, "Dim") <- shape
+    attr(triangular, "x") <- values
+  }
+  out <- tables$templates$Schur
+  attr(out, "Dim") <- shape
+  attr(out, "Dimnames") <- labels
+  attr(out, "Q") <- .amatrix_plain_dge(as.double(q), shape, empty)
+  attr(out, "T") <- triangular
+  attr(out, "EValues") <- values
+  out
+}
+
+# A non-finite pivot can crash DSPTRF before it reports a singularity.
+# Check only the installed packed method. A user method may handle NAs.
+.amatrix_checked_bk_input <- function(x) {
+  if (isS4(x) && is(x, "dspMatrix") && any(!is.finite(x@x))) {
+    m <- methods::selectMethod("BunchKaufman", class(x)[1L],
+                               fdef = Matrix::BunchKaufman, optional = TRUE)
+    if (is.function(m) && identical(environment(m), .amatrix_state$factor_methods$namespace))
+      stop("BunchKaufman cannot factor a packed matrix with non-finite entries", call. = FALSE)
+  }
+  x
+}
+
 .amatrix_factor_call <- function(generic, op) {
   force(generic)
   force(op)
@@ -287,6 +401,7 @@
     if (nargs() == 1L) {
       f <- .Call(am_matrix_factor, .amatrix_state, environment(), op)
       if (is.function(f)) return(f(x))
+      if (!is.null(f)) return(f)
     }
     generic(.amatrix_plain_input(x), ...)
   }

@@ -400,6 +400,13 @@ local({
       for (i in 1:2) compare(run(plain), reference(control))
     }
   }
+  singleton <- new("dtpMatrix", Dim = c(1L, 1L), x = 3)
+  stopifnot(identical(with_amatrix(keep_classes = TRUE, code = chol2inv(singleton)),
+                      Matrix::chol2inv(singleton)))
+  # Do not invoke the reference here. DSPTRF can crash on a NaN pivot.
+  packed_na <- new("dspMatrix", Dim = c(1L, 1L), x = NA_real_)
+  blocked <- observe(with_amatrix(keep_classes = TRUE, code = BunchKaufman(packed_na)))
+  stopifnot(is.list(blocked$value), grepl("non-finite", blocked$value$error, fixed = TRUE))
   x <- adgeMatrix(a, mode = "exact")
   ch <- amatrix_materialize_host(am_chol_factor(x))
   stopifnot(identical(class(ch), class(Matrix::chol(a))),
@@ -911,6 +918,33 @@ local({
   })
   invisible(f(h))
   invisible(f(s))
+  symmetric <- Matrix::forceSymmetric(s)
+  factorize <- with_amatrix(keep_classes = TRUE, code = function(A) Cholesky(A))
+  invisible(factorize(symmetric))
+  setMethod("Cholesky", "dsCMatrix", function(A, ...) 108L, where = globalenv())
+  stopifnot(identical(factorize(symmetric), 108L))
+  triangle <- new("dtrMatrix", Dim = h@Dim, x = h@x)
+  invert <- with_amatrix(keep_classes = TRUE, code = function(x) chol2inv(x))
+  invisible(invert(triangle))
+  setMethod("chol2inv", "dtrMatrix", function(x, ...) 109L, where = globalenv())
+  stopifnot(identical(invert(triangle), 109L))
+  factor_packed <- with_amatrix(keep_classes = TRUE, code = function(x, ...) BunchKaufman(x, ...))
+  packed <- Matrix::pack(Matrix::forceSymmetric(h))
+  invisible(factor_packed(packed))
+  setMethod("BunchKaufman", "dspMatrix", function(x, ...) 110L, where = globalenv())
+  stopifnot(identical(factor_packed(packed), 110L))
+  packed@x[1L] <- NA_real_
+  stopifnot(identical(factor_packed(packed), 110L),
+            identical(factor_packed(packed, warnSing = FALSE), 110L))
+  if (packageVersion("Matrix") >= "1.6-0") {
+    dense <- Matrix::forceSymmetric(h)
+    upper <- with_amatrix(keep_classes = TRUE, code = function(x) chol(x))
+    invisible(upper(dense))
+    setAs("Cholesky", "dtrMatrix", function(from) {
+      new("dtrMatrix", Dim = from@Dim, x = rep(42, prod(from@Dim)))
+    }, where = globalenv())
+    stopifnot(identical(upper(dense), Matrix::chol(dense)), upper(dense)@x[1L] == 42)
+  }
   local({
     qr.dgeMatrix <- function(x, ...) 101L
     dense <- with_amatrix(keep_classes = TRUE, code = function(x) qr(x))

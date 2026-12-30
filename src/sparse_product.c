@@ -284,16 +284,16 @@ static inline void store_panel_row(const product *p, int i, int j, int width, co
 static inline void pack_rhs(const product *p, double *panel, int first, int width, int pitch) {
     int l = 0;
 #if AM_SCATTER_WIDTH == 16
-    /* Transpose pairs of adjacent rows with contiguous loads and stores.
-     * Leave odd rows, partial panels and larger working sets to the
-     * original loop. Eight doubles per row fit 1024 rows in 64 KiB. */
-    if (pitch == 8 && width == 8 && p->k <= 1024) {
+    /* Transpose adjacent rows with contiguous loads and stores. For
+     * long right sides, four doubles fit 2048 rows in 64 KiB. */
+    if (width == pitch && ((pitch == 8 && p->k <= 1024) ||
+                          (p->n >= 128 && p->k <= 2048 && (pitch == 4 || pitch == 8)))) {
         for (; l + 1 < p->k; l += 2) {
-            for (int c = 0; c < 8; c += 2) {
+            for (int c = 0; c < pitch; c += 2) {
                 const double *a = p->b + (R_xlen_t)(first+c)*p->k + l;
                 float64x2_t u = vld1q_f64(a), v = vld1q_f64(a + p->k);
-                vst1q_f64(panel + 8*l + c, vzip1q_f64(u, v));
-                vst1q_f64(panel + 8*(l+1) + c, vzip2q_f64(u, v));
+                vst1q_f64(panel + pitch*l + c, vzip1q_f64(u, v));
+                vst1q_f64(panel + pitch*(l+1) + c, vzip2q_f64(u, v));
             }
         }
     }
@@ -491,8 +491,12 @@ static void sparse_panels(void *context, size_t part) {
         const int j = pitch * block;
         const int width = n - j < pitch ? n - j : pitch;
         if (p->kind == 1) {
-            pack_rhs(p, panel, j, width, 8);
-            dot_panel(p, panel, j, width, 8, 0, m);
+            pack_rhs(p, panel, j, width, pitch);
+#if AM_SCATTER_WIDTH == 16
+            if (pitch == 4) dot_panel(p, panel, j, width, 4, 0, m);
+            else
+#endif
+                dot_panel(p, panel, j, width, 8, 0, m);
         } else if (pitch == 2) scatter_panel(p, panel, j, width, 2);
         else if (pitch == 4) scatter_panel(p, panel, j, width, 4);
 #if AM_SCATTER_WIDTH == 16
@@ -514,6 +518,53 @@ static void run_blocks(product *p, int count, int batch, void (*work)(void *, si
     }
 }
 
+#if AM_SCATTER_WIDTH == 16
+/* When most rows or columns are empty, filling and reading a full panel
+ * costs more than traversing the entries. Expand just the column indices
+ * once (at most 4095 ints). Two output columns share each index lookup.
+ * Visit stored zeros too, and keep the CSC order even on the odd tail. */
+static void sparse_pairs(const product *p, int nnz) {
+    const int m = p->m, k = p->k, n = p->n;
+    const csc a = p->a;
+    int *cols = (int *)R_alloc(nnz, sizeof(int));
+    for (int l = 0; l < k; ++l)
+        for (int z = a.p[l]; z < a.p[l+1]; ++z) cols[z] = l;
+    double *restrict out = p->out;
+    const double *b = p->b;
+    for (int j = 0; j < n; j += 2) {
+        if (j && !(j % 256)) R_CheckUserInterrupt();
+        if (j + 1 == n) {
+            memset(out, 0, (size_t)m * sizeof(double));
+            for (int z = 0; z < nnz; ++z) out[a.i[z]] += a.x[z] * b[cols[z]];
+            break;
+        }
+        memset(out, 0, 2 * (size_t)m * sizeof(double));
+        for (int z = 0; z < nnz; ++z) {
+            const int row = a.i[z], col = cols[z];
+            out[row]     += a.x[z] * b[col];
+            out[row + m] += a.x[z] * b[col + k];
+        }
+        out += 2*m;
+        b += 2*k;
+    }
+}
+
+/* A bounded transpose pays off for a wide right side with a few
+ * nonzeros per row. Return the packed width, or zero to scatter.
+ * Check the dimension limits before scaling any of the counts. */
+static int row_dot_width(int m, int k, int n, int nnz, double work) {
+    if (m < 64 || m > 2048 || k < 64 || k > 2048 || n < 64 ||
+        nnz < m || nnz < k || work < 65536) return 0;
+    if (k <= 1024) return nnz <= 24*m && nnz <= 32*k ? 8 : 0;
+    if (n < 128 || work < 262144) return 0;
+    /* Short outputs benefit from longer dots. With two large operands,
+     * halve the width to keep each right-hand panel within 64 KiB. */
+    if (m <= 512 && nnz <= 4*k && nnz <= 96*m) return 8;
+    if (m > 1024 && nnz >= 4*k && nnz <= 16*k && nnz <= 24*m) return 4;
+    return 0;
+}
+#endif
+
 static void mixed_product(product *p, int dense_left) {
     const int m = p->m, n = p->n, k = p->k;
     const csc a = p->a;
@@ -529,24 +580,29 @@ static void mixed_product(product *p, int dense_left) {
         run_blocks(p, n, m <= 8 ? 32768 : 1024, dense_by_sparse);
         return;
     }
-    int j = 0, batch = 32;
+    int j = 0, batch = 32, pitch = 8;
 #if AM_SCATTER_WIDTH == 16
-    /* For wide S %*% X, a bounded CSC transpose lets the existing dot
-     * kernel write each result once. The transpose visits columns in
-     * order, preserving the original sequence of additions in every row.
-     * Avoid packing mostly empty inputs and long dot products. */
-    if (p->kind == 0 && n >= 64 && m >= 64 && k >= 64 &&
-        m <= 2048 && k <= 1024 && work >= 65536 &&
-        nnz >= m && nnz >= k && nnz <= 24*m && nnz <= 32*k) {
+    /* Leave the large parallel panels and heavily populated rows alone. */
+    if (p->kind == 0 && n >= 16 && n <= 1024 && m >= 64 && m <= 4096 &&
+        k >= 64 && k <= 4096 && work < 1048576 && (nnz < m || nnz < k) &&
+        nnz <= 4*m && nnz <= 8*k) {
+        if (!nnz) memset(p->out, 0, (size_t)m * n * sizeof(double));
+        else sparse_pairs(p, nnz);
+        return;
+    }
+    /* The transpose visits columns in order, preserving the original
+     * sequence of additions in every row. */
+    int width = p->kind == 0 ? row_dot_width(m, k, n, nnz, work) : 0;
+    if (width) {
         p->a = transpose(a, m, k);
         p->kind = 1;
+        pitch = width;
         /* At most 32768 entries x 1024 columns between interrupt checks. */
         batch = 128;
     }
 #endif
     const int rows = p->kind == 1 ? k : m;
     if ((n >= 4 || (p->kind != 1 && n >= 2 && nnz >= 65536)) && rows <= 32768) {
-        int pitch = 8;
         if (p->kind != 1 && nnz >= 65536)
             pitch = n == 2 ? 2 : n <= 24 ? 4 : 8;
 #if AM_SCATTER_WIDTH == 16
@@ -558,7 +614,7 @@ static void mixed_product(product *p, int dense_left) {
 #endif
         p->pitch = pitch;
         const int blocks = n / pitch + (n % pitch != 0);
-        if ((work >= 1048576 || pitch < 8) && blocks > 1)
+        if ((work >= 1048576 || (pitch < 8 && p->kind != 1)) && blocks > 1)
             p->workers = am_cpu_workers(blocks < 6 ? blocks : 6);
         double small[8 * 128];
         size_t need = (size_t)rows * pitch * p->workers;

@@ -223,3 +223,71 @@ test_that("wide dense right sides preserve CSC term order and the last partial p
   bad@i[7L] <- m
   expect_null(.Call(am_cpu_product, .amatrix_state, bad, y, 0L))
 })
+
+test_that("very sparse products preserve stored zeros, empty columns and odd tails", {
+  withr::local_seed(71612L)
+  withr::local_options(list(amatrix.cpu_threads = 1L))
+  for (dims in list(c(257L, 64L), c(64L, 257L), c(513L, 511L))) {
+    m <- dims[1L]
+    k <- dims[2L]
+    s <- Matrix::sparseMatrix(i = c(1L, 1L, 1L, 2L, m),
+                              j = c(1L, 2L, k - 1L, 4L, k),
+                              x = c(3, 1e20, -1e20, 0, -2), dims = dims)
+    rownames(s) <- paste0("r", seq_len(m))
+    empty <- Matrix::sparseMatrix(i = integer(), j = integer(), x = numeric(), dims = dims)
+    for (n in c(15L, 16L, 17L, 257L, 512L)) {
+      b <- matrix(rnorm(k * n), k, n)
+      b[c(1L, 2L, k - 1L), ] <- 1
+      colnames(b) <- paste0("b", seq_len(n))
+      h <- new("dgeMatrix", Dim = dim(b), Dimnames = dimnames(b), x = as.double(b))
+      y <- adgeMatrix(h, mode = "exact")
+      for (a in list(s, empty)) {
+        x <- adgCMatrix(a, mode = "exact")
+        expected <- a %*% h
+        z <- x %*% y
+        expect_identical(z@x, expected@x)
+        expect_identical(z@x[seq.int(1L, m * n, m)], numeric(n))
+        expect_identical(dimnames(z), dimnames(expected))
+        ordinary <- with_amatrix(keep_classes = TRUE, code = a %*% h)
+        expect_identical(ordinary, expected)
+      }
+    }
+    # A structural zero does not multiply Inf. A stored zero does.
+    h@x[seq.int(4L, k * n, k)] <- Inf
+    z <- with_amatrix(keep_classes = TRUE, code = s %*% h)
+    expect_identical(z, s %*% h)
+    expect_true(all(is.nan(z@x[seq.int(2L, m * n, m)])))
+    expect_true(all(z@x[seq.int(3L, m * n, m)] == 0))
+    x <- adgCMatrix(s, mode = "exact")
+    x@i[1L] <- m
+    expect_null(.Call(am_cpu_product, .amatrix_state, x, y, 0L))
+  }
+  # More than four entries per column, yet fewer entries than output rows.
+  s <- Matrix::rsparsematrix(2047L, 256L, nnz = 1280L)
+  b <- new("dgeMatrix", Dim = c(256L, 257L), x = rnorm(256L * 257L))
+  expect_equal(with_amatrix(keep_classes = TRUE, code = s %*% b), s %*% b,
+               tolerance = 1e-10)
+})
+
+test_that("long right sides preserve the last row and partial four and eight lane panels", {
+  withr::local_seed(64117L)
+  for (m in c(96L, 1281L)) {
+    k <- 1537L
+    n <- 131L
+    a <- Matrix::rsparsematrix(m, k, nnz = k * if (m < 512L) 2L else 8L)
+    a[m, k] <- 3
+    b <- new("dgeMatrix", Dim = c(k, n), x = rnorm(k * n))
+    for (cross in c(FALSE, TRUE)) {
+      h <- if (cross) Matrix::t(a) else a
+      x <- adgCMatrix(h, mode = "exact")
+      y <- adgeMatrix(b, mode = "exact")
+      ref <- if (cross) Matrix::crossprod(h, b) else h %*% b
+      product <- if (cross) function() crossprod(x, y) else function() x %*% y
+      single <- withr::with_options(list(amatrix.cpu_threads = 1L), product())
+      multi <- withr::with_options(list(amatrix.cpu_threads = 6L), product())
+      expect_identical(multi@x, single@x)
+      expect_identical(dim(multi), dim(ref))
+      expect_equal(multi@x, ref@x, tolerance = 1e-10)
+    }
+  }
+})

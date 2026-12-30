@@ -67,11 +67,12 @@ by_size <- function(n, rounds) {
   labels <- paste0("x", seq_len(n))
   h <- new("dgeMatrix", Dim = c(n, n), Dimnames = list(labels, labels), x = as.double(a))
   sym <- Matrix::forceSymmetric(h)
+  packed <- Matrix::pack(sym)
   s <- Matrix::band(as(h, "CsparseMatrix"), -1L, 1L)
   ss <- Matrix::forceSymmetric(s)
   tr <- new("dtrMatrix", Dim = h@Dim, Dimnames = h@Dimnames, x = as.double(base::chol(a)))
-  cases <- list(lu = list(h, s), chol = list(sym, ss), Cholesky = list(ss),
-                chol2inv = list(tr), BunchKaufman = list(sym), Schur = list(h, sym))
+  cases <- list(lu = list(h, s), chol = list(h, s, sym, packed, ss), Cholesky = list(ss),
+                chol2inv = list(tr, Matrix::pack(tr)), BunchKaufman = list(sym, packed), Schur = list(h, sym))
   do.call(rbind, lapply(names(cases), function(op) {
     do.call(rbind, lapply(cases[[op]], function(x) {
       rbind(measure(x, op, n, FALSE, rounds), measure(x, op, n, TRUE, rounds))
