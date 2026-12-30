@@ -6,6 +6,7 @@
 #include <limits.h>
 #include <math.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #if defined(__aarch64__) && defined(__ARM_NEON)
@@ -33,7 +34,8 @@
     F(matmul_fallback) F(margin_fallback) F(empty_mean) F(nan_as_missing) F(resident_entry) F(cold_support) F(auto) \
     F(sparse_qr) F(qr) F(Cholesky) F(A) F(solve) F(a) F(b) F(factor_methods) F(namespace) F(package) \
     F(dpo_prototype) F(dsc_prototype) F(uplo) F(perm) F(lu) F(BunchKaufman) F(modern) \
-    F(chol2inv) F(diag) F(dpp_prototype) F(defaults) F(dspMatrix) F(dsyMatrix)
+    F(chol2inv) F(diag) F(dpp_prototype) F(defaults) F(dspMatrix) F(dsyMatrix) \
+    F(matrix_methods) F(resolve) F(rowMeans) F(colMeans) F(t) F(dpoMatrix)
 
 #define DECLARE(name) static SEXP s_##name;
 AM_SYMBOLS(DECLARE)
@@ -41,9 +43,37 @@ AM_SYMBOLS(DECLARE)
 static SEXP cls_dense, cls_sparse, cls_dge, cls_dgc, name_cpu, name_auto;
 static SEXP qr_dge, qr_default, s3_table;
 static SEXP opt_min_elements, opt_blas, opt_cache_lu;
+/* Keys of the live methods tables. Intern them once, never build a
+ * signature string in a product or reduction. */
+enum { ARG_DGE, ARG_DGC, ARG_LU, ARG_NUM, ARG_INT, ARG_LGL, ARG_MAT, ARG_MISSING, N_ARG_TYPES };
+static SEXP arg_key[N_ARG_TYPES], pair_key[N_ARG_TYPES][N_ARG_TYPES];
+static SEXP op_product, op_read, op_arith[4], columns_key[2];
+
+static void init_signatures(void) {
+    const char *cls[] = {"dgeMatrix", "dgCMatrix", "denseLU", "numeric", "integer",
+                         "logical", "matrix", "missing"};
+    for (int i = 0; i < N_ARG_TYPES; ++i) {
+        arg_key[i] = Rf_install(cls[i]);
+        /* Ordinary matrices or LU on the left. Only scaling also
+         * accepts a scalar on the left. */
+        int count = i <= ARG_LU ? N_ARG_TYPES : i <= ARG_INT ? 2 : 0;
+        for (int j = 0; j < count; ++j) {
+            char key[32];
+            snprintf(key, sizeof(key), "%s#%s", cls[i], cls[j]);
+            pair_key[i][j] = Rf_install(key);
+        }
+    }
+    op_product = Rf_install("%*%");
+    op_read = Rf_install("as.matrix");
+    const char *arith[] = {"+", "-", "*", "/"};
+    for (int i = 0; i < 4; ++i) op_arith[i] = Rf_install(arith[i]);
+    columns_key[0] = Rf_install("dgeMatrix#missing#integer#logical");
+    columns_key[1] = Rf_install("dgeMatrix#missing#integer#missing");
+}
 
 void am_cpu_init(void) {
     am_workers_init();
+    init_signatures();
 #define INSTALL(name) s_##name = Rf_install(#name);
     AM_SYMBOLS(INSTALL)
 #undef INSTALL
@@ -68,6 +98,44 @@ static inline SEXP binding(SEXP env, SEXP sym) {
 #else
     return R_existsVarInFrame(env, sym) ? Rf_eval(sym, env) : R_NilValue;
 #endif
+}
+
+static SEXP matrix_method(SEXP tables, SEXP fn) {
+    if (TYPEOF(fn) != CLOSXP) return R_NilValue;
+#if R_VERSION >= R_Version(4, 5, 0)
+    SEXP env = R_ClosureEnv(fn);
+#else
+    SEXP env = CLOENV(fn);
+#endif
+    return env == binding(tables, s_namespace) ? fn : R_NilValue;
+}
+
+/* A cleared table must be resolved again. An unknown key, a changed
+ * signature or a method owned by another namespace uses normal dispatch. */
+static int matrix_operator(SEXP state, SEXP op, SEXP key) {
+    SEXP tables = binding(state, s_matrix_methods);
+    SEXP table = binding(tables, op);
+    if (!key || TYPEOF(table) != ENVSXP) return 0;
+    SEXP method = binding(table, key);
+    if (method == R_NilValue) {
+        SEXP fn = binding(tables, s_resolve);
+        if (TYPEOF(fn) != CLOSXP) return 0;
+        SEXP name = PROTECT(Rf_ScalarString(PRINTNAME(op)));
+        SEXP sig = PROTECT(Rf_ScalarString(PRINTNAME(key)));
+        SEXP call = PROTECT(Rf_lang3(fn, name, sig));
+        Rf_eval(call, R_BaseEnv);
+        UNPROTECT(3);
+        method = binding(table, key);
+    }
+    return matrix_method(tables, method) != R_NilValue;
+}
+
+/* The caller has validated both shapes and their storage. */
+static int rhs_kind(SEXP x, const am_view *v) {
+    if (x == R_NilValue) return ARG_MISSING;
+    if (Rf_isS4(x)) return v->p == R_NilValue ? ARG_DGE : ARG_DGC;
+    if (Rf_getAttrib(x, R_DimSymbol) != R_NilValue) return ARG_MAT;
+    return TYPEOF(x) == REALSXP ? ARG_NUM : TYPEOF(x) == INTSXP ? ARG_INT : ARG_LGL;
 }
 
 static inline int string_is(SEXP value, const char *s) {
@@ -882,6 +950,8 @@ static SEXP reversed_axes(SEXP names) {
 SEXP am_matrix_transpose(SEXP state, SEXP x, SEXP inverse_only) {
     am_view a;
     if (!matrix_view(x, &a) || a.p != R_NilValue) return R_NilValue;
+    if (Rf_asLogical(inverse_only) == FALSE && !matrix_operator(state, s_t, arg_key[ARG_DGE]))
+        return R_NilValue;
 #if R_VERSION >= R_Version(4, 5, 0)
     if (ANY_ATTRIB(a.data) || ANY_ATTRIB(a.dim)) return R_NilValue;
 #else
@@ -990,7 +1060,8 @@ static SEXP cpu_solve(SEXP state, SEXP x, SEXP y, int planned, SEXP route) {
     int plain = route != R_NilValue;
     SEXP perm = R_NilValue;
     if (!(plain ? matrix_view(x, &a) : view(x, &a))) {
-        if (!plain || y == R_NilValue || !Rf_isS4(x) || !Rf_inherits(x, "denseLU") ||
+        if (!plain || y == R_NilValue || !Rf_isS4(x) ||
+            string_value(Rf_getAttrib(x, R_ClassSymbol)) != PRINTNAME(arg_key[ARG_LU]) ||
             !string_is(Rf_getAttrib(Rf_getAttrib(x, R_ClassSymbol), s_package), "Matrix") ||
             Rf_asLogical(binding(state, s_solve_rhs_names)) == TRUE ||
             !matrix_slots(x, &a, 0)) return R_NilValue;
@@ -1037,6 +1108,8 @@ static SEXP cpu_solve(SEXP state, SEXP x, SEXP y, int planned, SEXP route) {
             (dn != R_NilValue && (TYPEOF(dn) != VECSXP || XLENGTH(dn) != 2)))
             return R_NilValue;
     }
+    if (plain && !matrix_operator(state, s_solve,
+            pair_key[perm == R_NilValue ? ARG_DGE : ARG_LU][rhs_kind(y, &b)])) return R_NilValue;
     if (perm != R_NilValue) {
         if (vector || TYPEOF(data) != REALSXP) return R_NilValue;
         SEXP result = PROTECT(am_lu_values(a.data, perm, data, n, p, 1));
@@ -1122,16 +1195,6 @@ SEXP am_matrix_solve(SEXP state, SEXP frame, SEXP inverse, SEXP route) {
     SEXP ans = missing || b != R_NilValue ? cpu_solve(state, a, b, 0, route) : R_NilValue;
     UNPROTECT(2);
     return ans;
-}
-
-static SEXP matrix_method(SEXP tables, SEXP fn) {
-    if (TYPEOF(fn) != CLOSXP) return R_NilValue;
-#if R_VERSION >= R_Version(4, 5, 0)
-    SEXP env = R_ClosureEnv(fn);
-#else
-    SEXP env = CLOENV(fn);
-#endif
-    return env == binding(tables, s_namespace) ? fn : R_NilValue;
 }
 
 /* Invert an explicit Cholesky triangle in its existing layout. Copy the
@@ -1337,7 +1400,11 @@ static SEXP cpu_product(SEXP state, SEXP x, SEXP y, int kind, int planned, SEXP 
     if ((double) m * n > R_XLEN_T_MAX) return R_NilValue;
     /* NULL requests Matrix's own generic. A returned route requests
      * backend planning for a supported, conformable ordinary product. */
-    if (plain && !matrix_cpu(state, route, x, y, ops[kind], &a)) return route;
+    if (plain) {
+        SEXP key = pair_key[a.p == R_NilValue ? ARG_DGE : ARG_DGC][rhs_kind(y, &b)];
+        if (!matrix_operator(state, kind ? ops[kind] : op_product, key)) return R_NilValue;
+        if (!matrix_cpu(state, route, x, y, ops[kind], &a)) return route;
+    }
     /* At most one input is ordinary. Convert its integer or logical
      * values only after shape checks and a confirmed CPU decision. */
     int converted = 0;
@@ -1561,7 +1628,13 @@ static SEXP cpu_arith(SEXP state, SEXP x, SEXP y, SEXP op, SEXP route) {
         if ((wrapped && !current_host(obj)) || (other_wrapped && !current_host(rhs)) ||
             !(wrapped ? builtin_cpu(state, obj, s_ewise, rhs, &a)
                       : builtin_cpu(state, rhs, s_ewise, obj, &b))) return route;
-    } else if (plain && !matrix_cpu(state, route, obj, rhs, s_ewise, &a)) return route;
+    } else if (plain) {
+        int i = a.p == R_NilValue ? ARG_DGE : ARG_DGC, j = rhs_kind(rhs, &b);
+        SEXP key = reverse ? pair_key[j][i] : pair_key[i][j];
+        int idx = *name == '+' ? 0 : *name == '-' ? 1 : *name == '*' ? 2 : 3;
+        if (!matrix_operator(state, op_arith[idx], key)) return R_NilValue;
+        if (!matrix_cpu(state, route, obj, rhs, s_ewise, &a)) return route;
+    }
     /* Request pointers only after choosing the host. Both operands may
      * be unread results that the device can consume without a transfer. */
     const double *u = REAL_RO(a.data), *v = second == R_NilValue ? NULL : REAL_RO(second);
@@ -1756,6 +1829,9 @@ static SEXP cpu_reduce(SEXP state, SEXP x, int kind, int remove, SEXP route) {
     if (kind < 0 || kind > 3) return R_NilValue;
     if (route != R_NilValue) {
         if (!matrix_view(x, &a) || !a.nr || !a.nc) return R_NilValue;
+        SEXP methods[] = {s_rowSums, s_colSums, s_rowMeans, s_colMeans};
+        if (!matrix_operator(state, methods[kind], arg_key[a.p == R_NilValue ? ARG_DGE : ARG_DGC]))
+            return R_NilValue;
         if (!matrix_cpu(state, route, x, R_NilValue, (kind & 1) ? s_colSums : s_rowSums, &a))
             return route;
     } else if (!view(x, &a) ||
@@ -2179,15 +2255,16 @@ SEXP am_cpu_read(SEXP state, SEXP x, SEXP diagonal) {
     return am_host_matrix(a.data, a.dim, a.names);
 }
 
-SEXP am_matrix_diagonal(SEXP x, SEXP names) {
+SEXP am_matrix_diagonal(SEXP state, SEXP x, SEXP names) {
     am_view a;
-    if (!matrix_view(x, &a)) return R_NilValue;
+    if (!matrix_view(x, &a) ||
+        !matrix_operator(state, s_diag, arg_key[a.p == R_NilValue ? ARG_DGE : ARG_DGC])) return R_NilValue;
     return read_diagonal(a, names);
 }
 
 /* Common dense column extraction. Index conversion, named axes, dropping
  * dimensions and nonstandard subscripts remain Matrix's responsibility. */
-static SEXP cpu_columns(SEXP state, SEXP x, SEXP j, SEXP drop, int plain) {
+static SEXP cpu_columns(SEXP state, SEXP x, SEXP j, SEXP drop, int plain, int omitted) {
     am_view a;
     if (TYPEOF(j) != INTSXP || Rf_isObject(j) || XLENGTH(j) > INT_MAX ||
         Rf_getAttrib(j, R_DimSymbol) != R_NilValue ||
@@ -2200,6 +2277,9 @@ static SEXP cpu_columns(SEXP state, SEXP x, SEXP j, SEXP drop, int plain) {
     int n = (int) XLENGTH(j);
     if ((LOGICAL(drop)[0] && (a.nr == 1 || n == 1)) ||
         (double) a.nr * n > R_XLEN_T_MAX) return R_NilValue;
+    if (plain && string_value(Rf_getAttrib(x, R_ClassSymbol)) == cls_dge &&
+        (Rf_isObject(drop) || !matrix_operator(state, R_BracketSymbol, columns_key[omitted])))
+        return R_NilValue;
     const int *index = INTEGER(j);
     for (int k = 0; k < n; ++k)
         if (index[k] < 1 || index[k] > a.nc) return R_NilValue;
@@ -2222,22 +2302,24 @@ static SEXP cpu_columns(SEXP state, SEXP x, SEXP j, SEXP drop, int plain) {
 }
 
 SEXP am_cpu_columns(SEXP state, SEXP x, SEXP j, SEXP drop) {
-    return cpu_columns(state, x, j, drop, 0);
+    return cpu_columns(state, x, j, drop, 0, 0);
 }
 
-SEXP am_matrix_columns(SEXP state, SEXP x, SEXP j, SEXP drop) {
-    return cpu_columns(state, x, j, drop, 1);
+SEXP am_matrix_columns(SEXP state, SEXP x, SEXP j, SEXP drop, SEXP omitted) {
+    return cpu_columns(state, x, j, drop, 1, Rf_asLogical(omitted) == TRUE);
 }
 
-SEXP am_matrix_read(SEXP x) {
+SEXP am_matrix_read(SEXP state, SEXP x) {
     am_view a;
-    if (matrix_view(x, &a) && a.p == R_NilValue)
+    if (matrix_view(x, &a) && a.p == R_NilValue && matrix_operator(state, op_read, arg_key[ARG_DGE]))
         return am_host_matrix(a.data, a.dim, a.names);
     if (!Rf_isS4(x)) return R_NilValue;
     SEXP cls = Rf_getAttrib(x, R_ClassSymbol);
     if ((!string_is(cls, "dpoMatrix") && !string_is(cls, "dsyMatrix")) ||
         !string_is(Rf_getAttrib(cls, s_package), "Matrix") ||
         !matrix_slots(x, &a, 0) || a.nr != a.nc) return R_NilValue;
+    if (!matrix_operator(state, op_read, string_is(cls, "dpoMatrix") ? s_dpoMatrix : s_dsyMatrix))
+        return R_NilValue;
     /* Let the installed Matrix select labels for asymmetric dimnames. */
     SEXP labels = Rf_getAttrib(a.names, R_NamesSymbol);
     if (VECTOR_ELT(a.names, 0) != VECTOR_ELT(a.names, 1) ||

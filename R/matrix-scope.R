@@ -48,7 +48,7 @@
         return(Matrix::diag(..., names = names))
       }
       if (!...length() && isS4(x)) {
-        value <- .Call(am_matrix_diagonal, x, names)
+        value <- .Call(am_matrix_diagonal, .amatrix_state, x, names)
         if (!is.null(value)) return(value)
       }
       x <- .amatrix_plain_factor(x)
@@ -211,7 +211,7 @@
     `[` = .amatrix_matrix_bracket,
     as.matrix = function(x, ...) {
       if (!...length()) {
-        value <- .Call(am_matrix_read, x)
+        value <- .Call(am_matrix_read, .amatrix_state, x)
         if (!is.null(value)) return(value)
       }
       Matrix::as.matrix(.amatrix_plain_factor(x), ...)
@@ -469,6 +469,12 @@
   force(route)
   function(x, y = NULL, ...) {
     if (!...length()) {
+      # Matrix dispatches separately on "NULL" and "missing". Inspect y
+      # only after forcing the first operand, just as the generic does.
+      if (!missing(y)) {
+        force(x)
+        if (is.null(y)) return(generic(.amatrix_plain_input(x), y))
+      }
       value <- .Call(am_matrix_product, .amatrix_state, x, y, kind, route)
       if (is.null(value) && .amatrix_wrapped_product(x, y)) value <- route
       if (is.list(value))
@@ -492,7 +498,7 @@
 .amatrix_matrix_bracket <- function(x, ..., drop = TRUE) {
   if (isS4(x) && ...length() == 2L && missing(..1) && !missing(..2) &&
       (identical(class(x), .amatrix_dge_class) || inherits(x, "adgeMatrix"))) {
-    value <- .Call(am_matrix_columns, .amatrix_state, x, ..2, drop)
+    value <- .Call(am_matrix_columns, .amatrix_state, x, ..2, drop, missing(drop))
     if (!is.null(value)) return(value)
   }
   if (is.object(x)) x <- .amatrix_plain_input(x)

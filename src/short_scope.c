@@ -212,7 +212,10 @@ static SEXP simple_call(am_scope *s, SEXP frame, SEXP expr, int kind, int visibl
     int pair = CDDR(expr) != R_NilValue;
     SEXP x = PROTECT(Rf_eval(CADR(expr), frame));
     SEXP y = PROTECT(pair ? Rf_eval(CADDR(expr), frame) : R_NilValue);
-    SEXP value = am_matrix_simple(s->state, x, y, kind, s->route);
+    /* The native self-product convention uses NULL for an omitted RHS.
+     * An explicit NULL has its own S4 signature. */
+    SEXP value = pair && y == R_NilValue ? R_NilValue :
+                 am_matrix_simple(s->state, x, y, kind, s->route);
     SEXP ans;
     if (value != R_NilValue && value != s->route) {
         ans = visible ? visible_result(value) : value;

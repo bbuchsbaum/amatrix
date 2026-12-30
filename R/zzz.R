@@ -93,15 +93,22 @@
   registerS3method("determinant", "adgeMatrix",
     get("determinant.adgeMatrix", envir = ns),
     envir = asNamespace("base"))
-  # Matrix releases differ on whether the Dimnames list itself is
-  # labelled after a product. Probe once using an ordinary host object.
+  # Probe Matrix itself even if the caller has already overridden the
+  # generic. A session method may have a different output or side effects.
+  installed <- function(op, signature = "dgeMatrix") {
+    generic <- methods::getGeneric(op, where = asNamespace("Matrix"))
+    table <- getExportedValue("Matrix", paste0(".__T__", op, ":", generic@package))
+    methods::selectMethod(generic, signature, mlist = table)
+  }
+  # Matrix releases differ on whether the Dimnames list itself is labelled.
   probe <- .amatrix_plain_dge(c(1, 2), c(2L, 1L), list(rows = NULL, cols = "x"))
-  .amatrix_state$product_labels <- !is.null(names(Matrix::crossprod(probe)@Dimnames))
+  gram <- installed("crossprod", c("dgeMatrix", "missing"))
+  .amatrix_state$product_labels <- !is.null(names(gram(probe)@Dimnames))
   # A mean with no observations is NA on early Matrix 1.5 and NaN on
   # later releases. Use the package loaded now, including after an upgrade.
   probe@x <- c(NaN, NA_real_)
-  .amatrix_state$empty_mean <- Matrix::colMeans(probe, na.rm = TRUE)[[1L]]
-  .amatrix_state$nan_as_missing <- identical(Matrix::rowSums(probe)[[1L]], NA_real_)
+  .amatrix_state$empty_mean <- installed("colMeans")(probe, na.rm = TRUE)[[1L]]
+  .amatrix_state$nan_as_missing <- identical(installed("rowSums")(probe)[[1L]], NA_real_)
   # The inverse and matrix-RHS naming rules changed in separate releases,
   # both before Matrix started carrying axis labels through multiplication.
   matrix_version <- package_version(getNamespaceVersion("Matrix"))
@@ -275,7 +282,20 @@
   keys <- api[startsWith(api, ".__T__")]
   for (key in keys) {
     src <- getExportedValue("Matrix", key)
-    table <- list2env(as.list(src, all.names = TRUE), parent = parent.env(src))
+    entries <- as.list(src, all.names = TRUE)
+    # R registers local tables after .onLoad. Re-registering a Matrix
+    # signature that a client already replaced would undo its method,
+    # even after unloading amatrix. Never export the client's code either.
+    op <- sub(":[^:]+$", "", substring(key, 7L))
+    generic <- methods::getGeneric(op, where = asNamespace("Matrix"))
+    if (is(generic, "genericFunction")) {
+      current <- methods::getMethodsForDispatch(generic)
+      for (sig in names(entries)) {
+        method <- current[[sig]]
+        if (is.function(method) && !identical(method, entries[[sig]])) entries[[sig]] <- NULL
+      }
+    }
+    table <- list2env(entries, parent = parent.env(src))
     # A table serialized by setMethod can include the Matrix implementation
     # used at build time. Its native symbols may not exist after an upgrade.
     local <- ns[[key]]
@@ -303,8 +323,31 @@
       factors[[op]] <- methods::getMethodsForDispatch(generic, inherited = TRUE)
   }
   .amatrix_state$factor_methods <- factors
+  .amatrix_state$matrix_methods <- .amatrix_operator_methods(factors$namespace)
   .amatrix_state$matrix_tables <- keys
   invisible(NULL)
+}
+
+# Keep the dispatch tables themselves, never copies of their contents.
+# A generic with only inherited methods may not have seen the signature
+# before. Let methods perform that lookup once, including a cold GPU call.
+.amatrix_operator_methods <- function(ns) {
+  tables <- new.env(parent = emptyenv())
+  tables$namespace <- ns
+  generics <- new.env(parent = emptyenv())
+  for (op in c("rowSums", "colSums", "rowMeans", "colMeans", "t", "diag", "as.matrix",
+               "[", "%*%", "crossprod", "tcrossprod", "solve", "+", "-", "*", "/")) {
+    generic <- methods::getGeneric(op, where = ns)
+    if (!is(generic, "genericFunction")) next
+    tables[[op]] <- methods::getMethodsForDispatch(generic, inherited = TRUE)
+    generics[[op]] <- generic
+  }
+  tables$resolve <- function(op, key) {
+    signature <- strsplit(key, "#", fixed = TRUE)[[1L]]
+    methods::selectMethod(generics[[op]], signature, optional = TRUE, doCache = TRUE)
+    invisible(NULL)
+  }
+  tables
 }
 
 # R removes every local method from dispatch after this hook. Only methods

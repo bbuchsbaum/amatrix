@@ -139,6 +139,40 @@ if (identical(packages, "Matrix")) {
   message("Class-preserving scope matched ", length(expected), " Matrix workflows")
 }
 message(paste(packages, collapse = " then "), " passed ", length(results), " workflows")
+if (identical(packages, "Matrix")) {
+  # The independent reference is already on disk. This process can now
+  # exercise package startup with methods registered before amatrix.
+  local({
+    calls <- 0L
+    setMethod("crossprod", c("dgeMatrix", "missing"), function(x, y) {
+      calls <<- calls + 1L
+      201L
+    }, where = globalenv())
+    setMethod("rowSums", "dgeMatrix", function(x, ...) {
+      calls <<- calls + 1L
+      202L
+    }, where = globalenv())
+    suppressPackageStartupMessages(library(amatrix))
+    stopifnot(calls == 0L)
+    x <- new("dgeMatrix", Dim = c(2L, 2L), x = c(3, 2, 1, 3))
+    f <- with_amatrix(keep_classes = TRUE, code = function(x) {
+      list(crossprod(x), rowSums(x), x %*% x, t(x), x + x, solve(x))
+    })
+    stopifnot(identical(f(x)[1:2], list(201L, 202L)), calls == 2L)
+    sig <- c("dgeMatrix", "dgeMatrix")
+    setMethod("%*%", sig, function(x, y) 203L, where = globalenv())
+    setMethod("t", "dgeMatrix", function(x) 204L, where = globalenv())
+    setMethod("+", sig, function(e1, e2) 205L, where = globalenv())
+    setMethod("solve", c("dgeMatrix", "missing"), function(a, b, ...) 206L,
+              where = globalenv())
+    setMethod("tcrossprod", c("dgeMatrix", "NULL"), function(x, y) 207L,
+              where = globalenv())
+    y <- NULL
+    stopifnot(identical(f(x), as.list(201:206)), calls == 4L,
+              identical(with_amatrix(keep_classes = TRUE, code = tcrossprod(x, y)), 207L))
+  })
+  message("Cold and prepared scopes observed live Matrix operators")
+}
 if (identical(packages, c("Matrix", "amatrix"))) {
   detach("package:amatrix", unload = TRUE, character.only = TRUE)
   stopifnot(!"amatrix" %in% loadedNamespaces(),
