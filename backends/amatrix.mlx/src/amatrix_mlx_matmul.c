@@ -2368,6 +2368,15 @@ static int amatrix_mlx_sum_axis(mlx_array *out, mlx_array x, int axis,
   return failed;
 }
 
+/* Matrix releases that map either missing input to NA still retain a
+ * computed NaN (Inf - Inf). A later addition or division quiets an
+ * assigned NA. Inspect just the ambiguous outputs, working backwards. */
+static double matrix_nan_result(double sum, const float *p, int n, size_t stride, bool mean) {
+  for (int j = n - 1; j >= 0; --j)
+    if (isnan(p[j * stride])) return mean || j < n - 1 ? NA_REAL + 0.0 : NA_REAL;
+  return sum;
+}
+
 /* On Apple Silicon a synchronized MLX buffer is directly readable.
  * Short reductions can cost less than a second GPU launch. Follow the
  * physical strides of transpose views and allocate just the output. */
@@ -2424,24 +2433,66 @@ static SEXP amatrix_mlx_shared_axis(mlx_array x, int axis, bool remove,
     for (int k = 0; k < len; ++k) {
       int count = remove ? counts[k] : total;
       out[i + k] = !mean ? sums[k] : count ? sums[k] / count : empty;
-      /* Some Matrix releases map either missing input to NA but retain
-       * a computed NaN (e.g. Inf - Inf). Revisit only ambiguous outputs. */
-      if (matrix_na && !remove && isnan(sums[k])) {
-        const float *p = data + (i + k) * outer;
-        for (int j = total - 1; j >= 0; --j) {
-          if (isnan(p[j * inner])) {
-            /* A later addition or division quiets the assigned NA. */
-            out[i + k] = mean || j < total - 1 ? NA_REAL + 0.0 : NA_REAL;
-            break;
-          }
-        }
-      }
+      if (matrix_na && !remove && isnan(sums[k]))
+        out[i + k] = matrix_nan_result(sums[k], data + (i + k) * outer, total, inner, mean);
     }
     i += len;
   }
   amatrix_mlx_free_array_if_needed(held);
   UNPROTECT(1);
   return ans;
+}
+
+/* Large resident margins use the GPU. Read the short answer and, only
+ * for an omitting mean, a count vector from the same mask. A NaN sum
+ * can be resolved in unified memory without materializing an R matrix.
+ * Return NULL on a driver failure so the planner can handle it. */
+static SEXP amatrix_mlx_gpu_axis(mlx_array x, int axis, bool remove, bool mean, double empty) {
+  int n = mlx_array_dim(x, 1 - axis), total = mlx_array_dim(x, axis);
+  bool counts = remove && mean;
+  mlx_stream stream;
+  if (!amatrix_mlx_gpu_stream_ok(&stream)) return R_NilValue;
+  mlx_array sums = mlx_array_new(), missing = mlx_array_new(), held = mlx_array_new();
+  int failed = mlx_array_set(&held, x) ||
+               amatrix_mlx_sum_axis(&sums, held, axis, remove, counts ? &missing : NULL, stream);
+  if (!failed && counts) {
+    mlx_array arrays[] = {sums, missing};
+    mlx_vector_array both = mlx_vector_array_new_data(arrays, 2);
+    failed = mlx_eval(both);
+    mlx_vector_array_free(both);
+  } else if (!failed) failed = mlx_array_eval(sums);
+  mlx_stream_free(stream);
+  const float *values = !failed && mlx_array_dtype(sums) == MLX_FLOAT32 &&
+    mlx_array_size(sums) == (size_t)n ? mlx_array_data_float32(sums) : NULL;
+  const int32_t *omit = counts && !failed && mlx_array_dtype(missing) == MLX_INT32 &&
+    mlx_array_size(missing) == (size_t)n ? mlx_array_data_int32(missing) : NULL;
+  SEXP ans = PROTECT(allocVector(REALSXP, n));
+  if (!failed && (!n || (values && (!counts || omit)))) {
+    const float *data = NULL;
+    size_t inner = 0, outer = 0;
+    double *out = REAL(ans);
+    for (int i = 0; i < n; ++i) {
+      int count = counts ? total - omit[i] : total;
+      out[i] = !mean ? values[i] : count ? (double)values[i] / count : empty;
+      if (!remove && isnan(values[i])) {
+        if (!data) {
+          if (mlx_array_eval(held) || !(data = mlx_array_data_float32(held))) {
+            failed = 1;
+            break;
+          }
+          const size_t *strides = mlx_array_strides(held);
+          inner = strides[axis];
+          outer = strides[1 - axis];
+        }
+        out[i] = matrix_nan_result(values[i], data + i * outer, total, inner, mean);
+      }
+    }
+  } else failed = 1;
+  amatrix_mlx_free_array_if_needed(held);
+  amatrix_mlx_free_array_if_needed(sums);
+  amatrix_mlx_free_array_if_needed(missing);
+  UNPROTECT(1);
+  return failed ? R_NilValue : ans;
 }
 
 typedef struct {
@@ -3515,8 +3566,11 @@ SEXP amatrix_mlx_shared_margin_bridge(SEXP key, SEXP kind, SEXP remove, SEXP emp
   if (!entry || !entry->in_use || !entry->array.ctx) return R_NilValue;
   mlx_array x = entry->array;
   if (mlx_array_ndim(x) != 2 || mlx_array_dtype(x) != MLX_FLOAT32 ||
-      !mlx_array_size(x) || mlx_array_size(x) > 1024 * 1024) return R_NilValue;
+      !mlx_array_size(x)) return R_NilValue;
   amatrix_mlx_install_error_handler();
+  if (mlx_array_size(x) > 1024 * 1024)
+    return asLogical(matrix_na) == TRUE ?
+      amatrix_mlx_gpu_axis(x, 1 - (k & 1), omit, k >= 2, none) : R_NilValue;
   return amatrix_mlx_shared_axis(x, 1 - (k & 1), omit, k >= 2, none,
                                 asLogical(matrix_na) == TRUE);
 #else
@@ -3535,34 +3589,8 @@ SEXP amatrix_mlx_mean_omit_resident_bridge(SEXP key, SEXP axis, SEXP empty) {
   amatrix_mlx_install_error_handler();
   mlx_array x = amatrix_mlx_array_from_resident_key(key);
   if (mlx_array_ndim(x) != 2) error("mlx reduction requires a matrix");
-  int n = mlx_array_dim(x, 1 - dim), total = mlx_array_dim(x, dim);
-  SEXP ans = PROTECT(allocVector(REALSXP, n));
-  mlx_stream stream;
-  if (!amatrix_mlx_gpu_stream_ok(&stream)) error("mlx GPU stream is unavailable");
-  mlx_array sums = mlx_array_new(), missing = mlx_array_new();
-  int failed = amatrix_mlx_sum_axis(&sums, x, dim, true, &missing, stream);
-  if (!failed) {
-    mlx_array arrays[] = {sums, missing};
-    mlx_vector_array both = mlx_vector_array_new_data(arrays, 2);
-    failed = mlx_eval(both);
-    mlx_vector_array_free(both);
-  }
-  mlx_stream_free(stream);
-  if (!failed && mlx_array_dtype(sums) == MLX_FLOAT32 &&
-      mlx_array_dtype(missing) == MLX_INT32 &&
-      mlx_array_size(sums) == (size_t)n && mlx_array_size(missing) == (size_t)n) {
-    const float *values = mlx_array_data_float32(sums);
-    const int32_t *omit = mlx_array_data_int32(missing);
-    double *out = REAL(ans);
-    for (int i = 0; i < n; ++i) {
-      int count = total - omit[i];
-      out[i] = count ? (double)values[i] / count : none;
-    }
-  } else failed = 1;
-  amatrix_mlx_free_array_if_needed(sums);
-  amatrix_mlx_free_array_if_needed(missing);
-  UNPROTECT(1);
-  if (failed) error("mlx missing-value mean failed");
+  SEXP ans = amatrix_mlx_gpu_axis(x, dim, true, true, none);
+  if (ans == R_NilValue) error("mlx missing-value mean failed");
   return ans;
 #else
   error("mlx resident reduction requires mlx-c");
