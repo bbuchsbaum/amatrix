@@ -27,6 +27,7 @@ on:
       - 'tools/benchmark-matrix-factors.R'
       - 'tools/benchmark-matrix-decompositions.R'
       - 'tools/benchmark-matrix-mixed.R'
+      - 'tools/benchmark-matrix-vectors.R'
       - 'tools/summarize-matrix-core.R'
       - 'tools/summarize-matrix-setup.R'
       - 'tools/matrix-client/**'
@@ -227,8 +228,14 @@ jobs:
         env:
           AMATRIX_BENCH_ROUNDS: 12
         run: |
-          Rscript -e 'if (!requireNamespace("bench", quietly = TRUE)) install.packages("bench", repos = "https://cloud.r-project.org", Ncpus = 2L)
-            stopifnot(requireNamespace("bench", quietly = TRUE))'
+          install_benchmark_dependencies() {
+            Rscript --vanilla -e 'if (!requireNamespace("bench", quietly = TRUE)) {
+              install.packages("bench", repos = commandArgs(TRUE)[1L], Ncpus = 2L)
+            }
+            stopifnot(requireNamespace("bench", quietly = TRUE))' "$1"
+          }
+          install_benchmark_dependencies https://cloud.r-project.org ||
+            install_benchmark_dependencies https://cran.r-project.org
           mkdir paired
           for mode in s4 scoped matrix; do
             args=(--paired --tiny)
@@ -256,6 +263,7 @@ jobs:
           cat paired/mixed.csv
           if [[ "$RUNNER_OS" == macOS ]]; then
             Rscript --vanilla tools/benchmark-matrix-mixed.R --wide > paired/wide.csv
+            AMATRIX_BENCH_ROUNDS=41 Rscript --vanilla tools/benchmark-matrix-vectors.R > paired/vectors.csv
           fi
           Rscript --vanilla tools/benchmark-matrix-arithmetic.R > paired/arithmetic.csv
           cat paired/arithmetic.csv
