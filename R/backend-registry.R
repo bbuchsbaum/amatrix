@@ -348,9 +348,16 @@
     # A short reduction may read the driver's shared buffer directly.
     # Use that callback only while the corresponding methods are intact.
     shared <- attr(backend, "amatrix.shared_margin", exact = TRUE)
-    .amatrix_state$shared_margin <- if (!is.null(.amatrix_state$first_fast) &&
-        is.list(shared) && is.function(shared$reduce) && is.list(shared$methods) &&
-        identical(shared$methods, backend[names(shared$methods)])) shared$reduce
+    eligible <- !is.null(.amatrix_state$first_fast) && is.list(shared) &&
+      is.function(shared$reduce) && is.list(shared$methods) &&
+      identical(shared$methods, backend[names(shared$methods)])
+    # Use the driver's input-aware reduction only when the installed
+    # Matrix treats both NA and NaN inputs as NA. Older drivers and
+    # Matrix versions keep the original ambiguous-result fallback.
+    exact <- if (eligible && isTRUE(.amatrix_state$nan_as_missing) &&
+                 is.function(shared[["reduce_matrix"]])) shared[["reduce_matrix"]]
+    .amatrix_state$matrix_margin <- exact
+    .amatrix_state$shared_margin <- if (!is.null(exact)) exact else if (eligible) shared$reduce
   }
   supports <- backend[["supports"]]
   dense <- attr(supports, "amatrix.dense_min_dim", exact = TRUE)

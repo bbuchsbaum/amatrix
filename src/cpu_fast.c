@@ -27,7 +27,7 @@
     F(object_id) F(finalizer_env) F(host_deferred) F(object_counter) F(session_id) \
     F(backends) F(builtin_cpu) F(cpu) F(healthy) F(mlx) F(backend_health) F(policies) F(precisions) F(auto_spmm) \
     F(residency_generation) F(host_only) F(src_id) F(cache_state) F(modified) \
-    F(residency) F(registry_key) F(host_cache_valid) F(shared_margin) \
+    F(residency) F(registry_key) F(host_cache_valid) F(shared_margin) F(matrix_margin) \
     F(dge_prototype) F(dgc_prototype) F(factors) F(host_view) \
     F(dense_prototype) F(sparse_prototype) F(transpose_prototype) F(source) \
     F(default_policy) F(default_precision) F(cold_limits) F(cpu_buffers) \
@@ -2020,6 +2020,41 @@ static inline int margin_flag(SEXP x) {
     return LOGICAL(x)[0];
 }
 
+/* Matrix can assign NA for an input NA or NaN, yet leave a computed
+ * NaN (Inf - Inf) alone. A subsequent addition quiets that NA. This
+ * distinction matters when the result is later combined with NaN.
+ * Inspect only ambiguous margins, and never count implicit CSC zeros. */
+static void restore_missing(double *out, const am_view *a, int cols) {
+    int len = cols ? a->nc : a->nr, first = 0;
+    while (first < len && !isnan(out[first])) ++first;
+    if (first == len) return;
+    const double *x = REAL_RO(a->data);
+    const int *p = a->p == R_NilValue ? NULL : INTEGER(a->p);
+    if (p && !cols) {
+        /* CSC rows are interleaved. Replay the stored entries in order
+         * so the actual additions, including explicit zeros, are retained. */
+        const int *rows = INTEGER(a->i);
+        memset(out, 0, (size_t) len * sizeof(double));
+        for (int k = 0; k < p[a->nc]; ++k) {
+            int r = rows[k];
+            out[r] = isnan(x[k]) ? NA_REAL : out[r] + x[k];
+        }
+        return;
+    }
+    R_xlen_t stride = cols ? 1 : a->nr;
+    for (int i = first; i < len; ++i) {
+        if (!isnan(out[i])) continue;
+        R_xlen_t start = p ? p[i] : cols ? (R_xlen_t) i * a->nr : i;
+        int n = p ? p[i+1] - p[i] : cols ? a->nr : a->nc;
+        for (int j = n - 1; j >= 0; --j) {
+            if (isnan(x[start + j * stride])) {
+                out[i] = j == n - 1 ? NA_REAL : NA_REAL + 0.0;
+                break;
+            }
+        }
+    }
+}
+
 /* op = 0 rowSums, 1 colSums, 2 rowMeans, 3 colMeans. Leave empty
  * margins and sparseResult to the installed Matrix methods. */
 static SEXP cpu_reduce(SEXP state, SEXP x, int kind, int remove, SEXP route, SEXP frame) {
@@ -2130,17 +2165,12 @@ static SEXP cpu_reduce(SEXP state, SEXP x, int kind, int remove, SEXP route, SEX
         double empty = kind >= 2 ? Rf_asReal(binding(state, s_empty_mean)) : 0;
         omit_missing(out, &a, cols, kind >= 2, empty);
     } else {
-        /* Recent Matrix versions propagate an input NA or NaN as NA.
-         * A computed NaN can also mean Inf - Inf, so ask Matrix in that
-         * case and when the installed version distinguishes input NaNs. */
         if (!finite) {
-            int known = Rf_asLogical(binding(state, s_nan_as_missing)) == TRUE;
-            for (int i = 0; known && i < len; ++i)
-                if (isnan(out[i]) && !ISNA(out[i])) known = 0;
-            if (!known) {
+            if (Rf_asLogical(binding(state, s_nan_as_missing)) != TRUE) {
                 UNPROTECT(1);
                 return R_NilValue;
             }
+            restore_missing(out, &a, cols);
         }
         if (kind >= 2)
             for (int i = 0; i < len; ++i) out[i] /= count;
@@ -2251,8 +2281,9 @@ static SEXP shared_margin(SEXP state, SEXP x, int kind, int remove) {
     int len = (kind & 1) ? a.nc : a.nr;
     if (TYPEOF(out) != REALSXP || XLENGTH(out) != len || Rf_isObject(out) ||
         Rf_getAttrib(out, R_DimSymbol) != R_NilValue) out = R_NilValue;
-    /* A float NaN has lost the distinction between NA and Inf - Inf. */
-    if (!remove && out != R_NilValue) {
+    /* A raw float NaN has lost the distinction between NA and Inf - Inf.
+     * Only the optional input-aware callback has already resolved it. */
+    if (!remove && out != R_NilValue && binding(state, s_matrix_margin) != fn) {
         const double *p = REAL_RO(out);
         for (int i = 0; i < len; ++i)
             if (isnan(p[i])) { out = R_NilValue; break; }

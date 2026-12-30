@@ -7,6 +7,15 @@ options(amatrix.optional_backends = FALSE)
 suppressPackageStartupMessages(library(amatrix))
 set.seed(8328101L)
 
+# A trailing NA and one followed by another addition may behave differently
+# in NaN + x even when identical(x, y) succeeds. Compare just the NA bits,
+# allowing the hardware to choose its own ordinary NaN for Inf - Inf.
+missing_bits_match <- function(x, y) {
+  if (!is.double(y) || !anyNA(y)) return(TRUE)
+  missing <- is.na(y) & !is.nan(y)
+  identical(x[missing], y[missing], single.NA = FALSE)
+}
+
 observe <- function(expr) {
   warnings <- character()
   answer <- tryCatch(withCallingHandlers(withVisible(expr), warning = function(w) {
@@ -50,13 +59,14 @@ check <- function(host, wrap, sample_id) {
         expected <- run(reference[[i]], host, flag, dims)
         for (path in names(paths)) {
           got <- run(paths[[path]][[i]], inputs[[path]], flag, dims)
-          if (!identical(got, expected)) {
+          if (!identical(got, expected) || !missing_bits_match(got$answer$value, expected$answer$value)) {
             stop(sprintf(paste("Matrix %s, %s, %d x %d, sample %d, %s, %s,",
                                "primed with %s, na.rm = %s, dims supplied = %s\n%s"),
                          packageDescription("Matrix")$Version, class(host)[1L],
                          nrow(host), ncol(host), sample_id, path, names(reference)[i],
                          prime, deparse1(flag), dims,
-                         paste(all.equal(expected, got, tolerance = 0), collapse = "\n")),
+                         if (identical(got, expected)) "different NA payload" else
+                           paste(all.equal(expected, got, tolerance = 0), collapse = "\n")),
                  call. = FALSE)
           }
           checked <- checked + 1L
@@ -110,12 +120,12 @@ for (shape in list(c(2053L, 129L), c(1027L, 1023L), c(129L, 2053L))) {
     for (cap in c(1L, 4L)) {
       options(amatrix.cpu_threads = cap)
       for (i in seq_along(reference)) {
-        for (remove in if (pattern == "finite") c(FALSE, TRUE) else TRUE) {
+        for (remove in c(FALSE, TRUE)) {
           expected <- reference[[i]](host, na.rm = remove)
           for (path in names(paths)) {
             x <- if (path == "ordinary") host else wrapped
             got <- paths[[path]][[i]](x, na.rm = remove)
-            if (!identical(got, expected))
+            if (!identical(got, expected) || !missing_bits_match(got, expected))
               stop(sprintf("%s %s (%d x %d), pattern %s, na.rm = %s, cap %d",
                            path, names(reference)[i], m, n, pattern, remove, cap))
             bulk <- bulk + 1L
@@ -125,5 +135,5 @@ for (shape in list(c(2053L, 129L), c(1027L, 1023L), c(129L, 2053L))) {
     }
   }
 }
-stopifnot(bulk == 360L)
+stopifnot(bulk == 576L)
 message(bulk, " large dense reduction comparisons matched Matrix")

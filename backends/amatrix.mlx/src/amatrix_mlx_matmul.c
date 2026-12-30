@@ -28,6 +28,7 @@ typedef struct {
   char* key;
   mlx_array array;
   SEXP na_bits; /* NULL on an ordinary array, otherwise a preserved missing-value map */
+  SEXP sum_bits[2]; /* NA positions for each axis of this immutable array */
   bool in_use;
 } amatrix_mlx_resident_entry;
 
@@ -39,6 +40,11 @@ static void amatrix_mlx_free_array_if_needed(mlx_array arr);
 /* A cast to float loses R's NA payload. Only operations with known
  * missing positions transfer this map. Reusing a key never does. */
 static void clear_na_bits(amatrix_mlx_resident_entry *entry) {
+  for (int axis = 0; axis < 2; ++axis) {
+    if (entry->sum_bits[axis] && entry->sum_bits[axis] != R_NilValue)
+      R_ReleaseObject(entry->sum_bits[axis]);
+    entry->sum_bits[axis] = NULL;
+  }
   if (entry->na_bits) {
     R_ReleaseObject(entry->na_bits);
     entry->na_bits = NULL;
@@ -2366,7 +2372,7 @@ static int amatrix_mlx_sum_axis(mlx_array *out, mlx_array x, int axis,
  * Short reductions can cost less than a second GPU launch. Follow the
  * physical strides of transpose views and allocate just the output. */
 static SEXP amatrix_mlx_shared_axis(mlx_array x, int axis, bool remove,
-                                     bool mean, double empty) {
+                                     bool mean, double empty, bool matrix_na) {
   int n = mlx_array_dim(x, 1 - axis), total = mlx_array_dim(x, axis);
   mlx_array held = mlx_array_new();
   if (mlx_array_set(&held, x) || mlx_array_eval(held)) {
@@ -2418,6 +2424,18 @@ static SEXP amatrix_mlx_shared_axis(mlx_array x, int axis, bool remove,
     for (int k = 0; k < len; ++k) {
       int count = remove ? counts[k] : total;
       out[i + k] = !mean ? sums[k] : count ? sums[k] / count : empty;
+      /* Some Matrix releases map either missing input to NA but retain
+       * a computed NaN (e.g. Inf - Inf). Revisit only ambiguous outputs. */
+      if (matrix_na && !remove && isnan(sums[k])) {
+        const float *p = data + (i + k) * outer;
+        for (int j = total - 1; j >= 0; --j) {
+          if (isnan(p[j * inner])) {
+            /* A later addition or division quiets the assigned NA. */
+            out[i + k] = mean || j < total - 1 ? NA_REAL + 0.0 : NA_REAL;
+            break;
+          }
+        }
+      }
     }
     i += len;
   }
@@ -2472,13 +2490,14 @@ static SEXP sum_map(mlx_array a, SEXP left, int axis) {
   /* An NA can meet an ordinary NaN or opposing infinities in the same
    * sum. In that case R's accumulation order determines the payload. */
   missing_source src = mapped_input(a);
+  size_t outer = axis ? src.rs : src.cs, inner = axis ? src.cs : src.rs;
   bool ambiguous = false;
   for (size_t k = 0; k < n && !ambiguous; ++k) {
     if (!(dst[k >> 3] & (1u << (k & 7)))) continue;
     size_t pos = axis ? k : k * nr, step = axis ? nr : 1;
+    const float *values = src.values + k * outer;
     for (size_t j = 0; j < (axis ? nc : nr); ++j, pos += step) {
-      if (p[pos >> 3] & (1u << (pos & 7))) continue;
-      if (!isfinite(src.values[(pos % nr) * src.rs + (pos / nr) * src.cs])) {
+      if (!isfinite(values[j * inner]) && !(p[pos >> 3] & (1u << (pos & 7)))) {
         ambiguous = true;
         break;
       }
@@ -2521,7 +2540,29 @@ static SEXP amatrix_mlx_sum_axis_real(SEXP x, SEXP axis, bool resident,
     error("mlx reduction requires a matrix");
   }
   SEXP bits = PROTECT(source && !rm_na && source->na_bits ? source->na_bits : R_NilValue);
-  SEXP map = PROTECT(sum_map(ax, bits, axis_val));
+  SEXP saved = bits != R_NilValue ? source->sum_bits[axis_val] : NULL;
+  SEXP map = PROTECT(saved ? saved : sum_map(ax, bits, axis_val));
+  /* Reuse only the projected NA bits, at most 16 KiB per axis. Recheck
+   * the key after allocation, which can move the table via a finalizer. */
+  if (!saved && bits != R_NilValue && mlx_array_dim(ax, 1 - axis_val) <= 131072) {
+    if (map != R_NilValue) R_PreserveObject(map);
+    amatrix_mlx_resident_entry *current = amatrix_mlx_registry_find(CHAR(asChar(x)));
+    if (current && current->array.ctx == ax.ctx && current->na_bits == bits &&
+        !current->sum_bits[axis_val]) current->sum_bits[axis_val] = map;
+    else if (map != R_NilValue) R_ReleaseObject(map);
+  }
+  /* A small host answer can be read from synchronized unified memory.
+   * A device key always goes through the GPU and stays resident. */
+  if (resident && out_key == R_NilValue && mlx_array_dtype(ax) == MLX_FLOAT32 &&
+      mlx_array_size(ax) && mlx_array_size(ax) <= 262144) {
+    SEXP result = amatrix_mlx_shared_axis(ax, axis_val, rm_na, false, 0, false);
+    if (result != R_NilValue) {
+      if (map != R_NilValue)
+        restore_range(REAL(result), RAW(na_positions(map)), XLENGTH(result), NA_REAL + 0.0);
+      UNPROTECT(2);
+      return result;
+    }
+  }
   mlx_stream stream;
   if (!amatrix_mlx_gpu_stream_ok(&stream)) {
     if (!resident) amatrix_mlx_free_array_if_needed(ax);
@@ -3463,7 +3504,8 @@ SEXP amatrix_mlx_sum_axis_resident_bridge(SEXP key, SEXP axis, SEXP remove) {
 
 /* Return NULL when the regular driver should handle the request. A
  * concurrent release must never turn an old key into a host read. */
-SEXP amatrix_mlx_shared_margin_bridge(SEXP key, SEXP kind, SEXP remove, SEXP empty) {
+SEXP amatrix_mlx_shared_margin_bridge(SEXP key, SEXP kind, SEXP remove, SEXP empty,
+                                       SEXP matrix_na) {
 #ifdef HAVE_MLXC
   int k = asInteger(kind), omit = asLogical(remove);
   double none = asReal(empty);
@@ -3475,7 +3517,8 @@ SEXP amatrix_mlx_shared_margin_bridge(SEXP key, SEXP kind, SEXP remove, SEXP emp
   if (mlx_array_ndim(x) != 2 || mlx_array_dtype(x) != MLX_FLOAT32 ||
       !mlx_array_size(x) || mlx_array_size(x) > 1024 * 1024) return R_NilValue;
   amatrix_mlx_install_error_handler();
-  return amatrix_mlx_shared_axis(x, 1 - (k & 1), omit, k >= 2, none);
+  return amatrix_mlx_shared_axis(x, 1 - (k & 1), omit, k >= 2, none,
+                                asLogical(matrix_na) == TRUE);
 #else
   return R_NilValue;
 #endif

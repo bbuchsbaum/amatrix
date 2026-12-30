@@ -26,3 +26,23 @@ test_that("MLX sums retain missing values through transposes and resident keys",
   b$rowSums_resident_key(keys[1L], keys[1L])
   expect_identical(b$resident_materialize(keys[1L]), matrix(base::rowSums(x)))
 })
+
+test_that("replacing an MLX array retires both projected missing maps", {
+  skip_if_not(amatrix_mlx_is_available(), "MLX GPU unavailable")
+  b <- amatrix_mlx_backend()
+  k <- "projection"
+  on.exit(b$resident_drop(k), add = TRUE)
+  x <- matrix(as.double(1:12), 4L)
+  x[2L, 1L] <- NA_real_
+  for (m in list(x, t(x), x[4:1, 3:1], matrix(as.double(1:12), 4L))) {
+    b$resident_store(k, m)
+    for (omit in c(FALSE, TRUE, FALSE)) {
+      expect_identical(b$rowSums_resident(k, omit), base::rowSums(m, omit))
+      expect_identical(b$colSums_resident(k, omit), base::colSums(m, omit))
+    }
+  }
+  b$broadcast_ewise_resident_inplace(k, c(NA_real_, 2, 1), 2L, "+")
+  want <- base::sweep(m, 2L, c(NA_real_, 2, 1), "+")
+  expect_identical(b$rowSums_resident(k), base::rowSums(want))
+  expect_identical(b$colSums_resident(k), base::colSums(want))
+})

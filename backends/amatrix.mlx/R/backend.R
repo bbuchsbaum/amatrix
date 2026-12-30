@@ -1458,7 +1458,10 @@ amatrix_mlx_backend <- function() {
                         "resident_drop", "rowSums_resident", "colSums_resident",
                         "mean_omit_resident")],
     reduce = function(key, kind, remove, empty) {
-      .Call(amatrix_mlx_shared_margin_bridge, key, kind, remove, empty)
+      .Call(amatrix_mlx_shared_margin_bridge, key, kind, remove, empty, FALSE)
+    },
+    reduce_matrix = function(key, kind, remove, empty) {
+      .Call(amatrix_mlx_shared_margin_bridge, key, kind, remove, empty, TRUE)
     }
   )
   backend

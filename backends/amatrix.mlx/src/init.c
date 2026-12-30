@@ -35,7 +35,7 @@ extern SEXP amatrix_mlx_broadcast_ewise_resident_bridge(SEXP lhs_key, SEXP v, SE
 extern SEXP amatrix_mlx_sinkhorn_steps_bridge(SEXP key, SEXP count, SEXP floor_r);
 extern SEXP amatrix_mlx_sum_axis_resident_bridge(SEXP x_key, SEXP axis, SEXP remove);
 extern SEXP amatrix_mlx_mean_omit_resident_bridge(SEXP key, SEXP axis, SEXP empty);
-extern SEXP amatrix_mlx_shared_margin_bridge(SEXP key, SEXP kind, SEXP remove, SEXP empty);
+extern SEXP amatrix_mlx_shared_margin_bridge(SEXP key, SEXP kind, SEXP remove, SEXP empty, SEXP matrix_na);
 extern SEXP amatrix_mlx_sum_axis_resident_key_bridge(SEXP x_key, SEXP axis, SEXP out_key, SEXP remove);
 extern SEXP amatrix_mlx_broadcast_ewise_resident_inplace_key_bridge(SEXP lhs_key, SEXP v_key, SEXP margin, SEXP op);
 extern SEXP amatrix_mlx_argreduce_bridge(SEXP lhs_key, SEXP axis, SEXP is_max);
@@ -92,7 +92,7 @@ static const R_CallMethodDef call_methods[] = {
     {"amatrix_mlx_sinkhorn_steps_bridge", (DL_FUNC) &amatrix_mlx_sinkhorn_steps_bridge, 3},
     {"amatrix_mlx_sum_axis_resident_bridge", (DL_FUNC) &amatrix_mlx_sum_axis_resident_bridge, 3},
     {"amatrix_mlx_mean_omit_resident_bridge", (DL_FUNC) &amatrix_mlx_mean_omit_resident_bridge, 3},
-    {"amatrix_mlx_shared_margin_bridge", (DL_FUNC) &amatrix_mlx_shared_margin_bridge, 4},
+    {"amatrix_mlx_shared_margin_bridge", (DL_FUNC) &amatrix_mlx_shared_margin_bridge, 5},
     {"amatrix_mlx_sum_axis_resident_key_bridge", (DL_FUNC) &amatrix_mlx_sum_axis_resident_key_bridge, 4},
     {"amatrix_mlx_broadcast_ewise_resident_inplace_key_bridge", (DL_FUNC) &amatrix_mlx_broadcast_ewise_resident_inplace_key_bridge, 4},
     {"amatrix_mlx_argreduce_bridge",               (DL_FUNC) &amatrix_mlx_argreduce_bridge,               3},
