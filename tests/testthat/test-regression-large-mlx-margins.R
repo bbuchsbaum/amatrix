@@ -5,7 +5,8 @@
 test_that("large automatic MLX margins stay resident with missing inputs", {
   skip_if_not_installed("amatrix.mlx")
   skip_if_not(isTRUE(.amatrix_state$nan_as_missing), "needs Matrix's NA propagation")
-  withr::local_options(amatrix.mlx.available = NULL)
+  # Above one million cells a single host thread leaves the sum to MLX.
+  withr::local_options(amatrix.mlx.available = NULL, amatrix.cpu_threads = 1L)
   skip_if_not(isTRUE(try(amatrix.mlx::amatrix_mlx_is_available(), silent = TRUE)),
               "mlx backend not available")
   old <- amatrix_default_policy()

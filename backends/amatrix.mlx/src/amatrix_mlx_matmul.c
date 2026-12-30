@@ -20,6 +20,8 @@
 #include <dispatch/dispatch.h>
 #include <arm_neon.h>
 #define MLX_PARALLEL_COPY
+static pid_t mlx_owner;
+static SEXP mlx_threads;
 #endif
 
 extern bool amatrix_mlx_has_device(void);
@@ -2371,18 +2373,102 @@ static int amatrix_mlx_sum_axis(mlx_array *out, mlx_array x, int axis,
 /* Matrix releases that map either missing input to NA still retain a
  * computed NaN (Inf - Inf). A later addition or division quiets an
  * assigned NA. Inspect just the ambiguous outputs, working backwards. */
-static double matrix_nan_result(double sum, const float *p, int n, size_t stride, bool mean) {
+static double matrix_nan_result(double sum, const float *p, int n, size_t stride, bool mean,
+                                double na) {
   for (int j = n - 1; j >= 0; --j)
-    if (isnan(p[j * stride])) return mean || j < n - 1 ? NA_REAL + 0.0 : NA_REAL;
+    if (isnan(p[j * stride])) return mean || j < n - 1 ? na + 0.0 : na;
   return sum;
 }
 
+struct axis_range {
+  const float *data;
+  double *out;
+  int n, total;
+  size_t outer, inner, parts;
+  bool remove, mean, matrix_na;
+  double empty, na;
+};
+
+/* Each worker owns whole outputs. Leave MLX and R calls, including
+ * allocation and buffer access, on the main thread. */
+static void shared_axis_range(void *context, size_t part) {
+  const struct axis_range *work = context;
+  const float *restrict data = work->data;
+  double *restrict out = work->out;
+  size_t outer = work->outer, inner = work->inner;
+  bool remove = work->remove, mean = work->mean;
+  int total = work->total, stripe = outer == 1 ? 64 : 8;
+  size_t blocks = ((size_t)work->n + stripe - 1) / stripe;
+  int first = (int)((part * blocks / work->parts) * stripe);
+  int end = part + 1 == work->parts ? work->n :
+            (int)(((part + 1) * blocks / work->parts) * stripe);
+  int block = outer == 1 ? 256 : 8;
+  /* Process independent outputs together, preserving the input order
+   * within each sum even when very large values cancel. */
+  for (int i = first; i < end; ) {
+    int len = end - i < block ? end - i : block;
+    double sums[256];
+    int counts[256];
+    memset(sums, 0, (size_t)len * sizeof(double));
+    memset(counts, 0, (size_t)len * sizeof(int));
+    int j = 0;
+    /* When the reduced dimension is contiguous, take four adjacent
+     * floats together. Each accumulator still sees its input in order. */
+    if (inner == 1 && len == 8 && outer != 1) {
+      for (; j <= total - 4; j += 4) {
+        for (int k = 0; k < 8; ++k) {
+          const float *p = data + (i + k) * outer + j;
+          if (remove) {
+            for (int h = 0; h < 4; ++h) {
+              sums[k] += isnan(p[h]) ? 0 : p[h];
+              counts[k] += !isnan(p[h]);
+            }
+          } else {
+            sums[k] += p[0]; sums[k] += p[1]; sums[k] += p[2]; sums[k] += p[3];
+          }
+        }
+      }
+    }
+    for (; j < total; ++j) {
+      const float *src = data + i * outer + j * inner;
+      if (outer == 1) {
+        if (remove && !mean) {
+          for (int k = 0; k < len; ++k) sums[k] += isnan(src[k]) ? 0 : src[k];
+        } else if (remove) {
+          for (int k = 0; k < len; ++k) {
+            float v = src[k];
+            counts[k] += !isnan(v);
+            sums[k] += isnan(v) ? 0 : v;
+          }
+        } else {
+          for (int k = 0; k < len; ++k) sums[k] += src[k];
+        }
+      } else {
+        for (int k = 0; k < len; ++k) {
+          float v = src[k * outer];
+          if (!remove || !isnan(v)) { sums[k] += v; ++counts[k]; }
+        }
+      }
+    }
+    for (int k = 0; k < len; ++k) {
+      int count = remove ? counts[k] : total;
+      out[i + k] = !mean ? sums[k] : count ? sums[k] / count : work->empty;
+      if (work->matrix_na && !remove && isnan(sums[k]))
+        out[i + k] = matrix_nan_result(sums[k], data + (i + k) * outer, total, inner,
+                                      mean, work->na);
+    }
+    i += len;
+  }
+}
+
 /* On Apple Silicon a synchronized MLX buffer is directly readable.
- * Short reductions can cost less than a second GPU launch. Follow the
- * physical strides of transpose views and allocate just the output. */
-static SEXP amatrix_mlx_shared_axis(mlx_array x, int axis, bool remove,
-                                     bool mean, double empty, bool matrix_na) {
+ * Follow the physical strides of transpose views and allocate just the
+ * output. Keep small inputs and constrained sessions on one thread. */
+static SEXP amatrix_mlx_shared_axis(mlx_array x, int axis, bool remove, bool mean,
+                                     double empty, bool matrix_na, size_t serial_limit) {
   int n = mlx_array_dim(x, 1 - axis), total = mlx_array_dim(x, axis);
+  size_t size = (size_t)n * total;
+  if (size > 8388608) return R_NilValue;
   mlx_array held = mlx_array_new();
   if (mlx_array_set(&held, x) || mlx_array_eval(held)) {
     amatrix_mlx_free_array_if_needed(held);
@@ -2394,50 +2480,36 @@ static SEXP amatrix_mlx_shared_axis(mlx_array x, int axis, bool remove,
     return R_NilValue;
   }
   const size_t *strides = mlx_array_strides(held);
-  size_t outer = strides[1 - axis], inner = strides[axis];
-  SEXP ans = PROTECT(allocVector(REALSXP, n));
-  double *out = REAL(ans);
-  /* Process independent outputs together, preserving the input order
-   * within each sum even when very large values cancel. */
-  for (int i = 0; i < n; ) {
-    int block = outer == 1 ? 64 : 8;
-    int len = n - i < block ? n - i : block;
-    double sums[64] = {0};
-    int counts[64] = {0};
-    for (int j = 0; j < total; ++j) {
-      const float *src = data + i * outer + j * inner;
-      if (outer == 1) {
-        if (remove) {
-          for (int k = 0; k < len; ++k) {
-            float v = src[k];
-            counts[k] += !isnan(v);
-            sums[k] += isnan(v) ? 0 : v;
-          }
-        } else {
-          for (int k = 0; k < len; ++k) sums[k] += src[k];
-        }
-      } else if (len == 8) {
-        for (int k = 0; k < 8; ++k) {
-          float v = src[k * outer];
-          bool valid = !remove || !isnan(v);
-          counts[k] += valid;
-          sums[k] += valid ? v : 0;
-        }
-      } else {
-        for (int k = 0; k < len; ++k) {
-          float v = src[k * outer];
-          if (!remove || !isnan(v)) { sums[k] += v; ++counts[k]; }
-        }
-      }
+  struct axis_range work = {data, NULL, n, total, strides[1 - axis], strides[axis],
+                            1, remove, mean, matrix_na, empty, NA_REAL};
+#ifdef MLX_PARALLEL_COPY
+  if (size >= (work.outer == 1 ? 262144 : 131072) && n >= 64 && getpid() == mlx_owner &&
+      !getenv("_R_CHECK_LIMIT_CORES_") && !getenv("VECLIB_MAXIMUM_THREADS") &&
+      !getenv("OMP_NUM_THREADS")) {
+    int parts = size < 262144 ? 2 : size < 1048576 ? 4 : size < 4194304 ? 6 : 8;
+    int limit = n / (work.outer == 1 ? 64 : 8);
+    if (parts > limit) parts = limit;
+    SEXP setting = GetOption1(mlx_threads);
+    if (isNumeric(setting) && XLENGTH(setting) == 1) {
+      int cap = asInteger(setting);
+      if (cap < parts) parts = cap;
     }
-    for (int k = 0; k < len; ++k) {
-      int count = remove ? counts[k] : total;
-      out[i + k] = !mean ? sums[k] : count ? sums[k] / count : empty;
-      if (matrix_na && !remove && isnan(sums[k]))
-        out[i + k] = matrix_nan_result(sums[k], data + (i + k) * outer, total, inner, mean);
-    }
-    i += len;
+    if (parts > 1) work.parts = (size_t)parts;
   }
+#endif
+  /* On the M3 Max, contiguous per-output reads stay competitive for
+   * longer. Defer larger inputs and narrow or constrained cases to MLX. */
+  if (size > serial_limit && (work.parts < 4 || (work.inner != 1 && size > 4194304))) {
+    amatrix_mlx_free_array_if_needed(held);
+    return R_NilValue;
+  }
+  SEXP ans = PROTECT(allocVector(REALSXP, n));
+  work.out = REAL(ans);
+#ifdef MLX_PARALLEL_COPY
+  if (work.parts > 1) dispatch_apply_f(work.parts, DISPATCH_APPLY_AUTO, &work, shared_axis_range);
+  else
+#endif
+    shared_axis_range(&work, 0);
   amatrix_mlx_free_array_if_needed(held);
   UNPROTECT(1);
   return ans;
@@ -2484,7 +2556,7 @@ static SEXP amatrix_mlx_gpu_axis(mlx_array x, int axis, bool remove, bool mean, 
           inner = strides[axis];
           outer = strides[1 - axis];
         }
-        out[i] = matrix_nan_result(values[i], data + i * outer, total, inner, mean);
+        out[i] = matrix_nan_result(values[i], data + i * outer, total, inner, mean, NA_REAL);
       }
     }
   } else failed = 1;
@@ -2605,8 +2677,8 @@ static SEXP amatrix_mlx_sum_axis_real(SEXP x, SEXP axis, bool resident,
   /* A small host answer can be read from synchronized unified memory.
    * A device key always goes through the GPU and stays resident. */
   if (resident && out_key == R_NilValue && mlx_array_dtype(ax) == MLX_FLOAT32 &&
-      mlx_array_size(ax) && mlx_array_size(ax) <= 262144) {
-    SEXP result = amatrix_mlx_shared_axis(ax, axis_val, rm_na, false, 0, false);
+      mlx_array_size(ax)) {
+    SEXP result = amatrix_mlx_shared_axis(ax, axis_val, rm_na, false, 0, false, 262144);
     if (result != R_NilValue) {
       if (map != R_NilValue)
         restore_range(REAL(result), RAW(na_positions(map)), XLENGTH(result), NA_REAL + 0.0);
@@ -3247,6 +3319,10 @@ SEXP amatrix_mlx_resident_materialize_bridge(SEXP key) {
 }
 
 void amatrix_mlx_init_views(DllInfo* dll) {
+#ifdef MLX_PARALLEL_COPY
+  mlx_owner = getpid();
+  mlx_threads = install("amatrix.cpu_threads");
+#endif
 #ifdef HAVE_MLXC
   mlx_result_class = R_make_altreal_class("resident_result", "amatrix.mlx", dll);
   R_set_altrep_Length_method(mlx_result_class, mlx_view_length);
@@ -3568,11 +3644,12 @@ SEXP amatrix_mlx_shared_margin_bridge(SEXP key, SEXP kind, SEXP remove, SEXP emp
   if (mlx_array_ndim(x) != 2 || mlx_array_dtype(x) != MLX_FLOAT32 ||
       !mlx_array_size(x)) return R_NilValue;
   amatrix_mlx_install_error_handler();
-  if (mlx_array_size(x) > 1024 * 1024)
-    return asLogical(matrix_na) == TRUE ?
-      amatrix_mlx_gpu_axis(x, 1 - (k & 1), omit, k >= 2, none) : R_NilValue;
-  return amatrix_mlx_shared_axis(x, 1 - (k & 1), omit, k >= 2, none,
-                                asLogical(matrix_na) == TRUE);
+  bool installed = asLogical(matrix_na) == TRUE;
+  if (!installed && mlx_array_size(x) > 1048576) return R_NilValue;
+  int axis = 1 - (k & 1);
+  SEXP result = amatrix_mlx_shared_axis(x, axis, omit, k >= 2, none, installed, 1048576);
+  if (result != R_NilValue || !installed || mlx_array_size(x) <= 1048576) return result;
+  return amatrix_mlx_gpu_axis(x, axis, omit, k >= 2, none);
 #else
   return R_NilValue;
 #endif

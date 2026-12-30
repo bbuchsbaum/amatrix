@@ -65,3 +65,31 @@ test_that("shared MLX margins handle tails, both physical strides and empty mean
     }
   }
 })
+
+test_that("shared stripes preserve each sum across odd tails and thread limits", {
+  skip_if_not(amatrix_mlx_is_available(), "MLX GPU unavailable")
+  b <- amatrix_mlx_backend()
+  reduce <- attr(b, "amatrix.shared_margin")$reduce
+  keys <- c("axis-striped", "axis-transposed")
+  on.exit(for (key in keys) b$resident_drop(key), add = TRUE)
+  old <- options(amatrix.cpu_threads = 1L)
+  on.exit(options(old), add = TRUE)
+  x <- matrix((seq_len(513L * 1031L) %% 17L) / 16, 513L)
+  x[seq.int(3L, length(x), 57L)] <- NaN
+  x[2L, ] <- NaN
+  x[513L, ] <- 0
+  x[513L, 1:4] <- c(2^70, 0, -2^70, 1)
+  b$resident_store(keys[1L], x)
+  b$transpose_resident(keys[1L], keys[2L])
+  for (i in 1:2) {
+    a <- if (i == 1L) x else t(x)
+    for (k in 0:3) for (omit in c(FALSE, TRUE)) {
+      f <- list(base::rowSums, base::colSums, base::rowMeans, base::colMeans)[[k + 1L]]
+      expected <- f(a, na.rm = omit)
+      for (cap in c(1L, 2L, 4L)) {
+        options(amatrix.cpu_threads = cap)
+        expect_identical(reduce(keys[i], k, omit, NaN), expected)
+      }
+    }
+  }
+})
