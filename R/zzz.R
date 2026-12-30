@@ -117,9 +117,12 @@
     impl <- methods::unRematchDefinition(m)
     code <- body(impl)
     warn <- get0(".qr.rank.def.warn", tables$namespace, inherits = FALSE)
+    # Inspect the native symbol as data. The installed Matrix method owns
+    # the call and its registration. No Matrix symbol belongs to amatrix.
+    native <- call(".Call", quote(dgCMatrix_orf), quote(x), quote(order), TRUE)
     if (identical(environment(impl), tables$namespace) && identical(formals(impl)$order, 3L) &&
         is.call(code) && length(code) == 4L && identical(code[[1L]], quote(`{`)) &&
-        identical(code[[2L]], quote(r <- .Call(dgCMatrix_orf, x, order, TRUE))) &&
+        identical(code[[2L]], call("<-", quote(r), native)) &&
         identical(code[[3L]], quote(.qr.rank.def.warn(r))) && identical(code[[4L]], quote(r)) &&
         .amatrix_qr_warns_on_augmentation(warn)) {
       code[[2L]][[3L]][[4L]] <- formals(impl)$order

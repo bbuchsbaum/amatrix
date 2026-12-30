@@ -770,8 +770,19 @@ local({
   for (n in c(4L, 8L, 12L, 16L)) {
     x <- new("dgeMatrix", Dim = c(n, n), x = as.double(seq_len(n * n)) / n)
     y <- new("dgeMatrix", Dim = c(n, 4L), x = rep(1, 4L * n))
-    for (case in c("finite", "large", "missing")) {
-      if (case == "large") x@x <- rep(rep_len(c(2^53, 1, -2^53, 2), n), each = n)
+    for (case in c("finite", "rounding", "underflow", "large", "missing")) {
+      if (case == "rounding") {
+        x@x <- ((seq_len(n * n) * 61L + 17L) %% 139L - 69L) / 37
+        y@x <- ((seq_len(n * 4L) * 37L + 29L) %% 151L - 75L) / 19
+      }
+      if (case == "underflow") {
+        x@x <- rep(-2^-1022, n * n)
+        y@x <- rep(2^-1022, n * 4L)
+      }
+      if (case == "large") {
+        x@x <- rep(rep_len(c(2^53, 1, -2^53, 2), n), each = n)
+        y@x <- rep(1, n * 4L)
+      }
       if (case == "missing") x@x[1:4] <- c(NA_real_, NaN, Inf, -Inf)
       expected <- x %*% y
       wrapped <- adgeMatrix(x, mode = "exact") %*% adgeMatrix(y, mode = "exact")
@@ -780,6 +791,10 @@ local({
       compare(wrapped, expected)
       stopifnot(identical(class(plain), class(expected)),
                 identical(is.nan(wrapped@x), is.nan(expected@x)))
+      if (case != "missing") {
+        stopifnot(identical(plain@x, expected@x, num.eq = FALSE),
+                  identical(wrapped@x, expected@x, num.eq = FALSE))
+      }
     }
   }
 })

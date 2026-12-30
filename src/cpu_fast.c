@@ -1486,41 +1486,80 @@ static inline int small_range(const double *x, const double *y, int m, int n, in
     return scale * (k * k) <= 65536.;
 }
 
-/* At most 3072 multiply-adds. On Apple Silicon, writing four full
- * columns at a time avoids BLAS setup for these short, aligned products.
- * Each lane accumulates one output in increasing inner-index order.
- * Keep rows constant at each call so the accumulators stay in registers. */
-static inline __attribute__((always_inline)) void short_product(
-        const double *a, const double *b, double *restrict out, int m, int n, int k, int rows) {
+/* Short double products on Apple Silicon. Two independent sums per
+ * output keep the linked Accelerate reduction order. Add an odd trailing
+ * term only after combining the even and odd sums. */
+static void short_product(const double *a, const double *b, double *restrict out,
+                          int m, int n, int k) {
     for (int j = 0; j < n; j += 4) {
-        for (int i = 0; i < m; i += rows) {
-            float64x2_t acc[16];
-            for (int l = 0; l < 2 * rows; ++l) acc[l] = vdupq_n_f64(0.0);
-            for (int h = 0; h < k; ++h) {
+        for (int i = 0; i < m; i += 4) {
+            float64x2_t even[8], odd[8];
+            for (int l = 0; l < 8; ++l) even[l] = odd[l] = vdupq_n_f64(0.0);
+            int h = 0;
+            for (; h + 1 < k; h += 2) {
                 const double *left = a + m * h + i;
                 const double *right = b + k * j + h;
-                for (int l = 0; l < rows / 2; ++l) {
+                for (int l = 0; l < 2; ++l) {
                     float64x2_t u = vld1q_f64(left + 2 * l);
+                    float64x2_t v = vld1q_f64(left + m + 2 * l);
                     for (int c = 0; c < 4; ++c) {
-                        int t = c * (rows / 2) + l;
-                        acc[t] = vfmaq_n_f64(acc[t], u, right[c * k]);
+                        int t = 2 * c + l;
+                        even[t] = vfmaq_n_f64(even[t], u, right[c * k]);
+                        odd[t] = vfmaq_n_f64(odd[t], v, right[c * k + 1]);
                     }
                 }
             }
-            for (int c = 0; c < 4; ++c)
-                for (int l = 0; l < rows / 2; ++l)
-                    vst1q_f64(out + (j + c) * m + i + 2 * l, acc[c * (rows / 2) + l]);
+            for (int c = 0; c < 4; ++c) {
+                for (int l = 0; l < 2; ++l) {
+                    int t = 2 * c + l;
+                    float64x2_t total = vaddq_f64(even[t], odd[t]);
+                    if (h < k) total = vfmaq_n_f64(total,
+                        vld1q_f64(a + m * h + i + 2 * l), b[(j + c) * k + h]);
+                    /* Accelerate adds the product to +0 even at beta = 0. */
+                    vst1q_f64(out + (j + c) * m + i + 2 * l,
+                              vaddq_f64(total, vdupq_n_f64(0.0)));
+                }
+            }
         }
     }
 }
 
+/* Vendor kernels can vary by CPU and OS. Before serving a short
+ * product, compare a bounded set of non-integral dots with the linked
+ * BLAS once. Cache only the decision, never user data. */
+static int short_order_matches(void) {
+    static int known = -1;
+    if (known >= 0) return known;
+    double a[16 * 16], b[16 * 12], got[16 * 12], ref[16 * 12];
+    const int shape[][3] = {{4,4,2}, {4,4,4}, {8,8,7}, {12,12,12}, {16,8,16}, {4,4,1}};
+    const double one = 1, zero = 0;
+    for (int i = 0; i < 16 * 16; ++i) a[i] = ((i * 61 + 17) % 139 - 69) / 37.;
+    for (int i = 0; i < 16 * 12; ++i) b[i] = ((i * 37 + 29) % 151 - 75) / 19.;
+    known = 0;
+    for (size_t s = 0; s < sizeof(shape) / sizeof(shape[0]); ++s) {
+        int m = shape[s][0], n = shape[s][1], k = shape[s][2];
+        if (k == 1) {
+            for (int i = 0; i < 4; ++i) {
+                a[i] = -0x1p-1022;
+                b[i] = 0x1p-1022;
+            }
+        }
+        F77_CALL(dgemm)("N", "N", &m, &n, &k, &one, a, &m, b, &k,
+                        &zero, ref, &m FCONE FCONE);
+        short_product(a, b, got, m, n, k);
+        if (memcmp(ref, got, (size_t) m * n * sizeof(double))) return 0;
+    }
+    known = 1;
+    return 1;
+}
+
 static int accelerate_short(SEXP state, SEXP a, SEXP b, double *out, int m, int n, int k) {
-    if (m % 4 || n % 4 || m > 1024 || n > 1024 || k > 16 || m * n * k > 3072 ||
-        Rf_asLogical(binding(state, s_accelerate_narrow)) != TRUE) return 0;
+    /* Accelerate can change reduction order at the 3072 boundary. */
+    if (m % 4 || n % 4 || m > 768 || n > 768 || k > 16 || m * n * k >= 3072 ||
+        Rf_asLogical(binding(state, s_accelerate_narrow)) != TRUE || !short_order_matches()) return 0;
     const double *x = REAL_RO(a), *y = REAL_RO(b);
     if (!small_range(x, y, m, n, k)) return 0;
-    if (m % 8) short_product(x, y, out, m, n, k, 4);
-    else short_product(x, y, out, m, n, k, 8);
+    short_product(x, y, out, m, n, k);
     return 1;
 }
 #endif
