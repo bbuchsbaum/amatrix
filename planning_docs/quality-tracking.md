@@ -793,6 +793,9 @@ and kernel benchmarks do not apply to these exports.
 | `am_colsums` / `colSums` method | ✓ | ✓ | ✓ | — | ✓ | C✓ M? A? O? X— |
 | `am_rowmeans` | ○ | — | — | — | — | C✓ M? A? O? X— |
 | `am_colmeans` | ○ | — | — | — | — | C✓ M? A? O? X— |
+| Dense `sum`, `prod`, `min`, `max`, `range`, `mean` methods | ✓ | — | ✓ | ✓ | ✓ | C✓ M? A? O? X— |
+| Dense `anyNA`, `nnzero`, `is.na`, `is.nan`, `is.finite`, `is.infinite` methods | ✓ | — | ✓ | ✓ | ✓ | C✓ M? A? O? X— |
+| Dense `as.integer`, `as.logical`, `rep` methods | ✓ | — | ✓ | ✓ | ✓ | C✓ M? A? O? X— |
 | `am_rowscale` | ○ | — | — | — | — | C✓ M? A? O? X— |
 | `am_colscale` | ○ | — | — | — | — | C✓ M? A? O? X— |
 | `am_sym` | ○ | — | — | — | — | C✓ M? A? O? X— |

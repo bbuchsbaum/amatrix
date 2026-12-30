@@ -1118,3 +1118,45 @@ local({
   }
 })
 message("Retained functions observed live QR, LU, Cholesky, BunchKaufman and Schur methods")
+
+# Verify ordinary host and device alias reads before replacing any scalar
+# methods. The second pass also exercises the populated dispatch tables.
+local({
+  observe <- function(expr) {
+    messages <- character()
+    value <- tryCatch(withCallingHandlers(expr, warning = function(w) {
+      messages <<- c(messages, conditionMessage(w))
+      invokeRestart("muffleWarning")
+    }), error = conditionMessage)
+    list(value = value, messages = messages)
+  }
+  reductions <- list(sum, prod, min, max, range, mean, any, all)
+  functions <- c(reductions, list(anyNA, is.na, is.nan, is.finite, is.infinite, nnzero,
+                                  as.logical, as.integer, function(x) rep(x, each = 2L)))
+  for (v in list(c(2, 0, -1, 3), c(1e308, 1e308, 0, 1), c(NA_real_, NaN, Inf, -Inf),
+                 c(-0, 0, 1/3, 2/7), c(2^54, 1, -2^54, 7))) {
+    h <- new("dgeMatrix", Dim = c(2L, 2L), x = v, Dimnames = list(rows = NULL, cols = c("a", "b")))
+    fresh <- adgeMatrix(h, mode = "exact")
+    alias <- adgeMatrix(matrix(0, 2L, 2L, dimnames = h@Dimnames), mode = "exact")
+    current <- alias@finalizer_env
+    current$host_deferred <- TRUE
+    current$host_x <- h
+    for (x in list(fresh, alias, fresh)) {
+      for (g in functions) stopifnot(identical(observe(g(x)), observe(g(h))))
+      for (g in reductions)
+        stopifnot(identical(observe(g(x, na.rm = TRUE)), observe(g(h, na.rm = TRUE))))
+    }
+  }
+  setMethod("mean", "dgeMatrix", function(x, ...) 201L, where = globalenv())
+  setMethod("Summary", "dgeMatrix", function(x, ..., na.rm = FALSE) 202L, where = globalenv())
+  setMethod("nnzero", "dgeMatrix", function(x, na.counted = NA) missing(na.counted),
+            where = globalenv())
+  setMethod("anyNA", "dgeMatrix", function(x, recursive = FALSE) missing(recursive),
+            where = globalenv())
+  setMethod("is.na", "dgeMatrix", function(x) 203L, where = globalenv())
+  run <- function(x) list(mean(x), sum(x), anyNA(x), nnzero(x), anyNA(x, recursive = FALSE),
+                          nnzero(x, na.counted = NA), is.na(x))
+  stopifnot(identical(run(h), list(201L, 202L, TRUE, TRUE, FALSE, FALSE, 203L)),
+            identical(run(h), run(fresh)), identical(run(h), run(alias)))
+})
+message("375 dense scalar and predicate comparisons and live overrides passed")

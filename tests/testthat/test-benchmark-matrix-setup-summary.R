@@ -68,6 +68,20 @@ test_that("setup reports validate pairs and separate devices, processes and bloc
   expect_true(all(test$wins == 2L & test$speedup == 1.25))
   expect_error(env$summarize_setup(save(grouped), "single", 2), "grid")
   expect_error(env$summarize_setup(save(grouped[-1L, ]), "grouped", 2), "grid")
+  reductions <- c("sum", "prod", "min", "max", "range", "mean")
+  scalars <- expand.grid(n = c(2L, 4L, 16L, 32L, 64L), round = 1:2,
+                         op = c(reductions, paste0(reductions, ".na.rm"), "nnzero", "anyNA",
+                                "is.na", "is.nan", "is.infinite", "is.finite", "as.integer",
+                                "as.logical", "rep"), stringsAsFactors = FALSE)
+  scalars <- transform(scalars, enabled = "cpu", Matrix_us = 3, amatrix_us = 2,
+                       speedup = 1.5, calls = ifelse(startsWith(op, "is."), 48L, 512L))
+  report <- env$summarize_setup(save(scalars), "scalars", 2)
+  expect_equal(nrow(report), 105L)
+  expect_true(all(report$wins == 2L & report$speedup == 1.5))
+  expect_error(env$summarize_setup(save(scalars[-1L, ]), "scalars", 2), "grid")
+  expect_error(env$summarize_setup(save(transform(scalars, calls = 512L)), "scalars", 2),
+               "batch settings")
+  expect_error(env$summarize_setup(save(scalars), "margins", 2), "grid")
   withr::local_envvar(AMATRIX_BENCH_ROUNDS = "2")
   files <- c(save(inputs), save(inputs), save(transform(inputs, Matrix_us = 4, speedup = 1)))
   cli <- function(check) {

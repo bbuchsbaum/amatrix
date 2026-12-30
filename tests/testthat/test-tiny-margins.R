@@ -36,6 +36,32 @@ test_that("tiny summaries survive R replacement, reuse, serialization and collec
   expect_true(collected)
 })
 
+test_that("interleaved margins and scalar totals keep their inputs and flags separate", {
+  summarize <- function(x) {
+    list(rowSums(x), colSums(x), rowMeans(x), colMeans(x),
+         rowSums(x, TRUE), colSums(x, TRUE), rowMeans(x, TRUE), colMeans(x, TRUE),
+         sum(x), prod(x), sum(x, na.rm = TRUE), prod(x, na.rm = TRUE))
+  }
+  matrices <- lapply(seq_len(19L), function(i) {
+    n <- c(16L, 32L, 64L)[1L + i %% 3L]
+    v <- rep_len(c(1, 0.5, 2, 1), n * 64L)
+    v[i] <- if (i %% 2L) NA_real_ else i
+    new("dgeMatrix", Dim = c(n, 64L), x = v)
+  })
+  inputs <- lapply(matrices, adgeMatrix, mode = "exact")
+  expected <- lapply(matrices, summarize)
+  for (i in 1:5) actual <- lapply(inputs, summarize)
+  expect_identical(actual, expected)
+  actual[[2L]][[1L]][1L] <- -100
+  actual[[2L]][[9L]][1L] <- 42
+  gc()
+  expect_identical(lapply(inputs, summarize), expected)
+  edited <- inputs[[2L]]
+  edited@x[2L] <- 17
+  expect_identical(summarize(edited), summarize(amatrix_materialize_host(edited)))
+  expect_identical(summarize(inputs[[2L]]), expected[[2L]])
+})
+
 test_that("changing lengths of reduction bursts preserve the current values and axes", {
   reps <- c(1L, 4L, 8L, 17L, 40L, 8L, 40L)
   for (op in list(rowSums, colSums, rowMeans, colMeans)) {

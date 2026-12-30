@@ -169,6 +169,11 @@
   # The inverse and matrix-RHS naming rules changed in separate releases,
   # both before Matrix started carrying axis labels through multiplication.
   matrix_version <- package_version(getNamespaceVersion("Matrix"))
+  # Early releases can return sparse all-false masks or compute the
+  # mean by dividing the sum by the length. Keep their original methods.
+  vector_methods <- matrix_version >= "1.6-5" && matrix_version < "1.8-0"
+  if (vector_methods) .amatrix_state$nge_prototype <- new("ngeMatrix")
+  .amatrix_state$matrix_methods <- .amatrix_operator_methods(asNamespace("Matrix"), vector_methods)
   # The factor keys and triangular chol results changed together in 1.6.
   # Keep unfamiliar releases on their own methods.
   if (matrix_version >= "1.6-0" && matrix_version < "1.8-0") {
@@ -391,7 +396,6 @@
       factors[[op]] <- methods::getMethodsForDispatch(generic, inherited = TRUE)
   }
   .amatrix_state$factor_methods <- factors
-  .amatrix_state$matrix_methods <- .amatrix_operator_methods(factors$namespace)
   .amatrix_state$matrix_tables <- keys
   invisible(NULL)
 }
@@ -399,11 +403,14 @@
 # Keep the dispatch tables themselves, never copies of their contents.
 # A generic with only inherited methods may not have seen the signature
 # before. Let methods perform that lookup once, including a cold GPU call.
-.amatrix_operator_methods <- function(ns) {
+.amatrix_operator_methods <- function(ns, vector_methods) {
   tables <- new.env(parent = emptyenv())
   tables$namespace <- ns
   generics <- new.env(parent = emptyenv())
   for (op in c("rowSums", "colSums", "rowMeans", "colMeans", "t", "diag", "as.matrix",
+               "sum", "prod", "min", "max", "range", "anyNA", "nnzero",
+               if (vector_methods) c("as.integer", "as.logical", "rep", "mean",
+                                     "is.na", "is.nan", "is.finite", "is.infinite"),
                "[", "%*%", "crossprod", "tcrossprod", "solve", "+", "-", "*", "/")) {
     generic <- methods::getGeneric(op, where = ns)
     if (!is(generic, "genericFunction")) next

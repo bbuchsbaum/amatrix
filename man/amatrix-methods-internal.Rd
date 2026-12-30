@@ -136,6 +136,16 @@
 \alias{dim<-,adgeMatrix-method}
 \alias{isSymmetric,adgCMatrix-method}
 \alias{isSymmetric,adgeMatrix-method}
+\alias{Summary,adgeMatrix-method}
+\alias{anyNA,adgeMatrix-method}
+\alias{as.integer,adgeMatrix-method}
+\alias{as.logical,adgeMatrix-method}
+\alias{is.na,adgeMatrix-method}
+\alias{is.nan,adgeMatrix-method}
+\alias{is.finite,adgeMatrix-method}
+\alias{is.infinite,adgeMatrix-method}
+\alias{nnzero,adgeMatrix-method}
+\alias{rep,adgeMatrix-method}
 \alias{mean,aTransposeView-method}
 \alias{mean,adgCMatrix-method}
 \alias{mean,adgeMatrix-method}

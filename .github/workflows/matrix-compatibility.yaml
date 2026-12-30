@@ -23,6 +23,7 @@ on:
       - 'tools/benchmark-matrix-short-products.R'
       - 'tools/benchmark-matrix-margins.R'
       - 'tools/benchmark-matrix-setup.R'
+      - 'tools/benchmark-matrix-scalars.R'
       - 'tools/benchmark-matrix-arithmetic.R'
       - 'tools/benchmark-matrix-transpose.R'
       - 'tools/benchmark-matrix-factors.R'
@@ -250,6 +251,8 @@ jobs:
           Rscript --vanilla tools/benchmark-matrix-setup.R --blocks > paired/blocks.csv
           Rscript --vanilla tools/benchmark-matrix-setup.R --single > paired/single.csv
           Rscript --vanilla tools/benchmark-matrix-setup.R --grouped > paired/grouped.csv
+          Rscript --vanilla tools/benchmark-matrix-scalars.R > paired/scalars.csv
+          Rscript --vanilla tools/summarize-matrix-setup.R --scalars paired/scalars.csv
           for suite in single grouped blocks; do
             Rscript --vanilla tools/summarize-matrix-setup.R "--$suite" "paired/$suite.csv"
           done

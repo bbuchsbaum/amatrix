@@ -4,6 +4,7 @@
 #include <R_ext/BLAS.h>
 #include <R_ext/Lapack.h>
 #include <Rversion.h>
+#include <float.h>
 #include <limits.h>
 #include <math.h>
 #include <stdint.h>
@@ -37,7 +38,8 @@
     F(sparse_qr) F(qr) F(Cholesky) F(A) F(solve) F(a) F(b) F(factor_methods) F(namespace) F(package) \
     F(dpo_prototype) F(dsc_prototype) F(uplo) F(perm) F(lu) F(BunchKaufman) F(modern) \
     F(chol2inv) F(diag) F(dpp_prototype) F(defaults) F(dspMatrix) F(dsyMatrix) \
-    F(matrix_methods) F(resolve) F(rowMeans) F(colMeans) F(t) F(dpoMatrix) F(V)
+    F(matrix_methods) F(resolve) F(rowMeans) F(colMeans) F(t) F(dpoMatrix) F(V) \
+    F(sum) F(prod) F(min) F(max) F(range) F(nnzero)
 
 #define DECLARE(name) static SEXP s_##name;
 AM_SYMBOLS(DECLARE)
@@ -49,7 +51,7 @@ static SEXP opt_min_elements, opt_blas, opt_cache_lu;
  * signature string in a product or reduction. */
 enum { ARG_DGE, ARG_DGC, ARG_LU, ARG_NUM, ARG_INT, ARG_LGL, ARG_MAT, ARG_MISSING, N_ARG_TYPES };
 static SEXP arg_key[N_ARG_TYPES], pair_key[N_ARG_TYPES][N_ARG_TYPES];
-static SEXP op_product, op_read, op_arith[4], columns_key[2];
+static SEXP op_integer, op_logical, op_product, op_read, op_arith[4], columns_key[2];
 
 static void init_signatures(void) {
     const char *cls[] = {"dgeMatrix", "dgCMatrix", "denseLU", "numeric", "integer",
@@ -65,6 +67,8 @@ static void init_signatures(void) {
             pair_key[i][j] = Rf_install(key);
         }
     }
+    op_integer = Rf_install("as.integer");
+    op_logical = Rf_install("as.logical");
     op_product = Rf_install("%*%");
     op_read = Rf_install("as.matrix");
     const char *arith[] = {"+", "-", "*", "/"};
@@ -2147,6 +2151,80 @@ labels:
     return ans;
 }
 
+/* Default S4 calls need only the operands. Keep the namespace state
+ * weakly and recheck live routing for both products and reductions. */
+static SEXP context_ref = NULL;
+
+/* Let the installed generic populate or refresh its own dispatch entry,
+ * including group methods. Never force ALTREP data to inspect a summary. */
+SEXP am_summary_data(SEXP x, SEXP op) {
+    if (TYPEOF(op) != SYMSXP) return R_NilValue;
+    SEXP state = PROTECT(context_ref ? R_WeakRefKey(context_ref) : R_NilValue);
+    SEXP tables = binding(state, s_matrix_methods);
+    SEXP method = binding(binding(tables, op), arg_key[ARG_DGE]);
+    int stock = matrix_method(tables, method) != R_NilValue;
+    UNPROTECT(1);
+    if (!stock) return R_NilValue;
+    am_view a;
+    if (!view(x, &a) || a.p != R_NilValue || ALTREP(a.data) || XLENGTH(a.data) == 0)
+        return R_NilValue;
+#if R_VERSION >= R_Version(4, 5, 0)
+    if (ANY_ATTRIB(a.data)) return R_NilValue;
+#else
+    if (ATTRIB(a.data) != R_NilValue) return R_NilValue;
+#endif
+    return a.data;
+}
+
+SEXP am_dense_repeat(SEXP data, SEXP times) {
+    if (TYPEOF(data) != REALSXP || ALTREP(data) || Rf_isObject(data) ||
+        (TYPEOF(times) != INTSXP && TYPEOF(times) != REALSXP) ||
+        XLENGTH(times) != 1 || Rf_isObject(times) || ALTREP(times))
+        return R_NilValue;
+    double copies = Rf_asReal(times);
+    R_xlen_t n = XLENGTH(data);
+    if (!(copies >= 1 && copies <= INT_MAX) || copies != (int)copies ||
+        !n || n > INT_MAX / (int)copies)
+        return R_NilValue;
+    R_xlen_t size = n * (int)copies;
+    SEXP ans = PROTECT(Rf_allocVector(REALSXP, size));
+    double *out = REAL(ans);
+    const double *p = REAL(data);
+    for (R_xlen_t i = 0; i < size; i += n)
+        memcpy(out + i, p, n * sizeof(double));
+    UNPROTECT(1);
+    return ans;
+}
+
+/* Modern Matrix delegates to mean.default. Match its correction pass
+ * on finite data and leave its overflow recovery to R. The live method
+ * and the argument name have been checked before forcing na.rm. */
+SEXP am_dense_mean(SEXP data, SEXP remove) {
+    int omit = margin_flag(remove);
+    if (omit == NA_LOGICAL || TYPEOF(data) != REALSXP || ALTREP(data))
+        return R_NilValue;
+    const double *p = REAL(data);
+    R_xlen_t n = XLENGTH(data), count = n;
+    long double v = 0, correction = 0;
+    if (omit) {
+        for (R_xlen_t i = 0; i < n; ++i) {
+            if (isnan(p[i])) --count;
+            else v += p[i];
+        }
+    } else {
+        for (R_xlen_t i = 0; i < n; ++i) v += p[i];
+    }
+    if (!count || !(fabsl(v) <= DBL_MAX)) return R_NilValue;
+    v /= count;
+    if (omit) {
+        for (R_xlen_t i = 0; i < n; ++i) if (!isnan(p[i])) correction += p[i] - v;
+    } else {
+        for (R_xlen_t i = 0; i < n; ++i) correction += p[i] - v;
+    }
+    v += correction / count;
+    return fabsl(v) <= DBL_MAX ? Rf_ScalarReal((double) v) : R_NilValue;
+}
+
 SEXP am_cpu_reduce(SEXP state, SEXP x, SEXP op) {
     if (TYPEOF(op) != INTSXP || XLENGTH(op) != 1) return R_NilValue;
     return cpu_reduce(state, x, INTEGER(op)[0], 0, R_NilValue, R_NilValue);
@@ -2220,10 +2298,6 @@ SEXP am_margin_options(SEXP state, SEXP x, SEXP op, SEXP remove, SEXP dims) {
     return result == R_NilValue ? shared_margin(state, x, kind, flag) : result;
 }
 
-/* Default S4 calls need only the operands. Keep the namespace state
- * weakly and recheck live routing for both products and reductions. */
-static SEXP context_ref = NULL;
-
 /* A device or general operation still goes to the R planner. Pass
  * already evaluated inputs literally, including any language objects. */
 static SEXP call_pair_handler(SEXP fn, SEXP x, SEXP y) {
@@ -2247,10 +2321,15 @@ SEXP am_default_matmul(SEXP x, SEXP y) {
     return ans;
 }
 
-/* At most one recent result per margin. A weak key prevents a cached
- * wrapper (or any of its factors) keeping a dead input alive. The address
- * in 'recent' is only an admission hint; compare the rooted object too. */
-#define MARGIN_CELLS 1024
+/* At most 4 MiB of snapshots and 1 MiB of margin values. Keys are
+ * weak so the table cannot keep an otherwise unused matrix alive.
+ * The hash and address guide admission only. Always check a live owner
+ * and compare every input byte before returning a saved reduction. */
+#define MARGIN_WAYS 4
+#define MARGIN_BITS 5
+#define MARGIN_SLOTS (MARGIN_WAYS << MARGIN_BITS)
+#define MARGIN_CELLS 4096
+#define MARGIN_LENGTH 128
 /* The previous run of calls predicts whether a snapshot will pay off.
  * For streams of different inputs, never copy the data on first use.
  * For short bursts wait longer, and after sustained reuse start earlier.
@@ -2261,34 +2340,67 @@ SEXP am_default_matmul(SEXP x, SEXP y) {
 typedef struct {
     uintptr_t recent;
     SEXP ref;
-    int remove;
+    unsigned last;
     int repeats;
     int admit; /* 0: check ref, positive: save on that call, -1: ineligible */
 } margin_slot;
-static margin_slot margin_slots[4];
+static margin_slot margin_slots[MARGIN_SLOTS];
+static margin_slot *last_margin;
+static SEXP margin_refs;
+static unsigned margin_clock;
+
+/* Margins and scalar totals share a single input snapshot. A
+ * collision never displaces a recently used snapshot on its own. */
+static inline margin_slot *margin_find(SEXP x) {
+    uintptr_t key = (uintptr_t)x;
+    margin_slot *slot = last_margin;
+    ++margin_clock;
+    if (!slot || slot->recent != key) {
+        uint64_t hash = key * UINT64_C(11400714819323198485);
+        margin_slot *bucket = margin_slots + (hash >> (64 - MARGIN_BITS)) * MARGIN_WAYS;
+        slot = bucket;
+        for (int i = 0; i < MARGIN_WAYS; ++i) {
+            margin_slot *p = bucket + i;
+            if (!p->recent || p->recent == key) {
+                slot = p;
+                break;
+            }
+            if (margin_clock - p->last > margin_clock - slot->last) slot = p;
+        }
+        if (slot->recent != key && !slot->admit && slot->ref &&
+            margin_clock - slot->last < 2 * MARGIN_SLOTS) return NULL;
+        last_margin = slot;
+    }
+    slot->last = margin_clock;
+    return slot;
+}
 enum {
-    M_OWNER, M_VALUES, M_SNAPSHOT, M_RESULT, M_GENERATION,
-    M_SESSION, M_DEVICE, M_DRIVER, M_OVERRIDE, M_SIZE
+    M_OWNER, M_VALUES, M_SNAPSHOT, M_GENERATION, M_SESSION,
+    M_DEVICE, M_DRIVER, M_OVERRIDE, M_RESULT, M_SCALAR = M_RESULT + 8, M_SIZE = M_SCALAR + 4
 };
 
 static void clear_margins(void) {
-    for (int k = 0; k < 4; ++k) {
-        SEXP ref = margin_slots[k].ref;
+    for (int k = 0; k < MARGIN_SLOTS; ++k) {
+        if (margin_slots[k].ref) R_RunWeakRefFinalizer(margin_slots[k].ref);
         margin_slots[k] = (margin_slot) {0};
-        if (ref) {
-            R_RunWeakRefFinalizer(ref);
-            R_ReleaseObject(ref);
-        }
+    }
+    last_margin = NULL;
+    margin_clock = 0;
+    if (margin_refs) {
+        R_ReleaseObject(margin_refs);
+        margin_refs = NULL;
     }
 }
 
-static inline SEXP margin_hit(SEXP state, SEXP x, SEXP ref) {
+/* A C NULL denotes an invalid record. A valid record may still have
+ * an empty (R NULL) result for a new operation. */
+static inline SEXP margin_read(SEXP state, SEXP x, SEXP ref, int key) {
     SEXP env = R_WeakRefKey(ref);
     if (env == R_NilValue || R_existsVarInFrame(env, s_host_deferred) ||
-        R_existsVarInFrame(env, s_cache_state)) return R_NilValue;
+        R_existsVarInFrame(env, s_cache_state)) return NULL;
     SEXP saved = PROTECT(R_WeakRefValue(ref));
     const SEXP *r = DATAPTR_RO(saved);
-    SEXP result = R_NilValue;
+    SEXP result = NULL;
     /* Deserialization and slot replacements never inherit the owner's
      * identity. A device write, even through an alias, takes precedence. */
     if (r[M_OWNER] == x && binding(state, s_residency_generation) == r[M_GENERATION]) {
@@ -2302,23 +2414,23 @@ static inline SEXP margin_hit(SEXP state, SEXP x, SEXP ref) {
               binding(state, s_default_policy) == r[M_SESSION] &&
               Rf_GetOption1(r[M_OVERRIDE]) == R_NilValue)) &&
             !memcmp(REAL_RO(data), REAL_RO(r[M_SNAPSHOT]), XLENGTH(data) * sizeof(double)))
-            result = r[M_RESULT];
+            result = key < 0 ? saved : r[key];
     }
     UNPROTECT(1);
     return result;
 }
 
-static void margin_save(SEXP state, SEXP x, int kind, int remove,
+static void margin_save(SEXP state, SEXP x, int key,
                         SEXP result, margin_slot *slot) {
     SEXP data = Rf_getAttrib(x, s_x);
-    if (ALTREP(data) || XLENGTH(data) > MARGIN_CELLS ||
+    if (ALTREP(data) || XLENGTH(data) > MARGIN_CELLS || XLENGTH(result) > MARGIN_LENGTH ||
         string_value(Rf_getAttrib(x, R_ClassSymbol)) != cls_dense ||
         Rf_getAttrib(result, R_NamesSymbol) != R_NilValue) return;
     SEXP env = Rf_getAttrib(x, s_finalizer_env);
     if (TYPEOF(env) != ENVSXP || R_existsVarInFrame(env, s_cache_state) ||
         R_existsVarInFrame(env, s_host_deferred)) return;
     /* A resident object elsewhere must not disable summaries for every
-     * cold matrix. builtin_cpu has checked this object's id and generation. */
+     * cold matrix. Require a confirmed miss in the current generation. */
     SEXP generation = binding(state, s_residency_generation);
     if (generation != R_NilValue && binding(env, s_host_only) != generation) return;
     /* Remember only a CPU answer. For a cold accelerator, a declared
@@ -2332,8 +2444,10 @@ static void margin_save(SEXP state, SEXP x, int kind, int remove,
         am_view a;
         SEXP policy = Rf_getAttrib(x, s_policy);
         SEXP rule = cold_support(state, binding(state, s_backends), pref, policy);
-        if (!matrix_slots(x, &a, 0) ||
-            !dense_cpu(rule, kind & 1 ? s_colSums : s_rowSums, &a)) {
+        /* Either axis may use the same record. Both must be ruled out
+         * by the device independently of calibration. */
+        if (!matrix_slots(x, &a, 0) || !dense_cpu(rule, s_rowSums, &a) ||
+            !dense_cpu(rule, s_colSums, &a)) {
             UNPROTECT(2);
             return;
         }
@@ -2347,21 +2461,17 @@ static void margin_save(SEXP state, SEXP x, int kind, int remove,
     SET_VECTOR_ELT(rec, M_OWNER, x);
     SET_VECTOR_ELT(rec, M_VALUES, data);
     SET_VECTOR_ELT(rec, M_SNAPSHOT, copy);
-    SET_VECTOR_ELT(rec, M_RESULT, result);
+    SET_VECTOR_ELT(rec, key, result);
     /* R edits must copy both objects. Defend against writes through a
      * shared native input buffer as well by comparing the stored bytes. */
     MARK_NOT_MUTABLE(x);
     MARK_NOT_MUTABLE(result);
     SEXP ref = PROTECT(R_MakeWeakRef(env, rec, R_NilValue, FALSE));
-    R_PreserveObject(ref);
-    SEXP old = slot->ref;
-    slot->ref = ref;
-    slot->remove = remove;
-    slot->admit = 0;
-    slot->recent = (uintptr_t)x;
-    if (old) {
-        R_RunWeakRefFinalizer(old);
-        R_ReleaseObject(old);
+    if (slot->recent == (uintptr_t)x && margin_refs) {
+        if (slot->ref) R_RunWeakRefFinalizer(slot->ref);
+        SET_VECTOR_ELT(margin_refs, slot - margin_slots, ref);
+        slot->ref = ref;
+        slot->admit = 0;
     }
     UNPROTECT(4);
 }
@@ -2374,6 +2484,10 @@ SEXP am_cpu_context(SEXP state, SEXP active) {
     if (LOGICAL(active)[0] == TRUE) {
         if (current) return R_NilValue;
         clear_margins();
+        SEXP refs = PROTECT(Rf_allocVector(VECSXP, MARGIN_SLOTS));
+        R_PreserveObject(refs);
+        margin_refs = refs;
+        UNPROTECT(1);
         SEXP ref = PROTECT(R_MakeWeakRef(state, R_NilValue, R_NilValue, FALSE));
         R_PreserveObject(ref);
         if (context_ref) R_ReleaseObject(context_ref);
@@ -2387,41 +2501,171 @@ SEXP am_cpu_context(SEXP state, SEXP active) {
     return R_NilValue;
 }
 
+static inline SEXP margin_lookup(SEXP state, SEXP x, int key, margin_slot *slot) {
+    if (slot && slot->recent == (uintptr_t)x && !slot->admit && slot->ref) {
+        SEXP cached = margin_read(state, x, slot->ref, key);
+        if (cached && cached != R_NilValue) {
+            if (slot->repeats < MARGIN_LONG) ++slot->repeats;
+            return cached;
+        }
+        if (!cached) {
+            slot->repeats = 0;
+            slot->admit = MARGIN_WARMUP;
+        }
+    }
+    return R_NilValue;
+}
+
+static inline void margin_update(SEXP state, SEXP x, int key, SEXP ans, margin_slot *slot) {
+    if (slot->recent != (uintptr_t)x) {
+        slot->admit = slot->repeats >= MARGIN_LONG ? MARGIN_SHORT :
+                      slot->repeats >= MARGIN_SHORT ? MARGIN_LONG : MARGIN_WARMUP;
+        slot->recent = (uintptr_t)x;
+        slot->repeats = 1;
+    } else if (slot->admit > 0 && ++slot->repeats == slot->admit) {
+        PROTECT(ans);
+        slot->admit = -1;
+        margin_save(state, x, key, ans, slot);
+        UNPROTECT(1);
+    } else if (!slot->admit && slot->ref && XLENGTH(ans) <= MARGIN_LENGTH) {
+        /* Only extend an unchanged snapshot after the full CPU call. */
+        PROTECT(ans);
+        SEXP rec = margin_read(state, x, slot->ref, -1);
+        if (rec) {
+            PROTECT(rec);
+            if (Rf_getAttrib(ans, R_NamesSymbol) == R_NilValue) {
+                MARK_NOT_MUTABLE(ans);
+                SET_VECTOR_ELT(rec, key, ans);
+            }
+            UNPROTECT(1);
+        }
+        UNPROTECT(1);
+    }
+}
+
+/* Resolve a current installed method before using general dense data.
+ * Sum and product accumulate in slot order. Non-finite totals (including
+ * overflow) have release-specific behavior, so defer them to Matrix. */
+SEXP am_dense_summary(SEXP x, SEXP op, SEXP remove) {
+    int omit = 0;
+    SEXP key = op;
+    if (TYPEOF(op) == STRSXP) {
+        SEXP name = string_value(op);
+        omit = margin_flag(remove);
+        if (name == R_NilValue || name == NA_STRING || !CHAR(name)[0] ||
+            omit == NA_LOGICAL) return R_NilValue;
+        key = Rf_installTrChar(name);
+    }
+    SEXP data = am_summary_data(x, key);
+    if (data == R_NilValue) return R_NilValue;
+    if (key == op_logical) return Rf_coerceVector(data, LGLSXP);
+    R_xlen_t n = XLENGTH(data);
+    const double *p = REAL(data);
+    if (key == op_integer) {
+        if (n < 32) return Rf_coerceVector(data, INTSXP);
+        SEXP ans = PROTECT(Rf_allocVector(INTSXP, n));
+        int *restrict out = INTEGER(ans);
+        int invalid = 0;
+        for (R_xlen_t i = 0; i < n; ++i) {
+            double v = p[i];
+            int ok = v > INT_MIN && v < (double)INT_MAX + 1;
+            invalid |= !ok;
+            out[i] = ok ? (int)v : NA_INTEGER;
+        }
+        UNPROTECT(1);
+        /* The installed coercion issues range warnings and handles NaNs. */
+        return invalid ? Rf_coerceVector(data, INTSXP) : ans;
+    }
+    if (key == s_nnzero) {
+        if (n > INT_MAX) return R_NilValue;
+        int count = 0, missing = 0;
+        for (int i = 0; i < (int) n; ++i) {
+            missing |= isnan(p[i]);
+            count += p[i] != 0;
+        }
+        return Rf_ScalarInteger(missing ? NA_INTEGER : count);
+    }
+    if (key == s_sum || key == s_prod) {
+        /* On a tiny vector an ordered total costs less than checking a
+         * snapshot. Admit only larger totals after repeated use. */
+        int index = M_SCALAR + (key == s_prod) + 2 * omit;
+        margin_slot *slot = n >= 512 && n <= MARGIN_CELLS ? margin_find(x) : NULL;
+        SEXP state = R_NilValue;
+        if (slot) {
+            state = PROTECT(context_ref ? R_WeakRefKey(context_ref) : R_NilValue);
+            SEXP cached = margin_lookup(state, x, index, slot);
+            if (cached != R_NilValue) {
+                UNPROTECT(1);
+                return cached;
+            }
+        }
+        long double v;
+        if (key == s_prod) {
+            v = 1;
+            if (omit) {
+                for (R_xlen_t i = 0; i < n; ++i) v *= isnan(p[i]) ? 1 : p[i];
+            } else {
+                for (R_xlen_t i = 0; i < n; ++i) v *= p[i];
+            }
+        } else {
+            v = 0;
+            if (omit) {
+                for (R_xlen_t i = 0; i < n; ++i) v += isnan(p[i]) ? 0 : p[i];
+            } else {
+                for (R_xlen_t i = 0; i < n; ++i) v += p[i];
+            }
+        }
+        if (!(fabsl(v) <= DBL_MAX)) {
+            if (slot) UNPROTECT(1);
+            return R_NilValue;
+        }
+        SEXP ans = Rf_ScalarReal((double) v);
+        if (slot) {
+            margin_update(state, x, index, ans, slot);
+            UNPROTECT(1);
+        }
+        return ans;
+    }
+    if (key == s_min || key == s_max || key == s_range) {
+        R_xlen_t i = 0;
+        if (omit) while (i < n && isnan(p[i])) ++i;
+        if (i == n) return R_NilValue;
+        double lo = p[i], hi = p[i];
+        for (; i < n; ++i) {
+            if (isnan(p[i])) {
+                if (omit) continue;
+                return R_NilValue;
+            }
+            if (p[i] < lo) lo = p[i];
+            if (p[i] > hi) hi = p[i];
+        }
+        if (key == s_min) return Rf_ScalarReal(lo);
+        if (key == s_max) return Rf_ScalarReal(hi);
+        SEXP ans = Rf_allocVector(REALSXP, 2);
+        REAL(ans)[0] = lo;
+        REAL(ans)[1] = hi;
+        return ans;
+    }
+    return R_NilValue;
+}
+
 static SEXP default_reduce(SEXP x, int kind, SEXP flag) {
     SEXP state = PROTECT(context_ref ? R_WeakRefKey(context_ref) : R_NilValue);
     if (state == R_NilValue) Rf_error("amatrix is no longer loaded");
-    margin_slot *slot = margin_slots + kind;
     /* A NULL pointer marks an omitted flag. An explicit R NULL or any
      * other non-scalar flag goes to the planner with its original value. */
     int remove = flag ? margin_flag(flag) : 0;
-    int repeat = slot->recent == (uintptr_t)x && slot->remove == remove;
-    if (repeat && !slot->admit && slot->ref) {
-        SEXP cached = margin_hit(state, x, slot->ref);
-        if (cached != R_NilValue) {
-            if (slot->repeats < MARGIN_LONG) ++slot->repeats;
-            UNPROTECT(1);
-            return cached;
-        }
-        /* Revalidate through the planner. A new residency generation or
-         * session policy can still leave this input on the CPU. */
-        slot->repeats = 0;
-        slot->admit = MARGIN_WARMUP;
+    int key = M_RESULT + kind + (remove == TRUE ? 4 : 0);
+    margin_slot *slot = remove == NA_LOGICAL ? NULL : margin_find(x);
+    SEXP cached = margin_lookup(state, x, key, slot);
+    if (cached != R_NilValue) {
+        UNPROTECT(1);
+        return cached;
     }
     SEXP ans = remove == NA_LOGICAL ? R_NilValue :
                cpu_reduce(state, x, kind, remove, R_NilValue, R_NilValue);
     if (ans != R_NilValue) {
-        if (!repeat) {
-            slot->admit = slot->repeats >= MARGIN_LONG ? MARGIN_SHORT :
-                          slot->repeats >= MARGIN_SHORT ? MARGIN_LONG : MARGIN_WARMUP;
-            slot->recent = (uintptr_t)x;
-            slot->remove = remove;
-            slot->repeats = 1;
-        } else if (slot->admit > 0 && ++slot->repeats == slot->admit) {
-            PROTECT(ans);
-            slot->admit = -1; /* Unless admitted, stop retrying this input. */
-            margin_save(state, x, kind, remove, ans, slot);
-            UNPROTECT(1);
-        }
+        if (slot) margin_update(state, x, key, ans, slot);
         UNPROTECT(1);
         return ans;
     }

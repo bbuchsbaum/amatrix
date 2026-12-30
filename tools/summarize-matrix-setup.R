@@ -2,7 +2,12 @@
 # Summarize independent repetitions of one setup or reduction benchmark.
 # For example, Rscript tools/summarize-matrix-setup.R --single run{1,2,3}.csv
 summarize_setup <- function(files, suite, rounds = 7L, single_pass = FALSE) {
+  reductions <- c("sum", "prod", "min", "max", "range", "mean")
   grids <- list(
+    scalars = list(n = c(2L, 4L, 16L, 32L, 64L),
+                   op = c(reductions, paste0(reductions, ".na.rm"), "anyNA", "nnzero",
+                          "is.na", "is.nan", "is.finite", "is.infinite", "as.integer",
+                          "as.logical", "rep")),
     single = list(n = c(1L, 4L, 16L, 32L),
                   op = c("product", "gram", "tgram", "rows", "cols", "row_means", "col_means")),
     grouped = list(n = c(1L, 4L, 16L, 32L),
@@ -11,7 +16,7 @@ summarize_setup <- function(files, suite, rounds = 7L, single_pass = FALSE) {
     margins = list(n = c(1L, 4L, 16L, 32L), op = c("rowSums", "colSums", "rowMeans", "colMeans"),
                    series = c("1", "2", "8", "32", "repeated"))
   )
-  if (!suite %in% names(grids)) stop("Choose single, grouped, blocks or margins")
+  if (!suite %in% names(grids)) stop("Choose single, grouped, blocks, margins or scalars")
   if (!length(files) || anyDuplicated(normalizePath(files, mustWork = TRUE)))
     stop("Supply each paired file exactly once")
   if (!is.finite(rounds) || rounds < 1 || rounds != floor(rounds))
@@ -39,6 +44,9 @@ summarize_setup <- function(files, suite, rounds = 7L, single_pass = FALSE) {
       stop("Invalid paired speedup in ", path)
     d$speedup <- ratio
     if (suite == "margins" && !"preferred" %in% names(d)) stop("Missing device in ", path)
+    if (suite == "scalars" && (!all(c("enabled", "calls") %in% names(d)) ||
+        anyNA(d$calls) || any(d$calls != ifelse(startsWith(d$op, "is."), 48L, 512L))))
+      stop("Invalid scalar batch settings in ", path)
     d$device <- if (suite == "margins") d$preferred else if ("enabled" %in% names(d)) d$enabled else "cpu"
     if (anyNA(d$device) || !is.character(d$device) || any(!nzchar(d$device)))
       stop("Invalid device in ", path)
@@ -80,9 +88,9 @@ if (sys.nframe() == 0L) {
   args <- commandArgs(trailingOnly = TRUE)
   flags <- startsWith(args, "--")
   suite <- args[flags & !args %in% c("--require-faster", "--require-every-process", "--single-pass")]
-  if (length(suite) != 1L || !suite %in% c("--single", "--grouped", "--blocks", "--margins") || all(flags))
-    stop("Usage: summarize-matrix-setup.R --single|--grouped|--blocks|--margins [--single-pass] [--require-faster] [--require-every-process] run1.csv [run2.csv ...]")
-  rounds <- if (suite == "--margins") as.numeric(Sys.getenv("AMATRIX_BENCH_ROUNDS", "7")) else 7L
+  if (length(suite) != 1L || !suite %in% paste0("--", c("single", "grouped", "blocks", "margins", "scalars")) || all(flags))
+    stop("Usage: summarize-matrix-setup.R --single|--grouped|--blocks|--margins|--scalars [--single-pass] [--require-faster] [--require-every-process] run1.csv [run2.csv ...]")
+  rounds <- if (suite %in% c("--margins", "--scalars")) as.numeric(Sys.getenv("AMATRIX_BENCH_ROUNDS", "7")) else 7L
   d <- summarize_setup(args[!flags], substring(suite, 3), rounds, "--single-pass" %in% args)
   write.csv(d, row.names = FALSE)
   message(sprintf(paste("amatrix was faster than Matrix in %d/%d cases (%s, %s).",
