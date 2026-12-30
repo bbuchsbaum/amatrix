@@ -5,6 +5,7 @@
 #include <R_ext/Rdynload.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
@@ -14,7 +15,6 @@
 #include <R_ext/Lapack.h>
 #include <mlx/c/mlx.h>
 #include <mlx/c/linalg.h>
-#include <limits.h>
 #include <unistd.h>
 #if defined(__APPLE__) && defined(__aarch64__)
 #include <dispatch/dispatch.h>
@@ -504,6 +504,7 @@ static void widen_values(double *restrict out, const float *restrict in,
 static void copy_mlx_to_r(double* restrict out, const float* in,
                           int nrow, int ncol, size_t rs, size_t cs, SEXP map) {
   size_t n = (size_t)nrow * ncol;
+  if (!n) return;
   SEXP bits = na_positions(map), quiet = quiet_positions(map);
   if (bits != R_NilValue && (TYPEOF(bits) != RAWSXP || (size_t)XLENGTH(bits) != (n + 7) / 8))
     error("invalid MLX missing-value map");
@@ -1169,7 +1170,7 @@ static SEXP result_to_matrix(const mlx_array arr, SEXP bits) {
   int ncol = ndim > 1 ? shape[1] : 1;
   const float* data = mlx_array_data_float32(arr);
 
-  if (data == NULL) {
+  if (data == NULL && nrow && ncol) {
     error("mlx result data is unavailable");
   }
 
@@ -5591,6 +5592,32 @@ SEXP amatrix_mlx_svd_bridge(SEXP x_r, SEXP nu_r, SEXP nv_r) {
 #endif
 }
 
+/* Both paths consume CSC offsets as native addresses. Check the slots
+ * before touching an existing key or handing the indices to a kernel. */
+static void check_csc(SEXP values, SEXP p, SEXP i, SEXP dim, const char *op) {
+  if (!isReal(values) || TYPEOF(i) != INTSXP || TYPEOF(p) != INTSXP ||
+      TYPEOF(dim) != INTSXP || XLENGTH(dim) != 2)
+    error("%s: invalid CSC slot types", op);
+  int nr = INTEGER(dim)[0], nc = INTEGER(dim)[1];
+  R_xlen_t nnz = XLENGTH(values);
+  if (nr < 0 || nc < 0 || nnz > INT_MAX || XLENGTH(i) != nnz ||
+      XLENGTH(p) != (R_xlen_t)nc + 1)
+    error("%s: invalid CSC dimensions or slot lengths", op);
+  const int *cols = INTEGER(p), *rows = INTEGER(i);
+  if (cols[0] != 0 || cols[nc] != nnz)
+    error("%s: invalid CSC column endpoints", op);
+  for (int j = 0; j < nc; ++j) {
+    int end = cols[j + 1];
+    if (end < cols[j] || end > nnz) error("%s: invalid CSC column offset", op);
+    int prev = -1;
+    for (int k = cols[j]; k < end; ++k) {
+      if (rows[k] <= prev || rows[k] >= nr) error("%s: invalid CSC row index", op);
+      prev = rows[k];
+    }
+  }
+}
+
+
 /* ── Sparse×Dense matrix multiply (SpMM) ────────────────────────────────────
  *
  * CPU-based CSC SpMM: avoids densifying the sparse matrix.
@@ -5606,14 +5633,7 @@ SEXP amatrix_mlx_svd_bridge(SEXP x_r, SEXP nu_r, SEXP nv_r) {
  */
 SEXP amatrix_mlx_spmm_bridge(SEXP values_r, SEXP p_r, SEXP i_r,
                                SEXP dim_r, SEXP B_r, SEXP trans_lhs_r) {
-  if (!isReal(values_r))
-    error("spmm: values must be a real vector");
-  if (TYPEOF(i_r) != INTSXP)
-    error("spmm: row indices must be integer");
-  if (TYPEOF(p_r) != INTSXP)
-    error("spmm: col pointers must be integer");
-  if (TYPEOF(dim_r) != INTSXP || length(dim_r) != 2)
-    error("spmm: dim must be integer[2]");
+  check_csc(values_r, p_r, i_r, dim_r, "spmm");
   if (!isReal(B_r) || !isMatrix(B_r))
     error("spmm: B must be a real matrix");
 
@@ -5677,22 +5697,15 @@ SEXP amatrix_mlx_spmm_bridge(SEXP values_r, SEXP p_r, SEXP i_r,
 
 SEXP amatrix_mlx_sparse_store_bridge(SEXP key_r, SEXP values_r, SEXP p_r,
                                       SEXP i_r, SEXP dim_r) {
-  if (!isReal(values_r))
-    error("sparse_store: values must be a real vector");
-  if (TYPEOF(i_r) != INTSXP)
-    error("sparse_store: row indices must be integer");
-  if (TYPEOF(p_r) != INTSXP)
-    error("sparse_store: col pointers must be integer");
-  if (TYPEOF(dim_r) != INTSXP || length(dim_r) != 2)
-    error("sparse_store: dim must be integer[2]");
-
+  check_csc(values_r, p_r, i_r, dim_r, "sparse_store");
   const char* key = CHAR(asChar(key_r));
   int nrow = INTEGER(dim_r)[0];
   int ncol = INTEGER(dim_r)[1];
   int nnz  = length(values_r);
-  int np   = length(p_r);   /* ncol + 1 */
+  size_t np = (size_t)ncol + 1;
 
 #ifdef HAVE_MLXC
+  if (nrow == INT_MAX) error("sparse_store: CSC row count exceeds MLX CSR limit");
   amatrix_mlx_require_device();
 #endif
   amatrix_mlx_sparse_entry* entry = amatrix_mlx_sparse_registry_reserve(key);
@@ -5700,9 +5713,10 @@ SEXP amatrix_mlx_sparse_store_bridge(SEXP key_r, SEXP values_r, SEXP p_r,
   entry->ncol = ncol;
   entry->nnz  = nnz;
 
-  entry->values = (double*) malloc((size_t)nnz * sizeof(double));
+  size_t slots = nnz ? (size_t)nnz : 1;
+  entry->values = (double*) malloc(slots * sizeof(double));
   entry->p      = (int*)    malloc((size_t)np  * sizeof(int));
-  entry->i      = (int*)    malloc((size_t)nnz * sizeof(int));
+  entry->i      = (int*)    malloc(slots * sizeof(int));
   if (!entry->values || !entry->p || !entry->i) {
     amatrix_mlx_sparse_entry_free_data(entry);
     error("sparse_store: memory allocation failed");
