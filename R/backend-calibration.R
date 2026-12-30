@@ -617,16 +617,23 @@ amatrix_benchmark_report <- function(baseline_path = file.path("tools", "baselin
       # Unary Gram products upload once. With parallel transfers, an
       # aligned square LHS also pays for itself earlier than general
       # rectangles. Include the final host read in both crossovers.
+      per_element <- 160
       launch <- if (is.null(y)) {
         0.75e9
       } else if (any(c(m, k, n) %% 32 != 0)) {
         1.25e9
+      } else if (op == "matmul" && m == k && m %% 64 == 0 && m >= 1536 && m <= 4096) {
+        # With a large aligned left operand the parallel bridge can also
+        # pay for narrower outputs. Retain the traffic bound so even a
+        # very large input cannot trigger a vector upload by size alone.
+        per_element <- 144
+        if (n %% 64 == 0) 0.75e9 else 0.80e9
       } else if (op == "matmul" && m == k && all(c(m, n) %% 64 == 0)) {
         0.90e9
       } else {
         1.15e9
       }
-      worth_upload <- worth_upload && work >= max(launch, 160 * transferred)
+      worth_upload <- worth_upload && work >= max(launch, per_element * transferred)
     } else {
       worth_upload <- worth_upload && work >= max(1.05e9, 200 * transferred)
     }

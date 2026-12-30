@@ -174,8 +174,18 @@ if (identical(packages, "Matrix")) {
   message("Cold and prepared scopes observed live Matrix operators")
 }
 if (identical(packages, c("Matrix", "amatrix"))) {
+  # Retain only unread identifiers. They must not require a live namespace,
+  # backend registry or input matrix when R finally asks for the strings.
+  ids <- local({
+    x <- adgeMatrix(matrix(1:16, 4L), mode = "exact")
+    state <- get(".amatrix_state", asNamespace("amatrix"))
+    expected <- paste0(state$session_id, ":am:", state$object_counter + 1:8)
+    list(expected = expected, pending = lapply(1:8, function(i) (x %*% x)@object_id))
+  })
   detach("package:amatrix", unload = TRUE, character.only = TRUE)
+  invisible(gc())
   stopifnot(!"amatrix" %in% loadedNamespaces(),
+            identical(rev(ids$pending), as.list(rev(ids$expected))),
             identical(colMeans(M), results$mean), identical(nnzero(A), results$nnz),
             isTRUE(all.equal(as.matrix(M %*% S), as.matrix(results$product))))
   message("Matrix dispatch survived unloading amatrix")
@@ -755,6 +765,25 @@ local({
   stopifnot(identical(as.matrix(x), a), identical(as.matrix(y), b))
 })
 message("Blocked double products and partial panels matched Matrix")
+
+local({
+  for (n in c(4L, 8L, 12L, 16L)) {
+    x <- new("dgeMatrix", Dim = c(n, n), x = as.double(seq_len(n * n)) / n)
+    y <- new("dgeMatrix", Dim = c(n, 4L), x = rep(1, 4L * n))
+    for (case in c("finite", "large", "missing")) {
+      if (case == "large") x@x <- rep(rep_len(c(2^53, 1, -2^53, 2), n), each = n)
+      if (case == "missing") x@x[1:4] <- c(NA_real_, NaN, Inf, -Inf)
+      expected <- x %*% y
+      wrapped <- adgeMatrix(x, mode = "exact") %*% adgeMatrix(y, mode = "exact")
+      plain <- with_amatrix(keep_classes = TRUE, code = x %*% y)
+      compare(plain, expected)
+      compare(wrapped, expected)
+      stopifnot(identical(class(plain), class(expected)),
+                identical(is.nan(wrapped@x), is.nan(expected@x)))
+    }
+  }
+})
+message("Short products and cancellation matched Matrix")
 
 # The narrow product uses ordinary double BLAS with transposed operands.
 # Exercise its column-major layout even on machines with a different BLAS.

@@ -2,6 +2,8 @@
 # Rscript --vanilla -e 'source("tools/benchmark-matrix-routing.R")'
 # Add --check-auto to verify MLX and Metal in a clean Apple Silicon session
 # without amatrix_use_gpu(). It checks both drivers and exits before timing.
+# Add --cold-widths to benchmark automatic selection around the MLX upload
+# boundary. Repeat with AMATRIX_ROUTE_AS_MATRIX=1 for full host conversion.
 # Compare normal Matrix syntax with a single session-level GPU opt-in.
 # Inputs are preconstructed on the host. Every result is read on the host
 # inside the timed region, even when intermediate products stay on device.
@@ -201,6 +203,26 @@ benchmark_routing <- function() {
           packageDescription("Matrix")$Version, " / BLAS ", extSoftVersion()[["BLAS"]])
   enabled <- amatrix_use_gpu()
   if (identical(enabled, FALSE)) message("Measuring CPU fallback only")
+  if ("--cold-widths" %in% commandArgs(trailingOnly = TRUE)) {
+    # Compare installations in separate processes using the same inputs.
+    # Include narrower controls, incomplete tiles and sizes between the
+    # shapes used to estimate the crossover. Never force the device.
+    set.seed(as.integer(Sys.getenv("AMATRIX_ROUTE_SEED", "79234")))
+    widths <- list(
+      `1408` = c(384, 416), `1536` = c(192, 288, 320, 352, 384, 416, 417, 480),
+      `1600` = c(320, 352, 416), `1664` = c(320, 352), `1728` = c(256, 288, 352),
+      `1792` = c(256, 288, 352), `1856` = c(256, 288), `1920` = c(224, 288),
+      `1984` = c(192, 224, 288), `2048` = c(128, 192, 224), `2112` = c(192, 224),
+      `2176` = 224, `2560` = 160, `2880` = 160, `2944` = 160, `3072` = 160,
+      `3200` = 160, `3456` = 160, `3584` = 160, `3712` = 160, `4096` = c(128, 160)
+    )
+    shapes <- data.frame(n = rep(as.integer(names(widths)), lengths(widths)),
+                         w = as.integer(unlist(widths)))
+    results <- lapply(sample.int(nrow(shapes)), function(i)
+      measure_route(shapes$n[i], "cold", 11L, shapes$w[i]))
+    write.csv(do.call(rbind, results), row.names = FALSE)
+    return(invisible(NULL))
+  }
   set.seed(42)
   sizes <- as.integer(strsplit(Sys.getenv("AMATRIX_ROUTE_SIZES", "32,512,1536,2048"), ",")[[1]])
   # Supply AMATRIX_ROUTE_WIDTHS=1,8,64,256,512,1024 for cold rectangular

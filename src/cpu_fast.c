@@ -629,7 +629,13 @@ static void serial_assign(SEXP x, R_xlen_t i, SEXP v) {
 }
 
 static void *serial_pointer(SEXP x, Rboolean write) {
-    return DATAPTR(serial_value(x));
+    SEXP value = serial_value(x);
+    if (!write) return (void *) DATAPTR_RO(value);
+#if R_VERSION >= R_Version(4, 6, 0)
+    return DATAPTR_RW(value);
+#else
+    return DATAPTR(value);
+#endif
 }
 
 static const void *serial_peek(SEXP x) {

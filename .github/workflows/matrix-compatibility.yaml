@@ -20,6 +20,7 @@ on:
       - 'tools/check-matrix-reductions.R'
       - 'tools/check-matrix-runtime.R'
       - 'tools/benchmark-matrix-core.R'
+      - 'tools/benchmark-matrix-short-products.R'
       - 'tools/benchmark-matrix-margins.R'
       - 'tools/benchmark-matrix-setup.R'
       - 'tools/benchmark-matrix-arithmetic.R'
@@ -259,6 +260,7 @@ jobs:
             Rscript --vanilla tools/benchmark-matrix-margins.R "${args[@]}" > "paired/$suite.csv"
             Rscript --vanilla tools/summarize-matrix-setup.R --margins "paired/$suite.csv"
           done
+          Rscript --vanilla tools/benchmark-matrix-short-products.R > paired/short-products.csv
           Rscript --vanilla tools/benchmark-matrix-mixed.R > paired/mixed.csv
           cat paired/mixed.csv
           if [[ "$RUNNER_OS" == macOS ]]; then
