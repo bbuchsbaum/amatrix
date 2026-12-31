@@ -73,6 +73,9 @@ typedef struct {
 #endif
 
 static amatrix_opencl_entry g_entries[AMATRIX_OPENCL_MAX_RESIDENT];
+/* Set on return from each synchronous product bridge. Presence of a
+ * context or CLBlast alone does not establish that the product ran there. */
+static int g_product_on_device = -1;
 static amatrix_opencl_sparse_entry g_sparse_entries[AMATRIX_OPENCL_MAX_SPARSE_RESIDENT];
 
 #ifdef HAVE_OPENCL
@@ -3089,9 +3092,10 @@ SEXP amatrix_opencl_set_clblast_path_bridge(SEXP path) {
  * amatrix_install_clblast() when OpenCL is present but CLBlast is not. */
 SEXP amatrix_opencl_availability_reason_bridge(void) {
   static const char *names[] = {
-    "opencl_loaded", "clblast_loaded", "opencl_reason", "clblast_reason", "is_gpu"
+    "opencl_loaded", "clblast_loaded", "opencl_reason", "clblast_reason", "is_gpu", "product_on_device"
   };
-  SEXP out = PROTECT(amatrix_opencl_named_list(5, names));
+  SEXP out = PROTECT(amatrix_opencl_named_list(6, names));
+  SET_VECTOR_ELT(out, 5, ScalarLogical(g_product_on_device < 0 ? NA_LOGICAL : g_product_on_device));
   int gpu = 0;
 #ifdef HAVE_OPENCL
   cl_device_type type = 0;
@@ -3218,6 +3222,7 @@ SEXP amatrix_opencl_spmm_bridge(SEXP values, SEXP p, SEXP i, SEXP dim, SEXP b, S
       amatrix_opencl_release_sparse_entry(entry);
       free(entry);
       UNPROTECT(1);
+      g_product_on_device = 1;
       return out;
     }
 
@@ -3226,6 +3231,7 @@ SEXP amatrix_opencl_spmm_bridge(SEXP values, SEXP p, SEXP i, SEXP dim, SEXP b, S
     }
   }
 #endif
+  g_product_on_device = 0;
 
   out = PROTECT(amatrix_opencl_sparse_spmm_host_impl(entry, b, trans));
   amatrix_opencl_release_sparse_entry(entry);
@@ -3273,6 +3279,7 @@ SEXP amatrix_opencl_spmm_resident_bridge(SEXP key, SEXP b, SEXP trans_lhs) {
       SEXP out = PROTECT(amatrix_opencl_matrix_from_buffer(out_buffer, out_nrow, out_ncol));
       clReleaseMemObject(out_buffer);
       UNPROTECT(1);
+      g_product_on_device = 1;
       return out;
     }
 
@@ -3281,6 +3288,7 @@ SEXP amatrix_opencl_spmm_resident_bridge(SEXP key, SEXP b, SEXP trans_lhs) {
     }
   }
 #endif
+  g_product_on_device = 0;
 
   return amatrix_opencl_sparse_spmm_host_impl(entry, b, trans);
 }
@@ -3322,8 +3330,10 @@ SEXP amatrix_opencl_spmm_resident_key_bridge(SEXP sp_key, SEXP y_key, SEXP out_k
     if (ok > 0) {
       amatrix_opencl_store_device_buffer(CHAR(asChar(out_key)), out_buffer, out_nrow, out_ncol);
       if (should_defer) {
+        g_product_on_device = 1;
         return R_NilValue;
       }
+      g_product_on_device = 1;
       return amatrix_opencl_get_entry_materialized(CHAR(asChar(out_key)));
     }
 
@@ -3332,6 +3342,7 @@ SEXP amatrix_opencl_spmm_resident_key_bridge(SEXP sp_key, SEXP y_key, SEXP out_k
     }
   }
 #endif
+  g_product_on_device = 0;
 
   {
     SEXP rhs = PROTECT(amatrix_opencl_get_entry_materialized(CHAR(asChar(y_key))));
@@ -3368,6 +3379,7 @@ SEXP amatrix_opencl_matmul_bridge(SEXP x, SEXP y) {
       clReleaseMemObject(b_buffer);
       clReleaseMemObject(out_buffer);
       UNPROTECT(1);
+      g_product_on_device = 1;
       return out;
     }
 
@@ -3376,6 +3388,7 @@ SEXP amatrix_opencl_matmul_bridge(SEXP x, SEXP y) {
     if (out_buffer != NULL) clReleaseMemObject(out_buffer);
   }
 #endif
+  g_product_on_device = 0;
   return amatrix_opencl_matmul_impl(x, y, 0, 0);
 }
 
@@ -3413,6 +3426,7 @@ SEXP amatrix_opencl_crossprod_bridge(SEXP x, SEXP y) {
       if (b_buffer != NULL) clReleaseMemObject(b_buffer);
       clReleaseMemObject(out_buffer);
       UNPROTECT(1);
+      g_product_on_device = 1;
       return out;
     }
 
@@ -3421,6 +3435,7 @@ SEXP amatrix_opencl_crossprod_bridge(SEXP x, SEXP y) {
     if (out_buffer != NULL) clReleaseMemObject(out_buffer);
   }
 #endif
+  g_product_on_device = 0;
   if (Rf_isNull(y)) {
     return amatrix_opencl_matmul_impl(x, x, 1, 0);
   }
@@ -3462,6 +3477,7 @@ SEXP amatrix_opencl_tcrossprod_bridge(SEXP x, SEXP y) {
       if (b_buffer != NULL) clReleaseMemObject(b_buffer);
       clReleaseMemObject(out_buffer);
       UNPROTECT(1);
+      g_product_on_device = 1;
       return out;
     }
 
@@ -3470,6 +3486,7 @@ SEXP amatrix_opencl_tcrossprod_bridge(SEXP x, SEXP y) {
     if (out_buffer != NULL) clReleaseMemObject(out_buffer);
   }
 #endif
+  g_product_on_device = 0;
   if (Rf_isNull(y)) {
     return amatrix_opencl_matmul_impl(x, x, 0, 1);
   }
@@ -3866,12 +3883,14 @@ SEXP amatrix_opencl_matmul_resident_bridge(SEXP x_key, SEXP y_key, SEXP out_key)
       );
       if (ok > 0) {
         amatrix_opencl_store_device_buffer(CHAR(asChar(out_key)), out_buffer, out_nrow, out_ncol);
+        g_product_on_device = 1;
         return R_NilValue;
       }
       if (out_buffer != NULL) clReleaseMemObject(out_buffer);
     }
   }
 #endif
+  g_product_on_device = 0;
   {
     SEXP x = PROTECT(amatrix_opencl_get_entry_materialized(CHAR(asChar(x_key))));
     SEXP y = PROTECT(amatrix_opencl_get_entry_materialized(CHAR(asChar(y_key))));
@@ -3910,12 +3929,14 @@ SEXP amatrix_opencl_crossprod_resident_bridge(SEXP x_key, SEXP y_key, SEXP out_k
 
       if (ok > 0) {
         amatrix_opencl_store_device_buffer(CHAR(asChar(out_key)), out_buffer, out_nrow, out_ncol);
+        g_product_on_device = 1;
         return R_NilValue;
       }
       if (out_buffer != NULL) clReleaseMemObject(out_buffer);
     }
   }
 #endif
+  g_product_on_device = 0;
   {
     SEXP x = PROTECT(amatrix_opencl_get_entry_materialized(CHAR(asChar(x_key))));
     SEXP y = PROTECT(Rf_isNull(y_key) ? Rf_duplicate(x) : amatrix_opencl_get_entry_materialized(CHAR(asChar(y_key))));
@@ -3954,12 +3975,14 @@ SEXP amatrix_opencl_tcrossprod_resident_bridge(SEXP x_key, SEXP y_key, SEXP out_
 
       if (ok > 0) {
         amatrix_opencl_store_device_buffer(CHAR(asChar(out_key)), out_buffer, out_nrow, out_ncol);
+        g_product_on_device = 1;
         return R_NilValue;
       }
       if (out_buffer != NULL) clReleaseMemObject(out_buffer);
     }
   }
 #endif
+  g_product_on_device = 0;
   {
     SEXP x = PROTECT(amatrix_opencl_get_entry_materialized(CHAR(asChar(x_key))));
     SEXP y = PROTECT(Rf_isNull(y_key) ? Rf_duplicate(x) : amatrix_opencl_get_entry_materialized(CHAR(asChar(y_key))));

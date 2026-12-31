@@ -135,6 +135,13 @@ Initial public release.
 
 ## Error handling and diagnostics
 
+* GPU activation preserves session precision by default. Use
+  `amatrix_use_gpu(precision = "fast")` to opt into float32.
+  An explicitly strict block protects calculations on fast inputs.
+* `amatrix_trace()` reports completed dispatches and logged fallbacks.
+  `policy = "gpu"` prefers an eligible GPU. A `"gpu-required"` block
+  requires confirmed GPU work and allows planned CPU steps.
+
 * `amatrix_use_gpu()` no longer accepts ArrayFire's CPU runtime as a GPU.
   It used to report "GPU enabled" and switch the session to float32; it now
   leaves the session defaults alone, and `amatrix_gpu_status()` gives the

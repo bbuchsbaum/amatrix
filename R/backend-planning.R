@@ -106,6 +106,11 @@ amatrix_execution_info <- function(
 }
 
 .amatrix_backend_for <- function(x, op, y = NULL) {
+  if (isTRUE(.amatrix_state$strict_scope) ||
+      (inherits(y, "aMatrix") && y@precision == "strict" && x@precision == "fast"))
+    return(list(name = "cpu", backend = .amatrix_get_backend("cpu")))
+  if (identical(x@policy, "gpu") || identical(.amatrix_state$default_policy, "gpu"))
+    return(.amatrix_plan(x, op, y, report = FALSE))
   resident_backend <- .amatrix_live_resident_backend(x)
   if (!is.null(resident_backend)) {
     if (op %in% c("rowSums", "colSums") && .Call(am_cached_margin, .amatrix_state, x))
@@ -205,8 +210,14 @@ amatrix_backend_plan <- function(x, op, y = NULL) {
     y <- if (op == "matmul") t(dense) else dense
     if (op == "matmul") op <- "crossprod"
   }
-  preferred <- .amatrix_backend_preference(x, op = op, pinned_backend = pinned_backend)
-  if (is.null(pinned_backend) && op %in% c("matmul", "crossprod", "tcrossprod") &&
+  strict <- isTRUE(.amatrix_state$strict_scope) ||
+    (inherits(y, "aMatrix") && y@precision == "strict" && x@precision == "fast")
+  require_gpu <- isTRUE(.amatrix_state$execution$enforce)
+  gpu_policy <- identical(x@policy, "gpu") ||
+    (identical(x@policy, "auto") && identical(.amatrix_state$default_policy, "gpu"))
+  preferred <- if (strict) "cpu" else
+    .amatrix_backend_preference(x, op = op, pinned_backend = pinned_backend)
+  if (!strict && is.null(pinned_backend) && op %in% c("matmul", "crossprod", "tcrossprod") &&
       .amatrix_auto_metal_spmm(x, y, op, reverse)) {
     preferred <- unique(c(setdiff(preferred, "cpu"), "metal", "cpu"))
   }
@@ -237,20 +248,25 @@ amatrix_backend_plan <- function(x, op, y = NULL) {
       modes <- backend$precision_modes()
       eligible <- .amatrix_backend_health_eligible(candidate_name)
       available <- .amatrix_backend_available_safe(backend)
+      if (available && gpu_policy && candidate_name != "cpu")
+        eligible <- eligible && .amatrix_gpu_device(candidate_name, backend)
       compatible <- x@precision %in% modes
       if (available && compatible && eligible) {
         # SpMM denotes sparse-by-dense multiplication. Keep sparse pairs
         # on the compressed CPU path when that is the driver's interface.
         dense_rhs_only <- sparse_pair && candidate_name != "cpu" &&
           "sparse_spmm" %in% features
-        cold <- !dense_rhs_only && isTRUE(backend$supports(op = op, x = x, y = y))
+        ignore_size <- require_gpu && candidate_name != "cpu"
+        cold <- !dense_rhs_only && if (ignore_size && "ignore_size" %in% names(formals(backend$supports)))
+          isTRUE(backend$supports(op = op, x = x, y = y, ignore_size = TRUE))
+        else isTRUE(backend$supports(op = op, x = x, y = y))
         active <- identical(pinned_backend, candidate_name)
         resident <- active && .amatrix_backend_supports_resident_op(backend, op, x = x, y = y)
         # A resident handle has paid for the upload, but a current host
         # copy can still save a kernel launch and synchronous vector read.
         cached <- active && op %in% c("rowSums", "colSums") &&
           .Call(am_cached_margin, .amatrix_state, x)
-        calibration_ok <- !cached && (resident || .amatrix_calibration_ok(x, op, candidate_name, y = y))
+        calibration_ok <- ignore_size || (!cached && (resident || .amatrix_calibration_ok(x, op, candidate_name, y = y)))
         supported <- isTRUE((cold || resident) && calibration_ok)
       }
     }
@@ -330,7 +346,7 @@ amatrix_backend_plan <- function(x, op, y = NULL) {
     op = requested,
     pinned_backend = pinned_backend,
     preferred = preferred,
-    requested_precision = x@precision,
+    requested_precision = if (strict) "strict" else x@precision,
     chosen = candidates[[chosen_idx]]$name,
     chosen_path = candidates[[chosen_idx]]$chosen_path,
     candidates = candidates
@@ -497,13 +513,15 @@ amatrix_dispatch_op <- function(x, op, method = op, y = NULL, args = list(), fal
         from_backend = chosen_name
       )
     }
-    return(fallback())
+    result <- fallback()
+    .amatrix_execution_event(op, "cpu", "cold", "strict")
+    return(result)
   }
 
   # Try resident path if x is GPU-resident and the backend supports this op
   # as a resident operation. This avoids dropping the binding + re-uploading.
   resident_backend_name <- .amatrix_live_resident_backend(x)
-  if (!is.null(resident_backend_name)) {
+  if (identical(resident_backend_name, chosen_name)) {
     backend <- .amatrix_get_backend(resident_backend_name)
     resident_op_name <- paste0(method, "_resident")
     # This generic branch calls the kernel as f(x_key, out_key), so it is only
@@ -552,6 +570,7 @@ amatrix_dispatch_op <- function(x, op, method = op, y = NULL, args = list(), fal
         )
         if (!is.null(result)) {
           keep_out_key <- TRUE
+          .amatrix_execution_event(op, chosen_name, "resident", x@precision, sparse = inherits(x, "adgCMatrix"))
           return(result)
         }
       }
@@ -573,7 +592,11 @@ amatrix_dispatch_op <- function(x, op, method = op, y = NULL, args = list(), fal
   # See planning_docs/quality-tracking.md §7 rule 7 (non-empty fallback log
   # is stop-ship).
   tryCatch(
-    do.call(backend_method, c(list(x = amatrix_materialize_host(x)), args)),
+    {
+      value <- do.call(backend_method, c(list(x = amatrix_materialize_host(x)), args))
+      .amatrix_execution_event(op, chosen_name, "cold", x@precision, sparse = inherits(x, "adgCMatrix"))
+      value
+    },
     error = function(e) {
       if (!identical(chosen_name, "cpu")) {
         reason <- sprintf("%s runtime error: %s", method, conditionMessage(e))
@@ -627,6 +650,7 @@ amatrix_dispatch_op <- function(x, op, method = op, y = NULL, args = list(), fal
         # request itself (e.g. non-conformable arguments), not the backend:
         # the error propagates and the backend's health is left alone.
         result <- fallback()
+        .amatrix_execution_event(op, "cpu", "cold", "strict", reason)
 
         # (5) CPU succeeded where the backend failed: mark it unhealthy.
         .amatrix_backend_health_mark(chosen_name, "unhealthy", reason)

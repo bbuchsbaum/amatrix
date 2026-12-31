@@ -406,6 +406,14 @@
 #'   \code{available} (zero-argument logical function), \code{supports},
 #'   \code{am_matmul}, \code{crossprod}, \code{tcrossprod}, \code{am_ewise},
 #'   \code{rowSums}, \code{colSums}.
+#'   For GPU policies, a custom backend supplies \code{is_gpu()} to
+#'   confirm the active device and \code{execution_device(op, path)}
+#'   to report \code{"gpu"}, \code{"cpu"}, \code{"unknown"} or
+#'   \code{"fallback"} after a dispatch. Sparse products use
+#'   \code{"spmm"} as the operation key. Only confirmed GPU operations
+#'   satisfy \code{"gpu-required"}. An optional \code{ignore_size}
+#'   argument to \code{supports} can bypass performance thresholds
+#'   while retaining validity and capability checks.
 #' @param overwrite Logical. Allow replacement of an existing registration
 #'   with the same \code{name}. Default \code{FALSE}.
 #'
@@ -884,6 +892,7 @@ amatrix_backend_health_probe <- function(name, tol = NULL) {
 .amatrix_log_fallback <- function(op, backend, reason,
                                   from_backend = NULL, to_backend = "cpu") {
   .amatrix_backend_health_init()
+  .amatrix_execution_event(op, backend, "fallback", NA_character_, reason)
   # Keep the most recent entries only: a persistently failing backend would
   # otherwise grow this list for the life of the session.
   if (length(.amatrix_state$fallback_log) >= 1000L) {

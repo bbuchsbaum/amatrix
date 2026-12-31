@@ -8,7 +8,7 @@ amatrix_set_default_policy(policy)
 }
 \arguments{
 \item{policy}{Character string. Must be one of \code{"auto"},
-\code{"cpu"}, \code{"mlx"}, \code{"metal"}, \code{"arrayfire"},
+\code{"cpu"}, \code{"gpu"}, \code{"mlx"}, \code{"metal"}, \code{"arrayfire"},
 or \code{"opencl"}.}
 }
 \value{

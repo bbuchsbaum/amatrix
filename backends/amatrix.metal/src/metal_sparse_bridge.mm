@@ -1020,6 +1020,12 @@ static DenseEntry* dense_sparse_host_entry(const char* out_key,
   return out;
 }
 
+static int last_spmm_gpu = -1;
+
+extern "C" SEXP amatrix_metal_last_spmm_gpu_bridge(void) {
+  return ScalarLogical(last_spmm_gpu < 0 ? NA_LOGICAL : last_spmm_gpu);
+}
+
 static SEXP sparse_spmm_direct(SparseEntry* entry, SEXP b_r, bool trans_lhs) {
   DenseEntry* dense = dense_entry_from_matrix("bridge_rhs", b_r);
 #ifdef HAVE_METAL
@@ -1032,6 +1038,7 @@ static SEXP sparse_spmm_direct(SparseEntry* entry, SEXP b_r, bool trans_lhs) {
                                         false);
     if (dense_entry_allocate_buffer(out) &&
         run_spmm_pipeline(entry, dense, out, trans_lhs, true)) {
+      last_spmm_gpu = 1;
       SEXP out_r = PROTECT(dense_entry_materialize_sexp(out));
       delete dense;
       delete out;
@@ -1042,6 +1049,7 @@ static SEXP sparse_spmm_direct(SparseEntry* entry, SEXP b_r, bool trans_lhs) {
   }
 #endif
 
+  last_spmm_gpu = 0;
   DenseEntry* out = sparse_spmm_host_entry("bridge_out", entry, dense, trans_lhs);
   delete dense;
   if (out == nullptr) {
@@ -1342,6 +1350,7 @@ extern "C" SEXP amatrix_metal_spmm_resident_key_bridge(SEXP sp_key_r,
     dense->buffer != nil;
   if (gpu_ready && dense_entry_allocate_buffer(out) &&
       run_spmm_pipeline(sparse, dense, out, trans_lhs, !defer)) {
+    last_spmm_gpu = 1;
     dense_registry_store(out_key, out);
     if (defer) {
       return R_NilValue;
@@ -1351,6 +1360,7 @@ extern "C" SEXP amatrix_metal_spmm_resident_key_bridge(SEXP sp_key_r,
 #endif
 
   delete out;
+  last_spmm_gpu = 0;
   out = sparse_spmm_host_entry(out_key, sparse, dense, trans_lhs);
   if (out == nullptr) {
     Rf_error("spmm_resident_key: failed host fallback");
@@ -1397,6 +1407,7 @@ extern "C" SEXP amatrix_metal_dense_sparse_matmul_resident_key_bridge(SEXP x_key
     sparse_entry_upload_buffers(sparse, true);
   if (gpu_ready && dense_entry_allocate_buffer(out) &&
       run_dense_sparse_pipeline(dense, sparse, out, !defer)) {
+    last_spmm_gpu = 1;
     dense_registry_store(out_key, out);
     if (defer) {
       return R_NilValue;
@@ -1406,6 +1417,7 @@ extern "C" SEXP amatrix_metal_dense_sparse_matmul_resident_key_bridge(SEXP x_key
 #endif
 
   delete out;
+  last_spmm_gpu = 0;
   out = dense_sparse_host_entry(out_key, dense, sparse);
   if (out == nullptr) {
     Rf_error("dense_sparse_matmul_resident_key: failed host fallback");

@@ -1,4 +1,4 @@
-.amatrix_valid_policies   <- c("auto", "cpu", "mlx", "metal", "arrayfire", "opencl")
+.amatrix_valid_policies   <- c("auto", "cpu", "gpu", "mlx", "metal", "arrayfire", "opencl")
 .amatrix_valid_precisions <- c("strict", "fast")
 .amatrix_valid_modes      <- c("exact", "balanced", "fast", "float32")
 
@@ -6,6 +6,10 @@
   policy = amatrix_default_policy(),
   precision = amatrix_default_precision()
 ) {
+  if (identical(policy, "gpu")) {
+    if (identical(precision, "strict")) return("cpu")
+    return(.amatrix_gpu_preference())
+  }
   if (identical(policy, "auto") || is.null(policy) || !nzchar(policy)) {
     if (identical(precision, "fast")) {
       return(.amatrix_default_fast_backend())
@@ -19,6 +23,26 @@
 
 .amatrix_auto_fast_backend_order <- function() {
   c("mlx", "metal", "arrayfire", "opencl")
+}
+
+.amatrix_gpu_order <- function() {
+  standard <- .amatrix_auto_fast_backend_order()
+  others <- setdiff(ls(.amatrix_state$backends), c("cpu", standard))
+  if (!.amatrix_optional_backends_enabled()) return(others)
+  specs <- .amatrix_optional_backend_specs()
+  enabled <- vapply(specs[standard], .amatrix_optional_backend_enabled, logical(1))
+  c(standard[enabled], others)
+}
+
+.amatrix_gpu_preference <- function() {
+  for (name in .amatrix_gpu_order()) {
+    backend <- .amatrix_state$backends[[name]]
+    if (is.null(backend) && .amatrix_try_register_optional_backend(name))
+      backend <- .amatrix_state$backends[[name]]
+    if (.amatrix_fast_candidate(name, backend) && .amatrix_gpu_device(name, backend))
+      return(name)
+  }
+  "cpu"
 }
 
 .amatrix_fast_candidate <- function(name, backend) {
@@ -128,7 +152,7 @@
 #' not specify its own policy. The policy controls which backend is
 #' preferred for operations on new matrices.
 #'
-#' @return Character string, one of \code{"auto"}, \code{"cpu"},
+#' @return Character string, one of \code{"auto"}, \code{"cpu"}, \code{"gpu"},
 #'   \code{"mlx"}, \code{"metal"}, \code{"arrayfire"}, or
 #'   \code{"opencl"}.
 #'
@@ -149,7 +173,7 @@ amatrix_default_policy <- function() {
 #' matrix constructions in the current session.
 #'
 #' @param policy Character string. Must be one of \code{"auto"},
-#'   \code{"cpu"}, \code{"mlx"}, \code{"metal"}, \code{"arrayfire"},
+#'   \code{"cpu"}, \code{"gpu"}, \code{"mlx"}, \code{"metal"}, \code{"arrayfire"},
 #'   or \code{"opencl"}.
 #'
 #' @return Invisibly, \code{policy}.
@@ -278,9 +302,16 @@ amatrix_set_default_precision <- function(precision) {
 #' precision mode for the duration of \code{code}, then restores the
 #' previous values on exit, even when \code{code} errors.
 #'
-#' @param policy Optional temporary policy. Must be one of
-#'   \code{"auto"}, \code{"cpu"}, \code{"mlx"}, \code{"metal"},
-#'   \code{"arrayfire"} or \code{"opencl"}.
+#' @param policy Leave \code{NULL} to inherit the current policy. Choose
+#'   \code{"auto"}, \code{"cpu"}, \code{"gpu"}, \code{"gpu-required"},
+#'   \code{"mlx"}, \code{"metal"}, \code{"arrayfire"} or \code{"opencl"}.
+#'   \code{"gpu"} prefers a confirmed GPU for eligible work and allows CPU
+#'   fallback. \code{"gpu-required"} applies only to a block. It requires
+#'   fast precision and a confirmed device on entry. Participating drivers
+#'   can skip product size thresholds. A normal return requires at least
+#'   one confirmed GPU operation and no runtime fallback. Planned CPU steps
+#'   are allowed. See \code{\link{amatrix_trace}} for coverage. The check
+#'   on exit does not undo side effects in the expression.
 #' @param precision Optional temporary precision. Must be either
 #'   \code{"strict"} or \code{"fast"}.
 #' @param code Expression to evaluate under the temporary defaults.
@@ -295,8 +326,10 @@ amatrix_set_default_precision <- function(precision) {
 #'   To use existing inputs, pass a character vector of variable names, for
 #'   example \code{wrap = c("X", "Y")}. This also enables the local constructors.
 #'   The block wraps each named numeric base matrix, \code{dgeMatrix} or
-#'   \code{dgCMatrix} once. Already wrapped objects keep their policy and
-#'   precision. Other Matrix classes keep their original storage and methods.
+#'   \code{dgCMatrix} once. An explicitly strict scope takes local double
+#'   snapshots of named fast inputs. Strict inputs stay strict in fast
+#'   scopes. This cannot recover precision already lost. Other Matrix
+#'   classes keep their original storage and methods.
 #' @param keep_classes Use local operators on ordinary \code{dgeMatrix} and
 #'   \code{dgCMatrix} inputs, preserving Matrix classes at intermediate steps.
 #'   General products, cross-products, sums, means, arithmetic, transposes,
@@ -351,7 +384,8 @@ with_amatrix <- function(policy = NULL, precision = NULL, code, wrap = FALSE,
   # R validators. An invalid wrap must fail before keep_classes is forced.
   # Pass policy and precision as expressions so precision can still depend
   # on the newly installed policy when the settings are not literals.
-  if (!missing(code)) {
+  if (!missing(code) && !identical(substitute(precision), "strict") &&
+      !isTRUE(.amatrix_state$strict_scope)) {
     result <- if (nargs() == 2L) {
       .Call(am_short_scope, .amatrix_state, wrap, keep_classes,
             substitute(code), parent.frame())
@@ -378,18 +412,34 @@ with_amatrix <- function(policy = NULL, precision = NULL, code, wrap = FALSE,
     stop("keep_classes requires wrap = FALSE", call. = FALSE)
   old_policy <- .amatrix_state$default_policy
   old_precision <- .amatrix_state$default_precision
+  old_strict <- .amatrix_state$strict_scope
 
   # Restore the already validated values, even if code changed the defaults.
   on.exit({
     .amatrix_state$default_policy <- old_policy
     .amatrix_state$default_precision <- old_precision
+    .amatrix_state$strict_scope <- old_strict
   }, add = TRUE)
 
-  if (!is.null(policy)) {
-    amatrix_set_default_policy(policy)
+  required <- identical(policy, "gpu-required")
+  if (!is.null(policy)) amatrix_set_default_policy(if (required) "gpu" else policy)
+  if (!is.null(precision)) amatrix_set_default_precision(precision)
+  if (isTRUE(old_strict) || identical(precision, "strict")) {
+    .amatrix_state$strict_scope <- TRUE
+    .amatrix_state$default_precision <- "strict"
   }
-  if (!is.null(precision)) {
-    amatrix_set_default_precision(precision)
+  if (required) {
+    if (!identical(amatrix_default_precision(), "fast"))
+      stop("gpu-required: strict precision has no GPU implementation", call. = FALSE)
+    if (identical(.amatrix_gpu_preference(), "cpu"))
+      stop("gpu-required: no confirmed GPU available. Check amatrix_gpu_status()", call. = FALSE)
+    execution <- .amatrix_execution_frame(required = TRUE)
+    .amatrix_state$execution <- execution
+    on.exit({
+      .amatrix_state$execution <- execution$outer
+      # Do not replace an error or interrupt from user code.
+      if (!identical(returnValue(execution), execution)) .amatrix_check_required(execution)
+    }, add = TRUE, after = TRUE)
   }
 
   if (!wrap && !keep_classes) return(force(code))
@@ -491,6 +541,15 @@ with_amatrix <- function(policy = NULL, precision = NULL, code, wrap = FALSE,
 # The grouped CPU path leaves already wrapped objects and their policy intact.
 .amatrix_named_inputs <- function(inputs, caller) {
   values <- mget(inputs, envir = caller, inherits = TRUE)
+  if (isTRUE(.amatrix_state$strict_scope)) {
+    for (i in seq_along(values)) {
+      x <- values[[i]]
+      if (inherits(x, "aMatrix") && identical(x@precision, "fast")) {
+        values[[i]] <- if (inherits(x, "adgCMatrix"))
+          as_adgCMatrix(x, mode = "exact") else as_adgeMatrix(x, mode = "exact")
+      }
+    }
+  }
   group <- .Call(am_scope_cpu, .amatrix_state, values)
   if (!is.null(group)) return(group)
   .amatrix_scope_inputs(values)
@@ -648,11 +707,17 @@ with_amatrix <- function(policy = NULL, precision = NULL, code, wrap = FALSE,
 
 .amatrix_backend_preference <- function(x, op = NULL,
                                         pinned_backend = .amatrix_live_resident_backend(x)) {
+  if (identical(x@policy, "gpu") ||
+      (identical(x@policy, "auto") && identical(amatrix_default_policy(), "gpu"))) {
+    if (x@precision == "strict") return("cpu")
+    order <- .amatrix_gpu_order()
+    return(unique(c(intersect(c(pinned_backend, x@preferred_backend), order), order, "cpu")))
+  }
   explicit_policy <- nzchar(x@policy) && !identical(x@policy, "auto")
   force_cpu <- explicit_policy && identical(x@policy, "cpu")
   preferred_candidates <- function(...) {
     candidates <- c(...)
-    candidates <- candidates[!is.na(candidates) & nzchar(candidates) & candidates != "auto"]
+    candidates <- candidates[!is.na(candidates) & nzchar(candidates) & !candidates %in% c("auto", "gpu")]
     unique(candidates)
   }
 

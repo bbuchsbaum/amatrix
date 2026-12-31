@@ -144,7 +144,19 @@ To disable optional backend discovery, use
 Use `amatrix_gpu_status()` to check whether each backend is installed,
 registered and available. Read the `reason` column if a device is
 missing. Availability alone does not tell you where a specific operation
-ran.
+ran. Check the `gpu` column for a confirmed GPU. The ArrayFire
+driver currently confirms CUDA. An unverified runtime cannot satisfy
+`"gpu-required"`.
+
+Use `amatrix_trace()` to inspect completed dispatches. Its `events`
+table distinguishes a planned CPU step from a failed attempt and records
+`"unknown"` when the driver cannot identify the execution device.
+
+```{r completed-gpu, eval = FALSE}
+run <- amatrix_trace(with_amatrix(policy = "gpu", precision = "fast",
+                                  wrap = "A", code = crossprod(A)))
+run$events
+```
 
 `amatrix_explain()` prints a plan for wrapped inputs. Supply both
 operands so the planner can account for shape and reuse.

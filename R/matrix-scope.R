@@ -151,7 +151,11 @@
         if (is.null(value) && inherits(a, "adgeMatrix") &&
             (missing(b) || inherits(b, c("adgeMatrix", "dgeMatrix"))))
           value <- route
-        if (is.list(value)) value <- .amatrix_matrix_compute(route, a, if (!missing(b)) b, "solve")
+        if (is.list(value)) {
+          value <- .amatrix_matrix_compute(route, a, if (!missing(b)) b, "solve")
+        } else if (!is.null(value)) {
+          .amatrix_execution_event("solve", "cpu", "cold", "strict")
+        }
         if (!is.null(value)) return(value)
       }
       if (missing(b)) Matrix::solve(.amatrix_plain_input(a), ...)
@@ -558,6 +562,7 @@
   }, error = function(e) NULL)
   if (!is.double(data) || !is.null(dim(data)) || length(data) != prod(dims)) return(NULL)
   result <- .amatrix_plain_dge(data, dims, list(NULL, NULL))
+  .amatrix_execution_event(method, choice$name, "resident", a@precision)
   .amatrix_with_product_dimnames(result, x, i, y, j)
 }
 

@@ -15,7 +15,15 @@ fields: \code{capabilities}, \code{features}, \code{precision_modes}
 (each a zero-argument function returning a character vector),
 \code{available} (zero-argument logical function), \code{supports},
 \code{am_matmul}, \code{crossprod}, \code{tcrossprod}, \code{am_ewise},
-\code{rowSums}, \code{colSums}.}
+\code{rowSums}, \code{colSums}.
+For GPU policies, a custom backend supplies \code{is_gpu()} to
+confirm the active device and \code{execution_device(op, path)}
+to report \code{"gpu"}, \code{"cpu"}, \code{"unknown"} or
+\code{"fallback"} after a dispatch. Sparse products use
+\code{"spmm"} as the operation key. Only confirmed GPU operations
+satisfy \code{"gpu-required"}. An optional \code{ignore_size}
+argument to \code{supports} can bypass performance thresholds
+while retaining validity and capability checks.}
 
 \item{overwrite}{Logical. Allow replacement of an existing registration
 with the same \code{name}. Default \code{FALSE}.}

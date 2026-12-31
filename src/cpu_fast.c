@@ -30,7 +30,7 @@
     F(residency) F(registry_key) F(host_cache_valid) F(shared_margin) F(matrix_margin) \
     F(dge_prototype) F(dgc_prototype) F(factors) F(host_view) \
     F(dense_prototype) F(sparse_prototype) F(transpose_prototype) F(source) \
-    F(default_policy) F(default_precision) F(cold_limits) F(cpu_buffers) \
+    F(execution) F(strict_scope) F(default_policy) F(default_precision) F(cold_limits) F(cpu_buffers) \
     F(calibration) F(calibration_absent_key) F(host_blas_class) F(accelerate_narrow) \
     F(product_labels) F(solve_cache) F(unnamed_inverse) F(solve_rhs_names) \
     F(matmul) F(crossprod) F(tcrossprod) F(ewise) F(rowSums) F(colSums) \
@@ -415,6 +415,9 @@ static SEXP cached_margin_entry(SEXP state, SEXP registry, SEXP obj, const am_vi
 }
 
 static int builtin_cpu(SEXP state, SEXP obj, SEXP op, SEXP y, const am_view *a) {
+    /* During diagnostics let the R dispatcher record the completed
+     * operation. Planned CPU work still uses the original kernel. */
+    if (a && binding(state, s_execution) != R_NilValue) return 0;
     if (a == NULL && !Rf_isS4(obj)) return 0;
     SEXP registry = binding(state, s_backends);
     if (!original_cpu(state, registry)) return 0;
@@ -528,6 +531,7 @@ static int matrix_view(SEXP obj, am_view *v) {
 static int matrix_cpu(SEXP state, SEXP route, SEXP x, SEXP y, SEXP op, const am_view *a) {
     SEXP registry = binding(state, s_backends);
     if (!original_cpu(state, registry)) return 0;
+    if (binding(state, s_execution) != R_NilValue) return 0;
     if (TYPEOF(route) != VECSXP || XLENGTH(route) != 3) return 0;
     SEXP preferred = VECTOR_ELT(route, 0), policy = VECTOR_ELT(route, 1);
     if (string_value(preferred) == name_cpu) return 1;
@@ -1582,6 +1586,7 @@ static SEXP cpu_product(SEXP state, SEXP x, SEXP y, int kind, int planned, SEXP 
     if (kind < 0 || kind > 3) return R_NilValue;
     SEXP from = plain ? R_NilValue : x;
     int ordinary_left = !plain && !view(x, &a);
+    if (ordinary_left && binding(state, s_execution) != R_NilValue) return R_NilValue;
     if (plain) {
         if (kind == 3 || !matrix_view(x, &a)) return R_NilValue;
     } else if (ordinary_left) {
@@ -2261,6 +2266,7 @@ static SEXP shared_margin(SEXP state, SEXP x, int kind, int remove) {
     am_view a;
     if (kind < 0 || kind > 3 || remove == NA_LOGICAL ||
         TYPEOF(binding(state, s_shared_margin)) != CLOSXP ||
+        binding(state, s_execution) != R_NilValue || binding(state, s_strict_scope) != R_NilValue ||
         !wrapped_slots(x, &a) || !string_is(Rf_getAttrib(x, s_precision), "fast"))
         return R_NilValue;
     SEXP entry = margin_entry(state, x, &a);
@@ -2782,7 +2788,7 @@ static SEXP default_reduce(SEXP x, int kind, SEXP flag) {
      * other non-scalar flag goes to the planner with its original value. */
     int remove = flag ? margin_flag(flag) : 0;
     int key = M_RESULT + kind + (remove == TRUE ? 4 : 0);
-    margin_slot *slot = remove == NA_LOGICAL ? NULL : margin_find(x);
+    margin_slot *slot = remove == NA_LOGICAL || binding(state, s_execution) != R_NilValue ? NULL : margin_find(x);
     SEXP cached = margin_lookup(state, x, key, slot);
     if (cached != R_NilValue) {
         UNPROTECT(1);

@@ -151,6 +151,47 @@ X_am@precision
 X_fast@precision
 ```
 
+## Cross-platform GPU use in a package
+
+Let the caller choose the session backend. Use `policy = NULL` to inherit
+that choice, including a CPU preference. Set precision explicitly at the
+function boundary so a session-wide fast setting cannot lower the default.
+For this example add `amatrix` to Imports and
+`importMethodsFrom(amatrix, crossprod, solve)` to NAMESPACE.
+
+```{r package-ridge}
+ridge_fit <- function(X, Y, lambda, precision = "strict", policy = NULL) {
+  if (is.null(dim(Y))) Y <- matrix(Y, ncol = 1L)
+  amatrix::with_amatrix(precision = precision, policy = policy,
+                        wrap = c("X", "Y"), code = {
+    G <- amatrix::am_crossprod_add_diag(X, lambda)
+    as.matrix(solve(G, crossprod(X, Y)))
+  })
+}
+
+run <- amatrix::amatrix_trace(ridge_fit(X, y, 0.5))
+run$events
+stopifnot(isTRUE(all.equal(as.numeric(run$value), beta_ref, tolerance = 1e-10)))
+```
+
+The result has one column per response, including for a vector. To allow
+float32, call `ridge_fit(X, y, 0.5, precision = "fast")`. A strict block uses
+a local double snapshot of a fast input. It cannot restore lost digits.
+A strict input stays strict even in a fast block.
+
+`policy = "gpu"` prefers an eligible GPU and permits CPU execution.
+For a hardware test, pass both `precision = "fast"` and
+`policy = "gpu-required"`. Supported products bypass size thresholds.
+The block requires a confirmed GPU operation and fails on a recorded
+runtime fallback. Planned CPU work is allowed. For example, the diagonal
+update runs on the host and the solve may use the CPU even when both
+products use the GPU. A failed check on exit cannot undo side effects.
+
+Use `amatrix_trace()` around a call to see which operations completed.
+A device of `"unknown"` means that the driver could not confirm where
+the operation ran. Older drivers may need an update to report execution.
+A backend plan or an empty fallback log alone cannot establish GPU use.
+
 ## When is wrapping worth it, and when does it hurt?
 
 Every amatrix operation carries some fixed dispatch cost, about 0.2 ms on a

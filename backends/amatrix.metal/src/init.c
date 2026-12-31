@@ -8,6 +8,7 @@ extern SEXP amatrix_metal_bridge_info_bridge(void);
 extern SEXP amatrix_metal_profile_set_enabled_bridge(SEXP enabled);
 extern SEXP amatrix_metal_profile_reset_bridge(void);
 extern SEXP amatrix_metal_profile_bridge(void);
+extern SEXP amatrix_metal_last_spmm_gpu_bridge(void);
 extern SEXP amatrix_metal_spmm_bridge(SEXP values, SEXP p, SEXP i, SEXP dim, SEXP b, SEXP trans_lhs);
 extern SEXP amatrix_metal_sparse_store_bridge(SEXP key, SEXP values, SEXP p, SEXP i, SEXP dim);
 extern SEXP amatrix_metal_sparse_has_bridge(SEXP key);
@@ -24,6 +25,7 @@ extern SEXP amatrix_metal_dense_sparse_matmul_resident_key_bridge(SEXP x_key, SE
 extern SEXP amatrix_metal_transpose_resident_bridge(SEXP x_key, SEXP out_key);
 
 static const R_CallMethodDef call_methods[] = {
+    {"amatrix_metal_last_spmm_gpu_bridge", (DL_FUNC) &amatrix_metal_last_spmm_gpu_bridge, 0},
     {"amatrix_metal_native_available_bridge", (DL_FUNC) &amatrix_metal_native_available_bridge, 0},
     {"amatrix_metal_bridge_info_bridge", (DL_FUNC) &amatrix_metal_bridge_info_bridge, 0},
     {"amatrix_metal_profile_set_enabled_bridge", (DL_FUNC) &amatrix_metal_profile_set_enabled_bridge, 1},

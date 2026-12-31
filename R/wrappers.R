@@ -370,7 +370,10 @@
       plan <- .amatrix_backend_for(lhs, "matmul", y = y)
       if (identical(plan$backend, .amatrix_state$builtin_cpu)) {
         value <- .Call(am_cpu_planned_product, .amatrix_state, lhs, y, 0L)
-        if (!is.null(value)) return(value)
+        if (!is.null(value)) {
+          .amatrix_execution_event("matmul", "cpu", "cold", "strict")
+          return(value)
+        }
       }
       plan
     } else {
@@ -378,6 +381,7 @@
     }
     resident <- .amatrix_try_dense_sparse_resident_matmul(lhs, y, choice$name)
     if (!is.null(resident)) {
+      .amatrix_execution_event("matmul", choice$name, "resident", lhs@precision, sparse = TRUE)
       return(.amatrix_resident_wrap(lhs, resident, out_dim = c(nrow(lhs), ncol(y))))
     }
   }
@@ -551,6 +555,10 @@
 # that Matrix methods can read and serialize. The explicit TRUE option
 # retains the older device-only contract for controlled pipelines.
 .amatrix_defer_host_active <- function(backend = NULL) {
+  # A deferred Metal command can fail after submission. Wait for it
+  # before counting a completed dispatch in a trace or required block.
+  if (!is.null(.amatrix_state$execution) && is.function(backend$features) &&
+      "metal" %in% backend$features()) return(FALSE)
   setting <- getOption("amatrix.defer_host")
   if (is.null(setting)) is.function(backend$resident_view) else isTRUE(setting)
 }
@@ -1012,12 +1020,18 @@
 
   choice <- .amatrix_backend_for(x, "matmul", y = y_eff)
   if (identical(choice$backend, .amatrix_state$builtin_cpu)) {
+    if (!is.null(.amatrix_state$execution))
+      on.exit(if (!is.null(returnValue())) .amatrix_execution_event("matmul", "cpu", "cold", "strict"), add = TRUE)
     value <- .Call(am_cpu_planned_product, .amatrix_state, x, y, 0L)
     if (!is.null(value)) return(value)
     return(.amatrix_wrap_computed(x, choice$backend$matmul(x, y_eff)))
   }
   resident <- .amatrix_try_resident_matmul(x, y_eff, choice$name)
   if (!is.null(resident)) {
+    if (!is.null(.amatrix_state$execution))
+      on.exit(if (!is.null(returnValue()))
+        .amatrix_execution_event("matmul", choice$name, "resident", x@precision,
+                                 sparse = inherits(x, "adgCMatrix")), add = TRUE)
     if (isTRUE(resident$host_only)) {
       return(.amatrix_rewrap_like(x, resident$value))
     }
@@ -1058,6 +1072,8 @@
   }
   choice <- .amatrix_backend_for(x, "crossprod", y = y)
   if (identical(choice$backend, .amatrix_state$builtin_cpu)) {
+    if (!is.null(.amatrix_state$execution))
+      on.exit(if (!is.null(returnValue())) .amatrix_execution_event("crossprod", "cpu", "cold", "strict"), add = TRUE)
     if (!...length()) {
       value <- .Call(am_cpu_planned_product, .amatrix_state, x, y, 1L)
       if (!is.null(value)) return(value)
@@ -1066,6 +1082,10 @@
   }
   resident <- .amatrix_try_resident_crossprod(x, y, choice$name)
   if (!is.null(resident)) {
+    if (!is.null(.amatrix_state$execution))
+      on.exit(if (!is.null(returnValue()))
+        .amatrix_execution_event("crossprod", choice$name, "resident", x@precision,
+                                 sparse = inherits(x, "adgCMatrix")), add = TRUE)
     if (isTRUE(resident$host_only)) {
       return(.amatrix_rewrap_like(x, resident$value))
     }
@@ -1110,6 +1130,8 @@
   }
   choice <- .amatrix_backend_for(x, "tcrossprod", y = y)
   if (identical(choice$backend, .amatrix_state$builtin_cpu)) {
+    if (!is.null(.amatrix_state$execution))
+      on.exit(if (!is.null(returnValue())) .amatrix_execution_event("tcrossprod", "cpu", "cold", "strict"), add = TRUE)
     if (!...length()) {
       value <- .Call(am_cpu_planned_product, .amatrix_state, x, y, 2L)
       if (!is.null(value)) return(value)
@@ -1118,6 +1140,10 @@
   }
   resident <- .amatrix_try_resident_tcrossprod(x, y, choice$name)
   if (!is.null(resident)) {
+    if (!is.null(.amatrix_state$execution))
+      on.exit(if (!is.null(returnValue()))
+        .amatrix_execution_event("tcrossprod", choice$name, "resident", x@precision,
+                                 sparse = inherits(x, "adgCMatrix")), add = TRUE)
     if (isTRUE(resident$host_only)) {
       return(.amatrix_rewrap_like(x, resident$value))
     }
@@ -1232,9 +1258,12 @@ am_rowsums <- function(x, na.rm = FALSE, dims = 1L) {
   x <- .amatrix_promote_arg(x)
   choice <- .amatrix_backend_for(x, "rowSums")
   if (identical(choice$backend, .amatrix_state$builtin_cpu)) {
-    return(Matrix::rowSums(amatrix_materialize_host(x), na.rm = na.rm, dims = dims))
+    value <- Matrix::rowSums(amatrix_materialize_host(x), na.rm = na.rm, dims = dims)
+    .amatrix_execution_event("rowSums", "cpu", "cold", "strict")
+    return(value)
   }
   resident <- .amatrix_try_resident_rowSums(x, na.rm, dims, choice$name)
+  if (!is.null(resident)) .amatrix_execution_event("rowSums", choice$name, "resident", x@precision)
   if (is.null(resident)) resident <- amatrix_dispatch_op(
     x = x,
     op = "rowSums",
@@ -1263,9 +1292,12 @@ am_colsums <- function(x, na.rm = FALSE, dims = 1L) {
   x <- .amatrix_promote_arg(x)
   choice <- .amatrix_backend_for(x, "colSums")
   if (identical(choice$backend, .amatrix_state$builtin_cpu)) {
-    return(Matrix::colSums(amatrix_materialize_host(x), na.rm = na.rm, dims = dims))
+    value <- Matrix::colSums(amatrix_materialize_host(x), na.rm = na.rm, dims = dims)
+    .amatrix_execution_event("colSums", "cpu", "cold", "strict")
+    return(value)
   }
   resident <- .amatrix_try_resident_colSums(x, na.rm, dims, choice$name)
+  if (!is.null(resident)) .amatrix_execution_event("colSums", choice$name, "resident", x@precision)
   if (is.null(resident)) resident <- amatrix_dispatch_op(
     x = x,
     op = "colSums",
@@ -1344,13 +1376,18 @@ am_solve <- function(a, b = NULL, ...) {
   b_arg <- if (missing(b)) NULL else b
   if (!...length()) {
     value <- .Call(am_cpu_solve, .amatrix_state, a, b_arg, FALSE)
-    if (!is.null(value)) return(value)
+    if (!is.null(value)) {
+      .amatrix_execution_event("solve", "cpu", "cold", "strict")
+      return(value)
+    }
   }
   if (!inherits(a, "aMatrix")) {
     if (is.null(b_arg)) return(base::solve(a, ...))
     return(base::solve(a, b = b_arg, ...))
   }
   if (inherits(a, "adgCMatrix")) {
+    if (!is.null(.amatrix_state$execution))
+      on.exit(if (!is.null(returnValue())) .amatrix_execution_event("solve", "cpu", "cold", "strict"), add = TRUE)
     host <- amatrix_materialize_host(a)
     if (is.null(b_arg)) {
       result <- Matrix::solve(host, ...)
@@ -1368,6 +1405,8 @@ am_solve <- function(a, b = NULL, ...) {
   cpu <- identical(choice$backend, .amatrix_state$builtin_cpu)
   resident <- if (!cpu && !...length()) .amatrix_try_resident_solve(a, b_arg, choice$name)
   if (cpu) {
+    if (!is.null(.amatrix_state$execution))
+      on.exit(if (!is.null(returnValue())) .amatrix_execution_event("solve", "cpu", "cold", "strict"), add = TRUE)
     if (!...length() && !.amatrix_cpu_first(a)) {
       value <- .Call(am_cpu_solve, .amatrix_state, a, b_arg, TRUE)
       if (!is.null(value)) return(value)
@@ -1381,6 +1420,7 @@ am_solve <- function(a, b = NULL, ...) {
       if (!bound) .amatrix_release_resident_key(resident$backend, resident$resident_key)
     }, add = TRUE)
     result <- resident$value
+    .amatrix_execution_event("solve", choice$name, "resident", a@precision)
   } else if (is.null(b_arg)) {
     result <- amatrix_dispatch_op(
       x = a,
@@ -1432,11 +1472,14 @@ am_chol <- function(x, ...) {
   }
   choice <- .amatrix_backend_for(x, "chol")
   if (identical(choice$backend, .amatrix_state$builtin_cpu)) {
-    return(.amatrix_rewrap_value(x, choice$backend$chol(amatrix_materialize_host(x), ...)))
+    result <- .amatrix_rewrap_value(x, choice$backend$chol(amatrix_materialize_host(x), ...))
+    .amatrix_execution_event("chol", "cpu", "cold", "strict")
+    return(result)
   }
   resident <- if (!...length()) .amatrix_try_resident_chol(x, choice$name)
   if (!is.null(resident)) {
     value <- .amatrix_rewrap_value(x, resident$value)
+    .amatrix_execution_event("chol", choice$name, "resident", x@precision)
     # Device buffers carry no axis names. A non-pivoted Cholesky factor
     # retains both source axes, including the names of the axes themselves.
     if (inherits(value, "adgeMatrix")) value@Dimnames <- x@Dimnames
@@ -1978,13 +2021,13 @@ am_diag <- function(x, nrow, ncol, names = TRUE) {
   )
 }
 
-# ── Fused crossprod + diagonal add ───────────────────────────────────────────
+# ── Crossprod + host diagonal add ───────────────────────────────────────────
 
 #' Cross-product plus diagonal perturbation
 #'
 #' Computes \eqn{X^T X + \lambda I} (scalar \code{lambda}) or
-#' \eqn{X^T X + \mathrm{diag}(\lambda)} (vector \code{lambda}) in a
-#' single fused call.
+#' \eqn{X^T X + \mathrm{diag}(\lambda)} (vector \code{lambda}).
+#' The cross-product can run on a device. The diagonal update uses a host copy.
 #'
 #' @param X Numeric matrix or \code{adgeMatrix} of shape \code{[n, p]}.
 #' @param lambda Scalar or numeric vector of length \code{p}; diagonal
@@ -2012,6 +2055,7 @@ am_crossprod_add_diag <- function(X, lambda) {
       stop("lambda must be a scalar or length ncol(X)", call. = FALSE)
     diag(xtx_m) <- diag(xtx_m) + as.double(lambda)
   }
+  .amatrix_execution_event("add_diag", "cpu", "host", "strict")
   .amatrix_rewrap_like(X_arg, xtx_m)
 }
 
@@ -2908,6 +2952,7 @@ am_sweep <- function(x, MARGIN, STATS, FUN = "-") {
     v <- rep.int(v, x@Dim[[MARGIN]])
   resident <- .amatrix_try_resident_broadcast_ewise(x, v, MARGIN, op, choice$name)
   if (!is.null(resident)) {
+    .amatrix_execution_event("broadcast_ewise", choice$name, "resident", x@precision)
     return(.amatrix_ewise_names(.amatrix_resident_wrap(x, resident, out_dim = dim(x)), x))
   }
   result <- amatrix_dispatch_op(
@@ -3021,6 +3066,7 @@ am_ewise <- function(op, e1, e2 = NULL) {
     choice <- .amatrix_backend_for(template, "ewise", y = other)
     if (identical(choice$backend, .amatrix_state$builtin_cpu)) {
       value <- choice$backend$ewise(template, .amatrix_host_arg(e1), .amatrix_host_arg(e2), op)
+      .amatrix_execution_event("ewise", "cpu", "cold", "strict")
       if (inherits(value, c("dgeMatrix", "dgCMatrix"))) {
         return(.amatrix_wrap_computed(template, value))
       }
@@ -3029,6 +3075,7 @@ am_ewise <- function(op, e1, e2 = NULL) {
     resident <- .amatrix_try_resident_ewise(op, e1, e2, choice$name)
     if (!is.null(resident)) {
       result <- .amatrix_resident_wrap(template, resident, out_dim = dim(template))
+      .amatrix_execution_event("ewise", choice$name, "resident", template@precision)
       return(.amatrix_ewise_names(result, template))
     }
     # A legacy driver may support only matrix-first operations. Its
@@ -3155,7 +3202,7 @@ am_set_dimnames <- function(x, value) {
 
   # Both direct bridges compute in float32. A device preference cannot
   # relax either operand's precision or an explicit CPU policy.
-  if (identical(precision, "strict") || identical(policy, "cpu")) {
+  if (isTRUE(.amatrix_state$strict_scope) || identical(precision, "strict") || identical(policy, "cpu")) {
     name <- "cpu"
   } else if (is.null(name)) {
     name <- .amatrix_backend_for(template, "tcrossprod", y = if (left) Y else X)$name

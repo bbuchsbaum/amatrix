@@ -43,16 +43,7 @@ logit_demo_benchmark <- function(n = 20000L, p = 400L, reps = 3L, seed = 1L) {
     stringsAsFactors = FALSE
   )
 
-  # Backends register lazily; amatrix_use_gpu() is the documented way to
-  # probe and enable whatever is installed. It also flips the session default
-  # precision/policy, so restore those afterwards -- this is a benchmark
-  # helper, not a session configurator.
-  old_prec <- amatrix::amatrix_default_precision()
-  old_pol  <- amatrix::amatrix_default_policy()
-  on.exit({
-    amatrix::amatrix_set_default_precision(old_prec)
-    amatrix::amatrix_set_default_policy(old_pol)
-  }, add = TRUE)
+  # Probe installed backends. Each timed accelerated input opts into fast precision.
   amatrix::amatrix_use_gpu(quiet = TRUE)
 
   status <- amatrix::amatrix_gpu_status()

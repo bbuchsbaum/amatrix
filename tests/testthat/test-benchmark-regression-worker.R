@@ -36,7 +36,10 @@ run_benchmark_regression_entry <- function(ctx, mode, output_dir, args) {
   script_path <- ctx$script_path
   rscript <- file.path(R.home("bin"), "Rscript")
 
-  cli_args <- c(args, paste0("--output-dir=", output_dir))
+  # A missing baseline is created by the harness, which also appends
+  # history next to it. Keep both inside the disposable test output.
+  cli_args <- c(args, paste0("--output-dir=", output_dir),
+                paste0("--baseline=", file.path(output_dir, "baseline.csv")))
   if (identical(mode, "direct-file")) {
     return(helper_env$benchmark_system2_capture(rscript, c(script_path, cli_args)))
   }
@@ -153,6 +156,10 @@ test_that("direct-file and sourced benchmark entrypoints classify OpenCL dense r
   direct_summary <- benchmark_summary_classification(direct_summary_path)
 
   expect_identical(direct_summary, source_summary)
+  for (path in c(source_dir, direct_dir)) {
+    expect_true(file.exists(file.path(path, "baseline.csv")))
+    expect_true(file.exists(file.path(path, "benchmark-history.csv")))
+  }
 })
 
 test_that("benchmark regression worker marks dense Metal groups unsupported instead of timing CPU fallback", {

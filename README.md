@@ -166,7 +166,8 @@ run$backend
 as.matrix(run$product)[1:3, 1:3]
 ```
 
-Previously wrapped objects keep their policy and precision. For a wrapper
+An explicitly strict block takes local double snapshots of named fast inputs.
+Strict inputs stay strict in fast blocks. For a wrapper
 that outlives the block, use `as_adgCMatrix(X)` or `as_adgeMatrix(X)`.
 Put the block around the whole calculation, including any loops. Local
 versions of `%*%`, `crossprod`, `tcrossprod`, row and column sums and means
@@ -283,25 +284,25 @@ Use `Rscript tools/benchmark-matrix-mixed.R`
 to compare both operand orders with Matrix, or add `--edges` to check
 narrow and partial groups of columns.
 
-For library code, set `mode = "fast"` at the boundary and keep the
-calculation generic. Here every column of `responses` has the same
-design matrix.
+For library code, default to double precision and inherit the session
+policy. The caller can opt in to float32 on any supported platform.
+The [package guide](vignettes/package-authors.Rmd) shows the imports
+and a complete ridge regression.
 
 ```r
+gram <- function(X, precision = "strict", policy = NULL) {
+  amatrix::with_amatrix(precision = precision, policy = policy,
+                        wrap = "X", code = crossprod(X))
+}
 design <- matrix(rnorm(120 * 6), 120)
-responses <- matrix(rnorm(120 * 8), 120)
-X_am <- as_adgeMatrix(design, mode = "fast")
-fit <- am_many_lm(X_am, responses, method = "qr", cache = TRUE)
+run <- amatrix::amatrix_trace(gram(design, precision = "fast", policy = "gpu"))
+run$events
 ```
 
-The equivalent choice for a local block is `precision = "fast"`.
-
-```r
-fit <- with_amatrix(policy = "auto", precision = "fast", code = {
-  X_am <- as_adgeMatrix(design)
-  am_many_lm(X_am, responses, method = "qr", cache = TRUE)
-})
-```
+Small jobs can stay on the CPU with `"gpu"`. For a hardware test,
+`"gpu-required"` in a fast block bypasses supported product size thresholds
+and requires a confirmed GPU operation. Planned CPU work is allowed.
+A runtime fallback or a block with no confirmed GPU work raises an error.
 
 For explicit control over the lifetime of device buffers, see
 `amatrix_bind_resident()`.

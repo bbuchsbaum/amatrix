@@ -985,7 +985,12 @@ amatrix_arrayfire_backend <- function() {
     available = function() {
       amatrix_arrayfire_is_available()
     },
-    supports = function(op, x, y = NULL) {
+    execution_device = function(op, path) {
+      # Both sparse bridges use the host CSC implementation.
+      if (op == "spmm") return("cpu")
+      if (op %in% c("matmul", "crossprod", "tcrossprod")) "gpu" else "unknown"
+    },
+    supports = function(op, x, y = NULL, ignore_size = FALSE) {
       # ── Sparse SpMM path ─────────────────────────────────────────────────
       if (is(x, "adgCMatrix")) {
         if (!(op %in% c("matmul", "crossprod", "tcrossprod"))) return(FALSE)
@@ -999,7 +1004,7 @@ amatrix_arrayfire_backend <- function() {
         rhs_width <- .amatrix_arrayfire_rhs_width(y)
         idx <- if (!is.na(rhs_width) && rhs_width <= 1L) 1L else 2L
         min_nnz <- getOption(names(sparse_min_nnz)[idx], sparse_min_nnz[[idx]])
-        return(nnz >= min_nnz)
+        return((ignore_size && is.finite(min_nnz)) || nnz >= min_nnz)
       }
 
       if (!is(x, "adgeMatrix") || !(op %in% capabilities)) {
@@ -1010,6 +1015,9 @@ amatrix_arrayfire_backend <- function() {
         return(FALSE)
       }
 
+      if (ignore_size && op %in% c("matmul", "crossprod", "tcrossprod", "ewise",
+                                  "broadcast_ewise", "rowSums", "colSums"))
+        return(all(dim(x) > 0L))
       if (.amatrix_arrayfire_forced_available()) {
         # Bypass size thresholds for GEMM-class ops (testing convenience),
         # but keep LAPACK availability gate for decomposition ops and

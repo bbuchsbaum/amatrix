@@ -42,6 +42,7 @@
 amatrix_resident_backend_for <- function(x, op = NULL, y = NULL) {
   stopifnot(inherits(x, "aMatrix"))
 
+  if (isTRUE(.amatrix_state$strict_scope)) return(NULL)
   pinned <- .amatrix_live_resident_backend(x)
   if (!is.null(pinned)) {
     backend <- tryCatch(.amatrix_get_backend(pinned), error = function(e) NULL)
@@ -66,6 +67,9 @@ amatrix_resident_backend_for <- function(x, op = NULL, y = NULL) {
         !(x@precision %in% unique(backend$precision_modes()))) {
       next
     }
+    if ((x@policy == "gpu" ||
+        (x@policy == "auto" && backend_name %in% c("arrayfire", "opencl"))) &&
+        !.amatrix_gpu_device(backend_name, backend)) next
     if (is.null(op) || .amatrix_backend_supports_resident_op(backend, op, x = x, y = y)) {
       return(backend_name)
     }

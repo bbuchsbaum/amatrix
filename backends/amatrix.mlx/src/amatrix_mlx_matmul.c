@@ -2645,6 +2645,9 @@ static SEXP sum_map(mlx_array a, SEXP left, int axis) {
   return result;
 }
 
+/* Small reductions may read shared memory on the host. */
+static int last_axis_gpu = -1;
+
 static SEXP amatrix_mlx_sum_axis_real(SEXP x, SEXP axis, bool resident,
                                        SEXP remove, SEXP out_key) {
   int axis_val = asInteger(axis);
@@ -2683,6 +2686,7 @@ static SEXP amatrix_mlx_sum_axis_real(SEXP x, SEXP axis, bool resident,
     if (result != R_NilValue) {
       if (map != R_NilValue)
         restore_range(REAL(result), RAW(na_positions(map)), XLENGTH(result), NA_REAL + 0.0);
+      last_axis_gpu = 0;
       UNPROTECT(2);
       return result;
     }
@@ -2711,6 +2715,7 @@ static SEXP amatrix_mlx_sum_axis_real(SEXP x, SEXP axis, bool resident,
   if (map != R_NilValue)
     restore_range(REAL(result), RAW(na_positions(map)), XLENGTH(result), NA_REAL + 0.0);
   amatrix_mlx_free_array_if_needed(out);
+  last_axis_gpu = 1;
   UNPROTECT(2);
   return result;
 }
@@ -3620,6 +3625,14 @@ SEXP amatrix_mlx_sinkhorn_steps_bridge(SEXP key, SEXP count, SEXP floor_r) {
 }
 
 /* ── Key-chain helpers for sinkhorn (stay on device) ──────────────────── */
+
+SEXP amatrix_mlx_last_axis_gpu_bridge(void) {
+#ifdef HAVE_MLXC
+  return ScalarLogical(last_axis_gpu < 0 ? NA_LOGICAL : last_axis_gpu);
+#else
+  return ScalarLogical(NA_LOGICAL);
+#endif
+}
 
 SEXP amatrix_mlx_sum_axis_resident_bridge(SEXP key, SEXP axis, SEXP remove) {
 #ifdef HAVE_MLXC
@@ -5756,6 +5769,12 @@ SEXP amatrix_mlx_sparse_drop_bridge(SEXP key_r) {
  *
  * Returns: REALSXP matrix
  */
+static int last_spmm_gpu = -1;
+
+SEXP amatrix_mlx_last_spmm_gpu_bridge(void) {
+  return ScalarLogical(last_spmm_gpu < 0 ? NA_LOGICAL : last_spmm_gpu);
+}
+
 SEXP amatrix_mlx_spmm_resident_bridge(SEXP sp_key_r, SEXP B_r,
                                        SEXP trans_lhs_r) {
   const char* key = CHAR(asChar(sp_key_r));
@@ -5806,6 +5825,7 @@ SEXP amatrix_mlx_spmm_resident_bridge(SEXP sp_key_r, SEXP B_r,
       mlx_stream_free(stream);
       amatrix_mlx_free_array_if_needed(B);
       amatrix_mlx_free_array_if_needed(out);
+      last_spmm_gpu = 1;
       return out_r;
     }
 
@@ -5829,6 +5849,7 @@ SEXP amatrix_mlx_spmm_resident_bridge(SEXP sp_key_r, SEXP B_r,
   }
 
   UNPROTECT(1);
+  last_spmm_gpu = 0;
   return out_r;
 }
 
@@ -5869,6 +5890,7 @@ SEXP amatrix_mlx_spmm_resident_key_opts_bridge(SEXP sp_key_r, SEXP y_key_r,
   if (err == 0) {
     amatrix_mlx_resident_entry* result = amatrix_mlx_registry_reserve(CHAR(asChar(out_key_r)));
     result->array = out;
+    last_spmm_gpu = 1;
     return amatrix_mlx_resident_result(result->array, defer);
   }
   amatrix_mlx_free_array_if_needed(out);
@@ -5897,6 +5919,7 @@ SEXP amatrix_mlx_spmm_resident_key_opts_bridge(SEXP sp_key_r, SEXP y_key_r,
     amatrix_mlx_resident_store_real(out_key_r, host_out);
     SEXP result = asLogical(defer) == TRUE ? R_NilValue : host_out;
     UNPROTECT(2);
+    last_spmm_gpu = 0;
     return result;
   }
 #else
