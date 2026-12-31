@@ -71,6 +71,17 @@ jobs:
           dependencies: '"hard"'
           cache-version: 2
 
+      # The dependency step keeps the Matrix that comes with R. Fail if CRAN's
+      # stops calling Accelerate: this lane would then test nothing extra.
+      - name: Install Matrix from CRAN
+        if: matrix.config.r == 'oldrel-1'
+        run: |
+          Rscript -e 'install.packages("Matrix", repos = "https://cloud.r-project.org", type = "binary")'
+          lib="$(Rscript -e 'cat(system.file("libs", "Matrix.so", package = "Matrix"))')"
+          Rscript -e 'print(packageVersion("Matrix")); print(extSoftVersion()[["BLAS"]])'
+          nm -m "$lib" | grep dgemm
+          nm -m "$lib" | grep -q '_dgemm_ (from Accelerate)'
+
       - uses: r-lib/actions/check-r-package@v2
         with:
           upload-snapshots: true
