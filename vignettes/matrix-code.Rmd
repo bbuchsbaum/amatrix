@@ -74,8 +74,10 @@ list the combinations.
 ## How do I speed up a calculation?
 
 Put the whole calculation, including its loops, in one `with_amatrix()` block.
-With `keep_classes = TRUE`, inputs and intermediate results keep their
-ordinary Matrix classes.
+Set `keep_classes = TRUE` to use the faster operations on ordinary Matrix
+objects. Inputs and intermediate results keep their Matrix classes. Without
+`keep_classes` or `wrap`, the block only changes the default settings and
+Matrix code runs at its usual speed.
 
 ```{r block}
 set.seed(1)
@@ -96,7 +98,8 @@ stopifnot(isTRUE(all.equal(result$totals, Matrix::rowSums(ref))))
 stopifnot(isTRUE(all.equal(as.matrix(result$gram), as.matrix(Matrix::crossprod(ref)))))
 ```
 
-The block computes in double precision by default. Add `precision = "fast"` to
+The block computes in double precision unless you have called
+`amatrix_use_gpu()`, which allows single precision for the session. Add `precision = "fast"` to
 allow single precision on a GPU. `vignette("gpu", package = "amatrix")` covers
 that choice.
 

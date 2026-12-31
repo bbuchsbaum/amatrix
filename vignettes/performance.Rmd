@@ -189,8 +189,9 @@ work on the CPU for the accelerator backends: matrices with fewer than 32768
 elements, and element-wise operations and row/column reductions on data that
 is not already on a device (they are memory-bound, so a round trip cannot
 win). When R is linked to an optimized BLAS the rule is stricter, following
-the table above: cold products and solves need at least about two million
-elements, and cold `chol` and `svd` stay on the CPU. Data that is already resident stays on the device. Run
+the table above. Cold products need at least about one million elements on MLX
+and two million on other backends. Cold solves on MLX depend mainly on the
+number of right-hand sides. Cold `chol` and `svd` stay on the CPU. Data that is already resident stays on the device. Run
 `amatrix_calibrate()` to replace this rule with thresholds measured on your
 machine, or set `options(amatrix.uncalibrated_min_elements = 0)` to switch it
 off.
@@ -261,8 +262,13 @@ Rscript tools/summarize-matrix-core.R --tiny --require-faster run.csv
 ```
 
 Replace `--keep-classes` with `--scoped` for wrapped objects in a block, or
-leave it out for wrapped objects without one. Add `--auto` to allow single
-precision. The second command reports any case where Matrix ties or wins.
+leave it out for wrapped objects without one. The second command reports any
+case where Matrix ties or wins. To allow single precision on Apple Silicon,
+start the script like this:
+
+```sh
+Rscript -e 'source("tools/benchmark-matrix-core.R")' --paired --tiny --keep-classes --auto > run.csv
+```
 
 ## Which CPU settings can I change?
 

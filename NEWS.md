@@ -2,7 +2,7 @@
 
 * New article, `vignette("matrix-code")`, on speeding up code that already uses
   the Matrix package.
-* The core refuses a GPU backend package built for another version and uses the
+* The core refuses a GPU backend package that doesn't match it and uses the
   CPU instead. Mismatched versions could previously return wrong values without
   an error. Reinstall the backends together with the core.
 * `amatrix_gpu_status()` reports a backend that was built without its GPU

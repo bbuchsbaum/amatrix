@@ -73,7 +73,7 @@ Pick the backend package that matches your machine:
 |:--------------------|:---------------------------------|:---------------------------------------------------------------------------|
 | `amatrix.mlx`       | macOS 14 or later, Apple Silicon | Nothing. The package contains MLX (a download of about 40 MB)               |
 | `amatrix.metal`     | macOS                            | Nothing. Building from source needs the Xcode Command Line Tools            |
-| `amatrix.arrayfire` | any OS with ArrayFire >= 3.8     | ArrayFire (on Apple Silicon it uses ArrayFire's CPU runtime by default)     |
+| `amatrix.arrayfire` | any OS with ArrayFire >= 3.8     | ArrayFire, installed before the package (see below)                         |
 | `amatrix.opencl`    | macOS, Linux and Windows         | An OpenCL driver and CLBlast. Enable with `amatrix_use_gpu("opencl")`       |
 
 `amatrix.opencl` looks for CLBlast when it runs. If you don't have it,
@@ -82,9 +82,15 @@ Windows, and on Linux and Macs with an Intel or AMD processor. On other systems
 it tells you how to install it. On Apple Silicon, use `brew install clblast`. Without CLBlast, dense
 products and linear algebra stay on the CPU.
 
-Keep `amatrix` and its backends at the same version. `amatrix` won't use a
-backend built for another one, and `amatrix_gpu_status()` prints the command
-that updates it.
+`amatrix.arrayfire` looks for ArrayFire when the package is built. Install
+ArrayFire first, then install the package with `type = "source"`. If ArrayFire
+is in an unusual place, set the environment variable `ARRAYFIRE_PREFIX` to it.
+Enable the backend with `amatrix_use_gpu("arrayfire")`. On Apple Silicon it uses
+ArrayFire's CPU runtime by default.
+
+Update `amatrix` and its backends together. `amatrix` won't use a backend that
+doesn't match it. The message, and the `reason` column of
+`amatrix_gpu_status()`, give the command that updates it.
 
 The backends are at different stages:
 
@@ -149,7 +155,9 @@ editing a slot or changing its shape can end that reuse. Set
 
 Call `amatrix_use_gpu()` to try the installed backends in order. It
 returns the first healthy backend name invisibly and sets the session
-precision to `"fast"` on success. It returns `FALSE` if none can be
+precision to `"fast"` on success. This affects `with_amatrix()` blocks and
+matrices you wrap afterwards, but not plain Matrix code. Call
+`amatrix_set_default_precision("strict")` to undo it. It returns `FALSE` if none can be
 enabled. You can request a particular backend, for example
 `amatrix_use_gpu("opencl")`. An explicit backend choice prevents automatic
 switching between MLX and Metal.

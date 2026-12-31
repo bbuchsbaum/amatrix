@@ -31,12 +31,18 @@ install.packages(c("amatrix.mlx", "amatrix.metal"), repos = repos)
 ```
 
 Update `amatrix` and its GPU packages together. `amatrix` won't use a GPU
-package built for a different version.
+package that doesn't match it.
+
+The examples below need version 0.2.0 or later, which you can check with
+`packageVersion("amatrix")`. To install from source, clone this repository and
+run `R CMD INSTALL .` in it. For the GPU packages, run the same command on
+their folders, such as `backends/amatrix.mlx`.
 
 ## Quick start
 
 Load `amatrix` in place of Matrix, then put a calculation inside
-`with_amatrix()`. The result has the same class that Matrix would return.
+`with_amatrix()`. Set `keep_classes = TRUE` to use the faster operations on
+ordinary Matrix objects and get back the classes that Matrix would return.
 
 ```r
 library(amatrix)
@@ -83,15 +89,21 @@ With `amatrix.mlx` installed, this product runs on the GPU. `amatrix` uses the G
 only when it expects that to be faster, so small calculations stay on the CPU. Check the accuracy on your own data before you
 use `"fast"` for a whole analysis.
 
-- `amatrix_use_gpu()` turns on a GPU for the whole session.
+MLX starts by itself when you allow single precision. For OpenCL or ArrayFire,
+call `amatrix_use_gpu("opencl")` or `amatrix_use_gpu("arrayfire")` first.
+
+- `amatrix_use_gpu()` allows single precision for the rest of the session, in
+  `with_amatrix()` blocks and newly wrapped matrices. To undo it, call
+  `amatrix_set_default_precision("strict")`.
 - `amatrix_gpu_status()` shows which GPU packages work, and what's wrong if one doesn't.
-- `amatrix_explain(design, "crossprod")` shows where an operation would run, and why.
+- `amatrix_explain(adgeMatrix(big, mode = "fast"), "crossprod")` shows where an
+  operation would run, and why.
 
 | Package | Runs on | You also need | Status |
 |:--|:--|:--|:--|
 | `amatrix.mlx` | Apple Silicon, macOS 14 or later | Nothing | Provisional |
 | `amatrix.metal` (sparse products) | macOS | Nothing. Building from source needs the Xcode Command Line Tools | Experimental |
-| `amatrix.arrayfire` | Any system with ArrayFire | ArrayFire 3.8 or later | Provisional |
+| `amatrix.arrayfire` | Any system with ArrayFire | ArrayFire 3.8 or later. Install it first, then install this package from source | Provisional |
 | `amatrix.opencl` | macOS, Linux and Windows | An OpenCL driver and CLBlast, which `amatrix.opencl::amatrix_install_clblast()` can download on Intel and AMD systems | Experimental |
 
 *Provisional* packages still need a longer run of clean nightly tests.
@@ -109,8 +121,8 @@ uses an optimized BLAS such as Accelerate, OpenBLAS or MKL.
 
 On an Apple M3 Max, `amatrix` was faster than Matrix in all 98 benchmark cases
 inside a `with_amatrix()` block, with a median speedup of 3.2× on the CPU. At
-512 × 512, the gain ranged from 1.1× for a dense product to 9× for addition of
-dense matrices. Those timings leave out the few microseconds it takes to
+512 × 512, the gain ranged from 1.1× for a dense product to 10× for a dense
+matrix times a sparse one. Those timings leave out the few microseconds it takes to
 enter the block, which matter for a single operation on a tiny matrix. See the
 [performance article](https://bbuchsbaum.github.io/amatrix/articles/performance.html)
 for the results and how to repeat them.
