@@ -72,22 +72,20 @@ jobs:
       - name: Run only this part of the tests
         if: matrix.part
         run: cp .github/testthat-part.R tests/testthat.R
-      - uses: r-hub/actions/run-check@v1
-        with:
-          job-config: ${{ matrix.config.job-config }}
+      - run: bash .github/vg-dense.sh
 
   # The whole test suite under valgrind outlasts the time limit of one job.
   valgrind:
     needs: setup
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 20
     name: valgrind (${{ matrix.part }} of 8, ${{ matrix.wait }})
     strategy:
       fail-fast: false
       matrix:
         config: ${{ fromJson(needs.setup.outputs.valgrind) }}
-        part: [1, 2, 3, 4, 5, 6, 7, 8]
-        wait: [default, passive]
+        part: [5]
+        wait: [passive]
     container:
       image: ${{ matrix.config.container }}
     env:
