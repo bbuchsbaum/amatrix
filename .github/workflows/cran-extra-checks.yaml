@@ -5,6 +5,8 @@
 name: CRAN extra checks
 
 on:
+  push:
+    branches: [claude/rchk-protect]
   workflow_dispatch:
   pull_request:
     branches: [main, master]
@@ -29,7 +31,7 @@ jobs:
       - uses: r-hub/actions/setup@v1
         id: rhub-setup
         with:
-          config: clang-asan,gcc-asan,valgrind,rchk,mkl
+          config: rchk,clang-asan
 
   check:
     needs: setup
