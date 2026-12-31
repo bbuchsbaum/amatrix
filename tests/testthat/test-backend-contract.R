@@ -92,3 +92,36 @@ test_that("the core and every backend package in the source tree declare one con
     expect_identical(env$.amatrix_backend_contract, amatrix:::.amatrix_backend_contract, info = file)
   }
 })
+
+test_that("a driver registered after a refused package is used", {
+  state <- amatrix:::.amatrix_state
+  name <- "contract_replacement"
+  on.exit({
+    if (exists(name, envir = state$backends, inherits = FALSE)) rm(list = name, envir = state$backends)
+    state$backend_health[[name]] <- NULL
+  }, add = TRUE)
+
+  amatrix:::.amatrix_backend_health_mark(name, "unhealthy", "package is out of date")
+  expect_false(amatrix:::.amatrix_backend_health_eligible(name))
+  amatrix_register_backend(name, amatrix:::.amatrix_get_backend("cpu"))
+  expect_true(amatrix:::.amatrix_backend_health_eligible(name))
+})
+
+test_that("code that calls a backend package directly refuses a mismatch", {
+  local_mocked_bindings(
+    .amatrix_backend_contract_problem = function(package, ns) "out of date",
+    .package = "amatrix"
+  )
+  expect_false(amatrix:::.amatrix_backend_package_usable("stats"))
+  expect_false(amatrix:::.am_mlx_ok())
+  expect_false(amatrix:::.am_af_ok())
+})
+
+test_that("a backend package that matches can be called directly", {
+  local_mocked_bindings(
+    .amatrix_backend_contract_problem = function(package, ns) NA_character_,
+    .package = "amatrix"
+  )
+  expect_true(amatrix:::.amatrix_backend_package_usable("stats"))
+  expect_false(amatrix:::.amatrix_backend_package_usable("no.such.package"))
+})

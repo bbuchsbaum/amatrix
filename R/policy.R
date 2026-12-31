@@ -327,6 +327,11 @@ amatrix_set_default_precision <- function(precision) {
 #'   function that contains it, and \code{break} and \code{next} cannot refer to
 #'   a loop outside the block.
 #'
+#'   Results are missing in the same positions as in \pkg{Matrix}, but a product
+#'   of a transposed matrix can hold \code{NaN} where \pkg{Matrix} holds
+#'   \code{NA}, or the reverse. R leaves this to the platform; see
+#'   \code{\link{NA}}. Use \code{is.na()}, which is \code{TRUE} for both.
+#'
 #' @return The result of evaluating \code{code}.
 #'
 #' @examples

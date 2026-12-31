@@ -78,6 +78,12 @@
   )
 }
 
+# For code that calls a backend package directly and not through the registry.
+.amatrix_backend_package_usable <- function(package) {
+  requireNamespace(package, quietly = TRUE) &&
+    is.na(.amatrix_backend_contract_problem(package))
+}
+
 # Check only drivers defined by one of the backend packages. Other code may
 # register its own implementation, under any name.
 .amatrix_backend_source_package <- function(name, backend) {
@@ -599,6 +605,11 @@ amatrix_register_backend <- function(name, backend, overwrite = FALSE) {
   # Uncalibrated thresholds depend on the active upload implementation.
   # A backend can change under the same name, including after lazy discovery.
   .amatrix_state$cold_limits <- new.env(hash = FALSE, parent = emptyenv())
+  # A verdict on an earlier driver, or on a package that was refused, does not
+  # apply to this one.
+  if (!is.null(.amatrix_state$backend_health)) {
+    .amatrix_state$backend_health[[name]] <- NULL
+  }
   if (isTRUE(exists_already)) {
     calibration <- .amatrix_state$calibration
     if (!is.null(calibration)) {
@@ -609,10 +620,6 @@ amatrix_register_backend <- function(name, backend, overwrite = FALSE) {
         calibration$results <- calibration$results[calibration$results$backend != name, , drop = FALSE]
       }
       .amatrix_state$calibration <- calibration
-    }
-
-    if (!is.null(.amatrix_state$backend_health)) {
-      .amatrix_state$backend_health[[name]] <- NULL
     }
 
     .amatrix_cache_clear()

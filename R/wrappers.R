@@ -3122,14 +3122,14 @@ am_set_dimnames <- function(x, value) {
 .am_af_ok <- function() {
   tryCatch(
     .amatrix_arrayfire_loadable() &&
-      requireNamespace("amatrix.arrayfire", quietly = TRUE) &&
+      .amatrix_backend_package_usable("amatrix.arrayfire") &&
       amatrix.arrayfire::amatrix_arrayfire_is_available(),
     error = function(e) FALSE
   )
 }
 .am_mlx_ok <- function() {
   tryCatch(
-    requireNamespace("amatrix.mlx", quietly = TRUE) &&
+    .amatrix_backend_package_usable("amatrix.mlx") &&
       amatrix.mlx::amatrix_mlx_is_available(),
     error = function(e) FALSE
   )

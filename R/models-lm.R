@@ -225,7 +225,7 @@
   backend <- X_arg@preferred_backend
   dims <- dim(X_arg)
 
-  if (identical(backend, "mlx") && requireNamespace("amatrix.mlx", quietly = TRUE)) {
+  if (identical(backend, "mlx") && .amatrix_backend_package_usable("amatrix.mlx")) {
     sig_fun <- get("amatrix_mlx_qr_cache_signature", envir = asNamespace("amatrix.mlx"), inherits = FALSE)
     return(sig_fun(dims))
   }

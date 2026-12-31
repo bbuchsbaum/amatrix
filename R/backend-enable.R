@@ -107,7 +107,7 @@ amatrix_use_gpu <- function(backend = NULL, quiet = FALSE) {
   }
 
   say <- function(...) if (!isTRUE(quiet)) message(...)
-  failures <- character()
+  failures <- mismatched <- character()
   failure_reason <- function(name, spec, default) {
     mock <- .amatrix_backend_mock_reason(name, spec)
     if (!is.na(mock)) return(mock)
@@ -126,7 +126,12 @@ amatrix_use_gpu <- function(backend = NULL, quiet = FALSE) {
       failures[name] <- .amatrix_backend_health_get(name)$reason
       next
     }
-    ns <- tryCatch(loadNamespace(spec$package), error = function(e) NULL)
+    # A package that registers itself while loading warns about a mismatch.
+    # It is reported below, once, and not at all when quiet.
+    ns <- withCallingHandlers(
+      tryCatch(loadNamespace(spec$package), error = function(e) NULL),
+      amatrix_backend_mismatch = function(w) invokeRestart("muffleWarning")
+    )
     if (is.null(ns)) {
       failures[name] <- sprintf("package %s failed to load", spec$package)
       next
@@ -136,6 +141,7 @@ amatrix_use_gpu <- function(backend = NULL, quiet = FALSE) {
     if (!is.na(mismatch)) {
       .amatrix_backend_health_mark(name, "unhealthy", mismatch)
       failures[name] <- mismatch
+      mismatched <- c(mismatched, mismatch)
       next
     }
 
@@ -173,6 +179,7 @@ amatrix_use_gpu <- function(backend = NULL, quiet = FALSE) {
       "amatrix: GPU enabled - %s backend (float32 'fast' precision, ~1e-4 vs float64; 'strict' float64 stays on CPU). amatrix_gpu_status() for details.",
       name
     ))
+    for (reason in mismatched) say(sprintf("amatrix: note - %s", reason))
     if (identical(name, "opencl")) {
       clblast_hint <- .amatrix_opencl_clblast_hint()
       if (!is.na(clblast_hint)) {

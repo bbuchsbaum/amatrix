@@ -16,7 +16,10 @@ test_that("optional ArrayFire discovery cannot kill a CPU session", {
     "if (!('arrayfire' %in% backends)) {",
     "s <- amatrix_gpu_status();",
     "stopifnot(nzchar(s$reason[s$backend=='arrayfire']),",
-    "!amatrix:::.am_af_ok(), !isNamespaceLoaded('amatrix.arrayfire')) };",
+    "!amatrix:::.am_af_ok());",
+    # Only a package that is refused for its version stays loaded.
+    "stopifnot(!isNamespaceLoaded('amatrix.arrayfire') ||",
+    "!is.na(amatrix:::.amatrix_backend_contract_problem('amatrix.arrayfire'))) };",
     "x <- adgeMatrix(diag(2L), mode='exact');",
     "stopifnot(all(as.matrix(x %*% x)==diag(2L))); cat('cpu-ok')"
   )

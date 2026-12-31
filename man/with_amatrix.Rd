@@ -75,6 +75,11 @@ With \code{wrap} or \code{keep_classes}, \code{code} is evaluated
   as in \code{\link{with}}: \code{return()} ends the block and not the
   function that contains it, and \code{break} and \code{next} cannot refer to
   a loop outside the block.
+
+  Results are missing in the same positions as in \pkg{Matrix}, but a product
+  of a transposed matrix can hold \code{NaN} where \pkg{Matrix} holds
+  \code{NA}, or the reverse. R leaves this to the platform; see
+  \code{\link{NA}}. Use \code{is.na()}, which is \code{TRUE} for both.
 }
 \examples{
 with_amatrix(policy = "auto", precision = "fast", {
