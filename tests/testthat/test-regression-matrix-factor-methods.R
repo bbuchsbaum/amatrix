@@ -62,3 +62,20 @@ test_that("default dense QR respects S3 methods in the caller and in the registr
   }, args = list(dirname(pkg)))
   expect_identical(seen, c(TRUE, TRUE, TRUE))
 })
+
+test_that("scoped qr honors S3 methods on every superclass of dgeMatrix", {
+  # Fails on a Matrix version with a superclass missing from qr_class_names
+  # in src/cpu_fast.c.
+  D <- Matrix::Matrix(matrix(c(4, 1, 2, 1, 5, 3, 2, 3, 6.5), 3), sparse = FALSE)
+  D <- as(as(D, "generalMatrix"), "unpackedMatrix")
+  classes <- setdiff(methods::extends("dgeMatrix"), "ANY")
+  for (cls in classes) {
+    frame <- new.env(parent = environment())
+    frame$D <- D
+    assign(paste0("qr.", cls), function(x, ...) "user", envir = frame)
+    expect_identical(
+      eval(quote(with_amatrix(keep_classes = TRUE, code = qr(D))), frame), "user", info = cls
+    )
+  }
+  expect_s3_class(with_amatrix(keep_classes = TRUE, code = qr(D)), "qr")
+})

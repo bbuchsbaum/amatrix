@@ -45,7 +45,15 @@
 AM_SYMBOLS(DECLARE)
 
 static SEXP cls_dense, cls_sparse, cls_dge, cls_dgc, name_cpu, name_auto;
-static SEXP qr_dge, qr_default, s3_table, s_na_rm;
+static SEXP qr_default, s3_table, s_na_rm;
+/* UseMethod also dispatches a dgeMatrix on its superclasses. These are the
+ * superclasses in Matrix 1.5-0 and later; test-regression-matrix-factor-methods.R
+ * checks the list against the installed version. */
+static const char *const qr_class_names[] = {
+    "qr.dgeMatrix", "qr.unpackedMatrix", "qr.ddenseMatrix", "qr.generalMatrix",
+    "qr.dMatrix", "qr.denseMatrix", "qr.compMatrix", "qr.mMatrix", "qr.Matrix"};
+#define N_QR_CLASSES (sizeof(qr_class_names) / sizeof(*qr_class_names))
+static SEXP qr_classes[N_QR_CLASSES];
 static SEXP opt_min_elements, opt_blas, opt_cache_lu;
 /* Keys of the live methods tables. Intern them once, never build a
  * signature string in a product or reduction. */
@@ -88,7 +96,7 @@ void am_cpu_init(void) {
     cls_dge = PRINTNAME(Rf_install("dgeMatrix"));
     cls_dgc = PRINTNAME(Rf_install("dgCMatrix"));
     s_na_rm = Rf_install("na.rm");
-    qr_dge = Rf_install("qr.dgeMatrix");
+    for (size_t j = 0; j < N_QR_CLASSES; ++j) qr_classes[j] = Rf_install(qr_class_names[j]);
     qr_default = Rf_install("qr.default");
     s3_table = Rf_install(".__S3MethodsTable__.");
     name_cpu = PRINTNAME(s_cpu);
@@ -1405,13 +1413,19 @@ SEXP am_matrix_factor(SEXP state, SEXP frame, SEXP op) {
 
 /* A derived default delegates to base's S3 generic. A caller binding or
  * registered method can override it. Do not force a promise to check. */
+static int defines_dense_qr(SEXP env) {
+    for (size_t j = 0; j < N_QR_CLASSES; ++j)
+        if (R_existsVarInFrame(env, qr_classes[j])) return 1;
+    return 0;
+}
+
 static int default_dense_qr(SEXP caller) {
     SEXP registry = binding(R_BaseNamespace, s3_table);
-    if (TYPEOF(registry) != ENVSXP || R_existsVarInFrame(registry, qr_dge) ||
+    if (TYPEOF(registry) != ENVSXP || defines_dense_qr(registry) ||
         binding(registry, qr_default) != binding(R_BaseNamespace, qr_default)) return 0;
     for (SEXP env = caller; env != R_BaseEnv && env != R_BaseNamespace && env != R_EmptyEnv; ) {
         if (TYPEOF(env) != ENVSXP || Rf_isObject(env) ||
-            R_existsVarInFrame(env, qr_dge) || R_existsVarInFrame(env, qr_default)) return 0;
+            defines_dense_qr(env) || R_existsVarInFrame(env, qr_default)) return 0;
 #if R_VERSION >= R_Version(4, 5, 0)
         env = R_ParentEnv(env);
 #else

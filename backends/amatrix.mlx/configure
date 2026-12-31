@@ -114,10 +114,19 @@ else
 fi
 
 if [ "${bundled}" = yes ]; then
-  # The second rpath serves pkgload, which loads the library from src/.
+  # pkgload copies the shared object from src/ to a temporary directory and
+  # loads it there, so a build in a source tree needs that tree's path as well.
+  # R CMD INSTALL unpacks a source package into a directory named R.INSTALL*,
+  # which will not exist later. (A library that is not found must be avoided:
+  # R copies the loader's message, which can be long, to a buffer of 1000 bytes.)
+  tree_rpath=""
+  case "$(pwd)" in
+    */R.INSTALL*|*[\ \|\&]*) ;;
+    *) tree_rpath="-Wl,-rpath,$(pwd)/${lib_dir}" ;;
+  esac
   sed \
     -e "s|@MLX_CPPFLAGS@|-DHAVE_MLXC -Imlx-build/mlx-c-${mlxc_version}|g" \
-    -e "s|@MLX_LIBS@|mlx-build/libmlxc.a -L../${lib_dir} -lmlx -Wl,-rpath,@loader_path/../mlx/lib -Wl,-rpath,@loader_path/../${lib_dir} -lc++ -framework Metal -framework Foundation|g" \
+    -e "s|@MLX_LIBS@|mlx-build/libmlxc.a -L../${lib_dir} -lmlx -Wl,-rpath,@loader_path/../mlx/lib ${tree_rpath} -lc++ -framework Metal -framework Foundation|g" \
     -e "s|@METAL_OBJECT@|metal_probe.o|g" \
     src/Makevars.in > "${makevars}"
   echo "configure: using bundled MLX ${mlx_version}"
