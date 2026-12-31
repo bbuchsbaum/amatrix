@@ -1,0 +1,14 @@
+# The r-hub valgrind container reads this file. The OpenMP runtime keeps its
+# worker threads until the process exits, and valgrind calls the thread-local
+# storage of a live thread "possibly lost". Only that allocation is listed.
+{
+   libgomp worker threads
+   Memcheck:Leak
+   match-leak-kinds: possible
+   fun:calloc
+   fun:calloc
+   fun:allocate_dtv
+   fun:_dl_allocate_tls
+   fun:pthread_create*
+   obj:*/libgomp.so*
+}
