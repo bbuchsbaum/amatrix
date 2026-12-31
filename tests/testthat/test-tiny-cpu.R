@@ -85,9 +85,15 @@ test_that("dense and compressed products preserve labels, shape and storage", {
 test_that("native result identifiers keep the session prefix and full decimal counter", {
   state <- new.env(parent = emptyenv())
   state$session_id <- "session-17"
-  for (counter in c(0, 8, 9, 99, 999999, 2^31 - 1, 2^53 - 2)) {
+  # Literal digits: sprintf() on Windows arm64 rounds 2^53 - 1 up to 2^53.
+  counters <- c(
+    "1" = 0, "9" = 8, "10" = 9, "100" = 99, "1000000" = 999999,
+    "2147483648" = 2^31 - 1, "9007199254740991" = 2^53 - 2
+  )
+  for (digits in names(counters)) {
+    counter <- counters[[digits]]
     state$object_counter <- counter
-    expect_identical(.Call(am_object_id, state), paste0("session-17:am:", sprintf("%.0f", counter + 1)))
+    expect_identical(.Call(am_object_id, state), paste0("session-17:am:", digits))
     expect_identical(state$object_counter, counter + 1)
   }
   expect_error(.Call(am_object_id, state), "counter exhausted")
@@ -142,7 +148,9 @@ test_that("short double products retain names and the installed BLAS's exception
       z <- adgeMatrix(x, mode = "exact") %*% adgeMatrix(y, mode = "exact")
       expect_identical(z@Dimnames, ref@Dimnames)
       expect_true(validObject(z))
-      expect_identical(is.nan(z@x), is.nan(ref@x))
+      # Whether NA or NaN survives a sum is up to the BLAS in use.
+      expect_identical(is.nan(z@x), is.nan(linked_blas_product(x, y)@x))
+      expect_identical(is.na(z@x), is.na(ref@x))
       expect_equal(z@x, ref@x, tolerance = 1e-10)
       out <- with_amatrix(keep_classes = TRUE, code = x %*% y)
       expect_identical(class(out), class(ref))

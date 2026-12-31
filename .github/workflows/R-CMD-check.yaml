@@ -25,6 +25,9 @@ jobs:
       matrix:
         config:
           - {os: macos-latest,   r: 'release'}
+          # CRAN's arm64 Matrix for R 4.5 calls Accelerate directly, while R uses
+          # its reference BLAS. No other lane has two BLAS libraries.
+          - {os: macos-latest,   r: 'oldrel-1'}
           - {os: windows-latest, r: 'release'}
           - {os: ubuntu-latest,  r: 'release'}
           - {os: ubuntu-latest,  r: 'devel', http-user-agent: 'release'}
