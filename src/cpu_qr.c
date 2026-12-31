@@ -35,23 +35,7 @@ static SEXP labels(SEXP dn, int j) {
 /* Same routine and tolerance as base::qr.default, with the factor
  * written directly into its final matrix. Options, wide or
  * empty inputs and nonfinite entries stay with base. */
-SEXP am_qr_factor(SEXP x) {
-    SEXP dim, dn;
-    if (Rf_isS4(x)) {
-        SEXP cls = Rf_getAttrib(x, R_ClassSymbol);
-        SEXP pkg = Rf_getAttrib(cls, Rf_install("package"));
-        if (!Rf_inherits(x, "dgeMatrix") || TYPEOF(pkg) != STRSXP || XLENGTH(pkg) != 1 ||
-            strcmp(CHAR(STRING_ELT(pkg, 0)), "Matrix")) return R_NilValue;
-        dim = Rf_getAttrib(x, Rf_install("Dim"));
-        dn = Rf_getAttrib(x, Rf_install("Dimnames"));
-        if (TYPEOF(dn) != VECSXP || XLENGTH(dn) != 2) return R_NilValue;
-        if (VECTOR_ELT(dn, 0) == R_NilValue && VECTOR_ELT(dn, 1) == R_NilValue &&
-            Rf_getAttrib(dn, R_NamesSymbol) == R_NilValue) dn = R_NilValue;
-        x = Rf_getAttrib(x, Rf_install("x"));
-    } else {
-        dim = Rf_getAttrib(x, R_DimSymbol);
-        dn = Rf_getAttrib(x, R_DimNamesSymbol);
-    }
+static SEXP factor_values(SEXP x, SEXP dim, SEXP dn) {
     if (TYPEOF(x) != REALSXP || Rf_isObject(x) ||
         TYPEOF(dim) != INTSXP || XLENGTH(dim) != 2) return R_NilValue;
     int m = INTEGER(dim)[0], p = INTEGER(dim)[1];
@@ -93,70 +77,37 @@ SEXP am_qr_factor(SEXP x) {
     return out;
 }
 
-SEXP am_qr_apply(SEXP state, SEXP qr, SEXP y, SEXP op, SEXP complete) {
-    int plain = state == R_NilValue;
-    if (TYPEOF(qr) != VECSXP || (plain ? XLENGTH(qr) != 4 : XLENGTH(qr) < 7) ||
-        !Rf_inherits(qr, "qr") ||
-        Rf_getAttrib(qr, Rf_install("useLAPACK")) != R_NilValue ||
-        TYPEOF(op) != INTSXP || XLENGTH(op) != 1 ||
-        TYPEOF(complete) != LGLSXP || XLENGTH(complete) != 1 ||
-        LOGICAL(complete)[0] == NA_LOGICAL) return R_NilValue;
-    int what = INTEGER(op)[0], full = LOGICAL(complete)[0];
-    if (what < GET_R || what > SOLVE) return R_NilValue;
-    /* Base QR fields in their native order, followed by representation,
-     * backend and precision. Fall back for earlier saved wrappers. */
-    SEXP x = VECTOR_ELT(qr, 0), rank = VECTOR_ELT(qr, 1);
-    SEXP aux = VECTOR_ELT(qr, 2), pivot = VECTOR_ELT(qr, 3);
-    SEXP names = Rf_getAttrib(qr, R_NamesSymbol);
-    SEXP dim = Rf_getAttrib(x, R_DimSymbol);
-    if (TYPEOF(names) != STRSXP) return R_NilValue;
-    if (plain) {
-        if (XLENGTH(Rf_getAttrib(qr, R_ClassSymbol)) != 1 || XLENGTH(names) != 4 ||
-            strcmp(CHAR(STRING_ELT(names, 0)), "qr") ||
-            strcmp(CHAR(STRING_ELT(names, 1)), "rank") ||
-            strcmp(CHAR(STRING_ELT(names, 2)), "qraux") ||
-            strcmp(CHAR(STRING_ELT(names, 3)), "pivot") || Rf_isObject(x))
-            return R_NilValue;
-    } else if (XLENGTH(names) < 7 ||
-               strcmp(CHAR(STRING_ELT(names, 5)), "backend") ||
-               strcmp(CHAR(STRING_ELT(names, 6)), "precision")) return R_NilValue;
-    if (TYPEOF(x) != REALSXP || TYPEOF(dim) != INTSXP || XLENGTH(dim) != 2 ||
-        TYPEOF(rank) != INTSXP || XLENGTH(rank) != 1 ||
-        TYPEOF(aux) != REALSXP || TYPEOF(pivot) != INTSXP) return R_NilValue;
-    int m = INTEGER(dim)[0], p = INTEGER(dim)[1];
-    SEXP dn = Rf_getAttrib(x, R_DimNamesSymbol), ydnames = R_NilValue;
-    if (p <= 0 || m < p || INTEGER(rank)[0] != p || XLENGTH(x) > INT_MAX ||
-        XLENGTH(x) != (double)m * p || XLENGTH(aux) != p || XLENGTH(pivot) != p ||
-        !valid_names(dn, m, p))
-        return R_NilValue;
+SEXP am_qr_factor(SEXP x) {
+    int s4 = Rf_isS4(x);
+    if (s4) {
+        if (!Rf_inherits(x, "dgeMatrix")) return R_NilValue;
+        SEXP cls = PROTECT(Rf_getAttrib(x, R_ClassSymbol));
+        SEXP pkg = Rf_getAttrib(cls, Rf_install("package"));
+        UNPROTECT(1);
+        if (TYPEOF(pkg) != STRSXP || XLENGTH(pkg) != 1 ||
+            strcmp(CHAR(STRING_ELT(pkg, 0)), "Matrix")) return R_NilValue;
+    }
+    SEXP dim = PROTECT(Rf_getAttrib(x, s4 ? Rf_install("Dim") : R_DimSymbol));
+    SEXP dn = PROTECT(Rf_getAttrib(x, s4 ? Rf_install("Dimnames") : R_DimNamesSymbol));
+    SEXP data = PROTECT(s4 ? Rf_getAttrib(x, Rf_install("x")) : x), ans = R_NilValue;
+    if (!s4) {
+        ans = factor_values(data, dim, dn);
+    } else if (TYPEOF(dn) == VECSXP && XLENGTH(dn) == 2) {
+        int named = VECTOR_ELT(dn, 0) != R_NilValue || VECTOR_ELT(dn, 1) != R_NilValue ||
+                    Rf_getAttrib(dn, R_NamesSymbol) != R_NilValue;
+        ans = factor_values(data, dim, named ? dn : R_NilValue);
+    }
+    UNPROTECT(3);
+    return ans;
+}
 
-    /* The ordinary path can receive externally constructed QR objects.
-     * Delegate nontrivial pivoting to the original methods. */
-    if (plain) {
-        const int *order = INTEGER_RO(pivot);
-        for (int j = 0; j < p; ++j)
-            if (order[j] != j + 1) return R_NilValue;
-    }
-    int vector = 0, rows = m, cols = p;
-    if (what == GET_R) {
-        if (!full) rows = p;
-    } else if (what == GET_Q) {
-        if (full) cols = m;
-    } else {
-        if (TYPEOF(y) != REALSXP || Rf_isObject(y)) return R_NilValue;
-        SEXP yd = Rf_getAttrib(y, R_DimSymbol);
-        vector = yd == R_NilValue;
-        if (!vector && (TYPEOF(yd) != INTSXP || XLENGTH(yd) != 2 ||
-                        INTEGER(yd)[0] != m)) return R_NilValue;
-        cols = vector ? 1 : INTEGER(yd)[1];
-        ydnames = Rf_getAttrib(y, R_DimNamesSymbol);
-        if (cols <= 0 || (double)m * cols != XLENGTH(y) ||
-            !valid_names(ydnames, m, cols)) return R_NilValue;
-        if (what == COEF || what == SOLVE) rows = p;
-    }
-    if ((double)m * cols > INT_MAX) return R_NilValue;
+/* The caller has validated the factor, the shapes and both sets of labels. */
+static SEXP apply_factor(SEXP state, SEXP qr, SEXP y, int what, int full, int m, int p,
+                         int cols, int vector, SEXP dn, SEXP ydnames) {
+    int plain = state == R_NilValue, coefficients = what == COEF || what == SOLVE;
+    int rows = coefficients || (what == GET_R && !full) ? p : m;
+    SEXP x = VECTOR_ELT(qr, 0), aux = VECTOR_ELT(qr, 2);
     const double *a = REAL_RO(x);
-    int coefficients = what == COEF || what == SOLVE;
     SEXP data = PROTECT(vector && !coefficients ? Rf_duplicate(y) :
                         plain && !vector ? Rf_allocMatrix(REALSXP, rows, cols) :
                         Rf_allocVector(REALSXP, (R_xlen_t)rows * cols));
@@ -252,4 +203,66 @@ SEXP am_qr_apply(SEXP state, SEXP qr, SEXP y, SEXP op, SEXP complete) {
 slow:
     UNPROTECT(1);
     return R_NilValue;
+}
+
+SEXP am_qr_apply(SEXP state, SEXP qr, SEXP y, SEXP op, SEXP complete) {
+    int plain = state == R_NilValue;
+    if (TYPEOF(qr) != VECSXP || (plain ? XLENGTH(qr) != 4 : XLENGTH(qr) < 7) ||
+        !Rf_inherits(qr, "qr") ||
+        Rf_getAttrib(qr, Rf_install("useLAPACK")) != R_NilValue ||
+        TYPEOF(op) != INTSXP || XLENGTH(op) != 1 ||
+        TYPEOF(complete) != LGLSXP || XLENGTH(complete) != 1 ||
+        LOGICAL(complete)[0] == NA_LOGICAL) return R_NilValue;
+    int what = INTEGER(op)[0], full = LOGICAL(complete)[0];
+    if (what < GET_R || what > SOLVE) return R_NilValue;
+    /* Base QR fields in their native order, followed by representation,
+     * backend and precision. Fall back for earlier saved wrappers. */
+    SEXP x = VECTOR_ELT(qr, 0), rank = VECTOR_ELT(qr, 1);
+    SEXP aux = VECTOR_ELT(qr, 2), pivot = VECTOR_ELT(qr, 3);
+    if (plain && XLENGTH(Rf_getAttrib(qr, R_ClassSymbol)) != 1) return R_NilValue;
+    SEXP names = Rf_getAttrib(qr, R_NamesSymbol);
+    if (TYPEOF(names) != STRSXP) return R_NilValue;
+    if (plain) {
+        if (XLENGTH(names) != 4 ||
+            strcmp(CHAR(STRING_ELT(names, 0)), "qr") ||
+            strcmp(CHAR(STRING_ELT(names, 1)), "rank") ||
+            strcmp(CHAR(STRING_ELT(names, 2)), "qraux") ||
+            strcmp(CHAR(STRING_ELT(names, 3)), "pivot") || Rf_isObject(x))
+            return R_NilValue;
+    } else if (XLENGTH(names) < 7 ||
+               strcmp(CHAR(STRING_ELT(names, 5)), "backend") ||
+               strcmp(CHAR(STRING_ELT(names, 6)), "precision")) return R_NilValue;
+    SEXP dim = Rf_getAttrib(x, R_DimSymbol);
+    if (TYPEOF(x) != REALSXP || TYPEOF(dim) != INTSXP || XLENGTH(dim) != 2 ||
+        TYPEOF(rank) != INTSXP || XLENGTH(rank) != 1 ||
+        TYPEOF(aux) != REALSXP || TYPEOF(pivot) != INTSXP) return R_NilValue;
+    int m = INTEGER(dim)[0], p = INTEGER(dim)[1];
+    if (p <= 0 || m < p || INTEGER(rank)[0] != p || XLENGTH(x) > INT_MAX ||
+        XLENGTH(x) != (double)m * p || XLENGTH(aux) != p || XLENGTH(pivot) != p)
+        return R_NilValue;
+
+    /* The ordinary path can receive externally constructed QR objects.
+     * Delegate nontrivial pivoting to the original methods. */
+    if (plain) {
+        const int *order = INTEGER_RO(pivot);
+        for (int j = 0; j < p; ++j)
+            if (order[j] != j + 1) return R_NilValue;
+    }
+    int vector = 0, cols = p, uses_rhs = what != GET_R && what != GET_Q;
+    if (uses_rhs) {
+        if (TYPEOF(y) != REALSXP || Rf_isObject(y)) return R_NilValue;
+        SEXP yd = Rf_getAttrib(y, R_DimSymbol);
+        vector = yd == R_NilValue;
+        if (!vector && (TYPEOF(yd) != INTSXP || XLENGTH(yd) != 2 ||
+                        INTEGER(yd)[0] != m)) return R_NilValue;
+        cols = vector ? 1 : INTEGER(yd)[1];
+        if (cols <= 0 || (double)m * cols != XLENGTH(y)) return R_NilValue;
+    } else if (what == GET_Q && full) cols = m;
+    if ((double)m * cols > INT_MAX) return R_NilValue;
+    SEXP dn = PROTECT(Rf_getAttrib(x, R_DimNamesSymbol));
+    SEXP ydnames = PROTECT(uses_rhs ? Rf_getAttrib(y, R_DimNamesSymbol) : R_NilValue);
+    SEXP ans = valid_names(dn, m, p) && valid_names(ydnames, m, cols) ?
+        apply_factor(state, qr, y, what, full, m, p, cols, vector, dn, ydnames) : R_NilValue;
+    UNPROTECT(2);
+    return ans;
 }

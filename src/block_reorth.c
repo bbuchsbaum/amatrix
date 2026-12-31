@@ -130,6 +130,7 @@ static SEXP amatrix_block_reorth_impl(SEXP z, SEXP basis, int k_used, int do_ret
     for (R_xlen_t idx = 0; idx < coeff_len; ++idx) {
       REAL(coeff)[idx] += REAL(coeff2)[idx];
     }
+    UNPROTECT(1);
   }
 
   if (do_return_projection) {
@@ -138,7 +139,7 @@ static SEXP amatrix_block_reorth_impl(SEXP z, SEXP basis, int k_used, int do_ret
     result = z_out;
   }
 
-  UNPROTECT(coeff2 == R_NilValue ? 2 : 3);
+  UNPROTECT(2);
   return result;
 }
 
