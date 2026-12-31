@@ -24,8 +24,8 @@ am_sweep_inplace(h, MARGIN, STATS, FUN = "+")
 
 - STATS:
 
-  Numeric vector of length equal to the number of rows or columns
-  selected by `MARGIN`.
+  A numeric scalar or one value for each row or column selected by
+  `MARGIN`.
 
 - FUN:
 

@@ -3,13 +3,23 @@
 Matrix-package object on the host. For adgeMatrix
 inputs the result is a dgeMatrix; for adgCMatrix
 inputs the result is a dgCMatrix; for aTransposeView
-the transposed dense host matrix is returned. Host-only objects are
-returned unchanged."><meta property="og:description" content="Downloads any GPU-resident data and returns a standard
+the transposed dense host matrix is returned. An amQR returns
+the CPU factor or reconstructs a host factor from the backend data.
+An amChol returns the upper-triangular class used by the
+installed version of Matrix::chol. An amLU returns its
+denseLU factor. For empty or missing-value LU inputs without
+a cached factor, Matrix::lu determines the result or error.
+Other host-only objects are returned unchanged."><meta property="og:description" content="Downloads any GPU-resident data and returns a standard
 Matrix-package object on the host. For adgeMatrix
 inputs the result is a dgeMatrix; for adgCMatrix
 inputs the result is a dgCMatrix; for aTransposeView
-the transposed dense host matrix is returned. Host-only objects are
-returned unchanged."><link href="../albers.css" rel="stylesheet"><script>window.albersdownDefaults = window.albersdownDefaults || { family: "red", preset: "homage", style: "minimal" };</script><script src="../albers.js"></script></head><body>
+the transposed dense host matrix is returned. An amQR returns
+the CPU factor or reconstructs a host factor from the backend data.
+An amChol returns the upper-triangular class used by the
+installed version of Matrix::chol. An amLU returns its
+denseLU factor. For empty or missing-value LU inputs without
+a cached factor, Matrix::lu determines the result or error.
+Other host-only objects are returned unchanged."><link href="../albers.css" rel="stylesheet"><script>window.albersdownDefaults = window.albersdownDefaults || { family: "red", preset: "homage", style: "minimal" };</script><script src="../albers.js"></script></head><body>
     <a href="#main" class="visually-hidden-focusable">Skip to contents</a>
 
 
@@ -17,7 +27,7 @@ returned unchanged."><link href="../albers.css" rel="stylesheet"><script>window.
 
     <a class="navbar-brand me-2" href="../index.html">amatrix</a>
 
-    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">0.1.0</small>
+    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">0.2.0</small>
 
 
     <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbar" aria-controls="navbar" aria-expanded="false" aria-label="Toggle navigation">
@@ -30,6 +40,7 @@ returned unchanged."><link href="../albers.css" rel="stylesheet"><script>window.
 <li class="nav-item dropdown">
   <button class="nav-link dropdown-toggle" type="button" id="dropdown-articles" data-bs-toggle="dropdown" aria-expanded="false" aria-haspopup="true">Articles</button>
   <ul class="dropdown-menu" aria-labelledby="dropdown-articles"><li><a class="dropdown-item" href="../articles/gpu.html">GPU Acceleration: Zero to First Matmul</a></li>
+    <li><a class="dropdown-item" href="../articles/package-authors.html">Using amatrix in Your Own Package</a></li>
     <li><a class="dropdown-item" href="../articles/performance.html">When is amatrix fast?</a></li>
   </ul></li>
 <li class="nav-item"><a class="nav-link" href="../news/index.html">Changelog</a></li>
@@ -54,8 +65,13 @@ returned unchanged."><link href="../albers.css" rel="stylesheet"><script>window.
 <code>Matrix</code>-package object on the host. For <code>adgeMatrix</code>
 inputs the result is a <code>dgeMatrix</code>; for <code>adgCMatrix</code>
 inputs the result is a <code>dgCMatrix</code>; for <code>aTransposeView</code>
-the transposed dense host matrix is returned. Host-only objects are
-returned unchanged.</p>
+the transposed dense host matrix is returned. An <code>amQR</code> returns
+the CPU factor or reconstructs a host factor from the backend data.
+An <code>amChol</code> returns the upper-triangular class used by the
+installed version of <code><a href="https://rdrr.io/pkg/Matrix/man/chol-methods.html" class="external-link">Matrix::chol</a></code>. An <code>amLU</code> returns its
+<code>denseLU</code> factor. For empty or missing-value LU inputs without
+a cached factor, <code><a href="https://rdrr.io/pkg/Matrix/man/lu-methods.html" class="external-link">Matrix::lu</a></code> determines the result or error.
+Other host-only objects are returned unchanged.</p>
     </div>
 
     <div class="section level2">
@@ -69,12 +85,13 @@ returned unchanged.</p>
 
 <dl><dt id="arg-x">x<a class="anchor" aria-label="anchor" href="#arg-x"></a></dt>
 <dd><p>An <code>aMatrix</code> object (<code>adgeMatrix</code>,
-<code>adgCMatrix</code>, or <code>aTransposeView</code>).</p></dd>
+<code>adgCMatrix</code>, or <code>aTransposeView</code>) or a factor
+(<code>amQR</code>, <code>amChol</code>, or <code>amLU</code>).</p></dd>
 
 </dl></div>
     <div class="section level2">
     <h2 id="value">Value<a class="anchor" aria-label="anchor" href="#value"></a></h2>
-    <p>A <code>dgeMatrix</code>, <code>dgCMatrix</code>, or the original object
+    <p>A host matrix, a host factorization, or the original object
   if no materialization is needed.</p>
     </div>
     <div class="section level2">

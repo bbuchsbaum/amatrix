@@ -15,7 +15,9 @@ amatrix_backend_plan(x, op, y = NULL)
 
 - x:
 
-  An `aMatrix` object.
+  An `aMatrix` object. For matrix multiplication and binary
+  cross-products one operand may be an ordinary numeric matrix,
+  `dgeMatrix` or `dgCMatrix`.
 
 - op:
 
@@ -24,8 +26,8 @@ amatrix_backend_plan(x, op, y = NULL)
 
 - y:
 
-  Right-hand-side `aMatrix` or `NULL`. Used for binary operations such
-  as `"matmul"` to check compatibility and calibration workload.
+  Right-hand-side matrix or `NULL`. Used for binary operations such as
+  `"matmul"` to check compatibility and calibration workload.
 
 ## Value
 

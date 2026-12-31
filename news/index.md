@@ -1,5 +1,19 @@
 # Changelog
 
+## amatrix 0.2.0
+
+- The core refuses a GPU backend package built for another version and
+  uses the CPU instead. Mismatched versions could previously return
+  wrong values without an error. Reinstall the backends together with
+  the core.
+- [`amatrix_gpu_status()`](https://bbuchsbaum.github.io/amatrix/reference/amatrix_gpu_status.md)
+  reports a backend that was built without its GPU library, and prints
+  the command that replaces it.
+- [`norm()`](https://rdrr.io/r/base/norm.html) of a plain numeric vector
+  no longer overflows or underflows for very large or small values.
+- A session keeps its direct GPU paths when the environment variable
+  that records the device check is cleared after the first check.
+
 ## amatrix 0.1.0
 
 Initial public release.
@@ -18,33 +32,35 @@ Initial public release.
 
 ### Dense linear algebra
 
-- `matmul`, `crossprod`, `tcrossprod`, `covariance`, `dist_matrix` —
-  backend-dispatched with GPU-resident fast paths.
-- `chol_factor`, `lu_factor`, `svd_factor` — factorization caching with
-  solve, project, and reconstruct methods.
-- `eigh`, `am_svd`, `rsvd`, `block_lanczos` — eigendecomposition and
-  randomized/iterative spectral methods.
-- `sinkhorn` — doubly-stochastic scaling with GPU-resident key-chain
+- `am_matmul`, `crossprod`, `tcrossprod`, `covariance`, `am_dist_matrix`
+  — backend-dispatched with GPU-resident fast paths.
+- `am_chol_factor`, `am_lu_factor`, `am_svd_factor` — factorization
+  caching with solve, project, and reconstruct methods.
+- `am_eigh`, `am_svd`, `rsvd`, `am_block_lanczos` — eigendecomposition
+  and randomized/iterative spectral methods.
+- `am_sinkhorn` — doubly-stochastic scaling with GPU-resident key-chain
   loop.
-- `ewise`, `am_sweep`, `segment_sum`, `segment_mean` — element-wise and
-  reduction operations.
-- `woodbury_solve`, `woodbury_logdet` — Woodbury matrix identity
+- `am_ewise`, `am_sweep`, `am_segment_sum`, `am_segment_mean` —
+  element-wise and reduction operations.
+- `am_woodbury_solve`, `am_woodbury_logdet` — Woodbury matrix identity
   solvers.
 
 ### Statistical models
 
-- `many_lm` — fit multiple linear models via GPU-accelerated QR with
+- `am_many_lm` — fit multiple linear models via GPU-accelerated QR with
   coefficient caching.
-- `lm_fit`, `array_lm`, `wls_fit` — single and weighted least squares.
-- `ridge_path`, `ridge_fit` — ridge regression over lambda grids.
-- `lm_loo_cv` — leave-one-out cross-validation via QR downdate.
-- `pca_coef` — PCA coefficient extraction from cached SVD factors.
+- `am_lm_fit`, `am_array_lm`, `am_wls_fit` — single and weighted least
+  squares.
+- `am_ridge_path`, `am_ridge_fit` — ridge regression over lambda grids.
+- `am_lm_loo_cv` — leave-one-out cross-validation via QR downdate.
+- `am_pca_coef` — PCA coefficient extraction from cached SVD factors.
 
 ### Sparse operations
 
 - `adgCMatrix` with backend-dispatched SpMV and SpMM via OpenCL, Metal,
   and MLX resident paths.
-- `block_lanczos` and `svd_factor` subspace iteration on sparse inputs.
+- `am_block_lanczos` and `am_svd_factor` subspace iteration on sparse
+  inputs.
 
 ### Backend packages (separate installation)
 
@@ -108,38 +124,38 @@ Initial public release.
 - Identity-keyed caches can no longer return a factor of different data
   (after `-x`, [`round()`](https://rdrr.io/r/base/Round.html),
   [`signif()`](https://rdrr.io/r/base/Round.html),
-  [`zapsmall()`](https://rdrr.io/r/base/zapsmall.html), or re-used
-  weights), and cache entries are released when their source matrix is
-  collected.
-- Loading the package, probing a backend and `trace_estim(seed = )` no
-  longer touch the user’s random-number stream.
-- [`block_lanczos()`](https://bbuchsbaum.github.io/amatrix/reference/block_lanczos.md)
+  [`zapsmall()`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md),
+  or re-used weights), and cache entries are released when their source
+  matrix is collected.
+- Loading the package, probing a backend and `am_trace_estim(seed = )`
+  no longer touch the user’s random-number stream.
+- [`am_block_lanczos()`](https://bbuchsbaum.github.io/amatrix/reference/am_block_lanczos.md)
   /
-  [`block_svd()`](https://bbuchsbaum.github.io/amatrix/reference/block_lanczos.md)
+  [`am_block_svd()`](https://bbuchsbaum.github.io/amatrix/reference/am_block_lanczos.md)
   check residuals against a new `tol` argument, extend the iteration
   automatically and warn (`amatrix_not_converged`) when the tolerance is
   not met.
-- [`lm_fit()`](https://bbuchsbaum.github.io/amatrix/reference/lm_fit.md)
+- [`am_lm_fit()`](https://bbuchsbaum.github.io/amatrix/reference/am_lm_fit.md)
   /
-  [`wls_fit()`](https://bbuchsbaum.github.io/amatrix/reference/wls_fit.md)
+  [`am_wls_fit()`](https://bbuchsbaum.github.io/amatrix/reference/am_wls_fit.md)
   raise `amatrix_rank_deficient` for a singular design and warn
   (`amatrix_ill_conditioned`) when the normal equations are unreliable;
-  [`lm_loo_cv()`](https://bbuchsbaum.github.io/amatrix/reference/lm_loo_cv.md)
+  [`am_lm_loo_cv()`](https://bbuchsbaum.github.io/amatrix/reference/am_lm_loo_cv.md)
   uses the exact leverage identity;
-  [`lu_factor()`](https://bbuchsbaum.github.io/amatrix/reference/lu_factor.md)
+  [`am_lu_factor()`](https://bbuchsbaum.github.io/amatrix/reference/am_lu_factor.md)
   stores a real LU factorization.
 - [`amatrix_calibrate()`](https://bbuchsbaum.github.io/amatrix/reference/amatrix_calibrate.md)
   writes to the user cache directory only with `persist = TRUE`.
-- `dist_matrix(method = "cosine")` returns the cosine distance
+- `am_dist_matrix(method = "cosine")` returns the cosine distance
   (`1 - similarity`); the similarity is
-  `kernel_matrix(kernel = "cosine")`.
+  `am_kernel_matrix(kernel = "cosine")`.
 - [`sweep()`](https://rdrr.io/r/base/sweep.html) now dispatches on
   amatrix objects (it is exported as a standard generic with
   [`base::sweep`](https://rdrr.io/r/base/sweep.html) as default);
   [`am_sweep()`](https://bbuchsbaum.github.io/amatrix/reference/am_sweep.md)
   defaults to `FUN = "-"` like base;
-  [`rowscale()`](https://bbuchsbaum.github.io/amatrix/reference/rowscale.md),
-  [`colscale()`](https://bbuchsbaum.github.io/amatrix/reference/rowscale.md)
+  [`am_rowscale()`](https://bbuchsbaum.github.io/amatrix/reference/am_rowscale.md),
+  [`am_colscale()`](https://bbuchsbaum.github.io/amatrix/reference/am_rowscale.md)
   and multiplicative sweeps keep sparse input sparse.
   [`mean()`](https://rdrr.io/r/base/mean.html),
   [`which()`](https://rdrr.io/r/base/which.html) and
@@ -148,16 +164,46 @@ Initial public release.
   identified object.
 - Much lower per-operation overhead and fewer data copies on the CPU
   path.
-- Attaching the package no longer masks other packages’ functions: the
-  matrix trace is
-  [`mat_trace()`](https://bbuchsbaum.github.io/amatrix/reference/mat_trace.md)
-  (was `trace`, which masked
-  [`base::trace`](https://rdrr.io/r/base/trace.html)), the truncated-SVD
-  wrapper is
-  [`am_irlba()`](https://bbuchsbaum.github.io/amatrix/reference/am_irlba.md)
-  (was `irlba`, which masked `irlba::irlba`), and `svd` is a standard
-  generic with [`base::svd`](https://rdrr.io/r/base/svd.html) as its
-  default.
+- Accelerator path: with `options(amatrix.defer_host = TRUE)` a
+  successful dense product, cross-product or element-wise result was
+  mistaken for a failure, which then marked the backend unhealthy and
+  silently moved all work to the CPU; device-resident chains now work.
+  When uncalibrated, small matrices and memory-bound operations on host
+  data stay on the CPU instead of paying for a device round trip. The
+  planner no longer resolves the calibration cache path on every
+  operation.
+- For package authors: a new article,
+  [`vignette("package-authors")`](https://bbuchsbaum.github.io/amatrix/articles/package-authors.md);
+  a testing kit
+  ([`amatrix_test_backend()`](https://bbuchsbaum.github.io/amatrix/reference/amatrix_test_backend.md),
+  [`amatrix_with_test_backend()`](https://bbuchsbaum.github.io/amatrix/reference/amatrix_with_test_backend.md),
+  [`amatrix_skip_if_no_accelerator()`](https://bbuchsbaum.github.io/amatrix/reference/amatrix_skip_if_no_accelerator.md),
+  [`amatrix_has_accelerator()`](https://bbuchsbaum.github.io/amatrix/reference/amatrix_has_accelerator.md));
+  and `mode = "float32"` as an explicit spelling of `mode = "fast"`.
+- Naming: the exported API uses two prefixes. `amatrix_*` covers
+  session, backend and diagnostic functions; `am_*` covers everything
+  that computes
+  ([`am_matmul()`](https://bbuchsbaum.github.io/amatrix/reference/am_matmul.md),
+  [`am_chol_factor()`](https://bbuchsbaum.github.io/amatrix/reference/am_chol_factor.md),
+  [`am_svd_factor()`](https://bbuchsbaum.github.io/amatrix/reference/am_svd_factor.md),
+  [`am_many_lm()`](https://bbuchsbaum.github.io/amatrix/reference/am_many_lm.md),
+  [`am_lm_fit()`](https://bbuchsbaum.github.io/amatrix/reference/am_lm_fit.md),
+  [`am_rsvd()`](https://bbuchsbaum.github.io/amatrix/reference/am_rsvd.md),
+  [`am_irlba()`](https://bbuchsbaum.github.io/amatrix/reference/am_irlba.md),
+  [`am_trace()`](https://bbuchsbaum.github.io/amatrix/reference/am_trace.md),
+  [`am_sqrtm()`](https://bbuchsbaum.github.io/amatrix/reference/am_matfun.md),
+  …). Class constructors and coercions
+  ([`adgeMatrix()`](https://bbuchsbaum.github.io/amatrix/reference/adgeMatrix.md),
+  [`adgCMatrix()`](https://bbuchsbaum.github.io/amatrix/reference/adgCMatrix.md),
+  [`as_adgeMatrix()`](https://bbuchsbaum.github.io/amatrix/reference/as_adgeMatrix.md),
+  [`kron_matrix()`](https://bbuchsbaum.github.io/amatrix/reference/kron_matrix.md),
+  [`resident_handle()`](https://bbuchsbaum.github.io/amatrix/reference/resident_handle.md))
+  and
+  [`with_amatrix()`](https://bbuchsbaum.github.io/amatrix/reference/with_amatrix.md)
+  keep their names. Attaching the package masks nothing from base R, the
+  recommended packages, or packages such as ‘irlba’, ‘rsvd’ and ‘rlang’;
+  `svd`, `norm`, `sweep`, `mean`, `which` and `isSymmetric` are exported
+  only as standard generics whose default is the base function.
 
 ### Error handling and diagnostics
 

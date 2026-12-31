@@ -2,10 +2,10 @@
 
 Stores the upper-triangular Cholesky factor `R` of a symmetric
 positive-definite `adgeMatrix`, as returned by
-[`chol_factor`](https://bbuchsbaum.github.io/amatrix/reference/chol_factor.md).
+[`am_chol_factor`](https://bbuchsbaum.github.io/amatrix/reference/am_chol_factor.md).
 When the factor is resident on a GPU backend the host-side `@factor`
 slot may be an empty zero-row matrix; use
-[`chol_solve`](https://bbuchsbaum.github.io/amatrix/reference/chol_solve.md)
+[`am_chol_solve`](https://bbuchsbaum.github.io/amatrix/reference/am_chol_solve.md)
 rather than accessing slots directly.
 
 ## Slots
@@ -35,6 +35,6 @@ rather than accessing slots directly.
 
 ## See also
 
-[`chol_factor`](https://bbuchsbaum.github.io/amatrix/reference/chol_factor.md),
-[`chol_solve`](https://bbuchsbaum.github.io/amatrix/reference/chol_solve.md),
-[`chol_logdet`](https://bbuchsbaum.github.io/amatrix/reference/chol_logdet.md)
+[`am_chol_factor`](https://bbuchsbaum.github.io/amatrix/reference/am_chol_factor.md),
+[`am_chol_solve`](https://bbuchsbaum.github.io/amatrix/reference/am_chol_solve.md),
+[`am_chol_logdet`](https://bbuchsbaum.github.io/amatrix/reference/am_chol_logdet.md)

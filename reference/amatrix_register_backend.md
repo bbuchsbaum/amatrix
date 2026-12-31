@@ -23,8 +23,8 @@ amatrix_register_backend(name, backend, overwrite = FALSE)
   Named list implementing the backend contract. Required fields:
   `capabilities`, `features`, `precision_modes` (each a zero-argument
   function returning a character vector), `available` (zero-argument
-  logical function), `supports`, `matmul`, `crossprod`, `tcrossprod`,
-  `ewise`, `rowSums`, `colSums`.
+  logical function), `supports`, `am_matmul`, `crossprod`, `tcrossprod`,
+  `am_ewise`, `rowSums`, `colSums`.
 
 - overwrite:
 

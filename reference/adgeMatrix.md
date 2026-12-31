@@ -26,11 +26,14 @@ adgeMatrix(
 
 - mode:
 
-  Single string shortcut accepted by `.amatrix_resolve_mode()`; used to
-  set `backend`, `policy`, and `precision` together. Pass `NULL` to use
-  the individual arguments instead. In particular, `mode = "fast"`
-  requests reduced precision and prefers an available fast-capable
-  accelerator automatically, with CPU fallback when none is available.
+  One of `"exact"`, `"fast"` or its explicit alias `"float32"`; sets
+  `backend`, `policy` and `precision` together (`NULL` uses the
+  individual arguments). `"exact"` computes in double precision on the
+  CPU. `"fast"` / `"float32"` **permits single-precision (float32)
+  arithmetic**, about 7 significant digits instead of 16, so that an
+  available accelerator can be used; results then differ from base R at
+  roughly the `1e-6` relative level. With no accelerator available it
+  falls back to the CPU in double precision.
 
 - backend:
 

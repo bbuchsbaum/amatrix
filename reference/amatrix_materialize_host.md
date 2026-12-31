@@ -3,8 +3,16 @@
 Downloads any GPU-resident data and returns a standard `Matrix`-package
 object on the host. For `adgeMatrix` inputs the result is a `dgeMatrix`;
 for `adgCMatrix` inputs the result is a `dgCMatrix`; for
-`aTransposeView` the transposed dense host matrix is returned. Host-only
-objects are returned unchanged.
+`aTransposeView` the transposed dense host matrix is returned. An `amQR`
+returns the CPU factor or reconstructs a host factor from the backend
+data. An `amChol` returns the upper-triangular class used by the
+installed version of
+[`Matrix::chol`](https://rdrr.io/pkg/Matrix/man/chol-methods.html). An
+`amLU` returns its `denseLU` factor. For empty or missing-value LU
+inputs without a cached factor,
+[`Matrix::lu`](https://rdrr.io/pkg/Matrix/man/lu-methods.html)
+determines the result or error. Other host-only objects are returned
+unchanged.
 
 ## Usage
 
@@ -16,12 +24,13 @@ amatrix_materialize_host(x)
 
 - x:
 
-  An `aMatrix` object (`adgeMatrix`, `adgCMatrix`, or `aTransposeView`).
+  An `aMatrix` object (`adgeMatrix`, `adgCMatrix`, or `aTransposeView`)
+  or a factor (`amQR`, `amChol`, or `amLU`).
 
 ## Value
 
-A `dgeMatrix`, `dgCMatrix`, or the original object if no materialization
-is needed.
+A host matrix, a host factorization, or the original object if no
+materialization is needed.
 
 ## See also
 

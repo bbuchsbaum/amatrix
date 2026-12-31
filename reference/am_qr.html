@@ -9,7 +9,7 @@ a backend-specific implementation when available."><link href="../albers.css" re
 
     <a class="navbar-brand me-2" href="../index.html">amatrix</a>
 
-    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">0.1.0</small>
+    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">0.2.0</small>
 
 
     <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbar" aria-controls="navbar" aria-expanded="false" aria-label="Toggle navigation">
@@ -22,6 +22,7 @@ a backend-specific implementation when available."><link href="../albers.css" re
 <li class="nav-item dropdown">
   <button class="nav-link dropdown-toggle" type="button" id="dropdown-articles" data-bs-toggle="dropdown" aria-expanded="false" aria-haspopup="true">Articles</button>
   <ul class="dropdown-menu" aria-labelledby="dropdown-articles"><li><a class="dropdown-item" href="../articles/gpu.html">GPU Acceleration: Zero to First Matmul</a></li>
+    <li><a class="dropdown-item" href="../articles/package-authors.html">Using amatrix in Your Own Package</a></li>
     <li><a class="dropdown-item" href="../articles/performance.html">When is amatrix fast?</a></li>
   </ul></li>
 <li class="nav-item"><a class="nav-link" href="../news/index.html">Changelog</a></li>
@@ -65,8 +66,23 @@ a backend-specific implementation when available.</p>
 </dl></div>
     <div class="section level2">
     <h2 id="value">Value<a class="anchor" aria-label="anchor" href="#value"></a></h2>
-    <p>An object of class <code>amDenseQR</code> (or a wrapped sparse QR
-  for <code>adgCMatrix</code> input) containing the factorisation components.</p>
+    <p>An <code>amQR</code> object containing the factorization components.
+  Dense factors also inherit from <code>amDenseQR</code>.</p>
+    </div>
+    <div class="section level2">
+    <h2 id="details">Details<a class="anchor" aria-label="anchor" href="#details"></a></h2>
+    <p>A dense CPU factor inherits from <code>qr</code> and retains the original
+field order, including the numeric matrix in <code>qr_obj$qr</code>. A sparse
+factor uses <code><a href="https://rdrr.io/pkg/Matrix/man/rankMatrix.html" class="external-link">Matrix::qr2rankMatrix</a></code> on the computed factor to
+estimate rank. This diagonal estimate can differ from an SVD near
+rank deficiency.</p>
+<p>Explicit backend factors normally store thin Q. Requesting full
+<code>qr.Q</code>, <code>qr.qy</code> or <code>qr.qty</code> on a tall factor can build
+and cache host reflectors for the additional directions. The signs and
+choice of orthogonal complement can depend on the backend. Dense QR
+options such as <code>tol</code> and <code>LAPACK</code> use the host routine.
+Use <code><a href="amatrix_materialize_host.html">amatrix_materialize_host</a></code> for a function that requires
+the original <code>qr</code> or <code>sparseQR</code> class.</p>
     </div>
 
     <div class="section level2">
@@ -76,10 +92,10 @@ a backend-specific implementation when available.</p>
 <span class="r-in"><span><span class="fu"><a href="https://rdrr.io/r/base/qraux.html" class="external-link">qr.R</a></span><span class="op">(</span><span class="va">qr_obj</span><span class="op">)</span></span></span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> An amatrix dense matrix [cpu|policy=auto|precision=strict]</span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> 3 x 3 Matrix of class "adgeMatrix"</span>
-<span class="r-out co"><span class="r-pr">#&gt;</span>          [,1]      [,2]      [,3]</span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> [1,] 2.822338  1.369303 0.5724748</span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> [2,] 0.000000 -1.791752 0.2272415</span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> [3,] 0.000000  0.000000 0.6799935</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span>           [,1]     [,2]         [,3]</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> [1,] 0.7413302 1.669555 -0.006162499</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> [2,] 0.0000000 1.124005  1.195182510</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> [3,] 0.0000000 0.000000 -0.507777450</span>
 <span class="r-in"><span></span></span>
 </code></pre></div>
     </div>

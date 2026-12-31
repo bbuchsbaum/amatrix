@@ -7,7 +7,7 @@
 
     <a class="navbar-brand me-2" href="../index.html">amatrix</a>
 
-    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">0.1.0</small>
+    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">0.2.0</small>
 
 
     <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbar" aria-controls="navbar" aria-expanded="false" aria-label="Toggle navigation">
@@ -20,6 +20,7 @@
 <li class="nav-item dropdown">
   <button class="nav-link dropdown-toggle" type="button" id="dropdown-articles" data-bs-toggle="dropdown" aria-expanded="false" aria-haspopup="true">Articles</button>
   <ul class="dropdown-menu" aria-labelledby="dropdown-articles"><li><a class="dropdown-item" href="../articles/gpu.html">GPU Acceleration: Zero to First Matmul</a></li>
+    <li><a class="dropdown-item" href="../articles/package-authors.html">Using amatrix in Your Own Package</a></li>
     <li><a class="dropdown-item" href="../articles/performance.html">When is amatrix fast?</a></li>
   </ul></li>
 <li class="active nav-item"><a class="nav-link" href="../news/index.html">Changelog</a></li>
@@ -39,6 +40,15 @@
     </div>
 
     <div class="section level2">
+<h2 class="pkg-version" data-toc-text="0.2.0" id="amatrix-020">amatrix 0.2.0<a class="anchor" aria-label="anchor" href="#amatrix-020"></a></h2>
+<ul><li>The core refuses a GPU backend package built for another version and uses the CPU instead. Mismatched versions could previously return wrong values without an error. Reinstall the backends together with the core.</li>
+<li>
+<code><a href="../reference/amatrix_gpu_status.html">amatrix_gpu_status()</a></code> reports a backend that was built without its GPU library, and prints the command that replaces it.</li>
+<li>
+<code><a href="https://rdrr.io/r/base/norm.html" class="external-link">norm()</a></code> of a plain numeric vector no longer overflows or underflows for very large or small values.</li>
+<li>A session keeps its direct GPU paths when the environment variable that records the device check is cleared after the first check.</li>
+</ul></div>
+    <div class="section level2">
 <h2 class="pkg-version" data-toc-text="0.1.0" id="amatrix-010">amatrix 0.1.0<a class="anchor" aria-label="anchor" href="#amatrix-010"></a></h2>
 <p>Initial public release.</p>
 <div class="section level3">
@@ -51,37 +61,37 @@
 <div class="section level3">
 <h3 id="dense-linear-algebra-0-1-0">Dense linear algebra<a class="anchor" aria-label="anchor" href="#dense-linear-algebra-0-1-0"></a></h3>
 <ul><li>
-<code>matmul</code>, <code>crossprod</code>, <code>tcrossprod</code>, <code>covariance</code>, <code>dist_matrix</code> — backend-dispatched with GPU-resident fast paths.</li>
+<code>am_matmul</code>, <code>crossprod</code>, <code>tcrossprod</code>, <code>covariance</code>, <code>am_dist_matrix</code> — backend-dispatched with GPU-resident fast paths.</li>
 <li>
-<code>chol_factor</code>, <code>lu_factor</code>, <code>svd_factor</code> — factorization caching with solve, project, and reconstruct methods.</li>
+<code>am_chol_factor</code>, <code>am_lu_factor</code>, <code>am_svd_factor</code> — factorization caching with solve, project, and reconstruct methods.</li>
 <li>
-<code>eigh</code>, <code>am_svd</code>, <code>rsvd</code>, <code>block_lanczos</code> — eigendecomposition and randomized/iterative spectral methods.</li>
+<code>am_eigh</code>, <code>am_svd</code>, <code>rsvd</code>, <code>am_block_lanczos</code> — eigendecomposition and randomized/iterative spectral methods.</li>
 <li>
-<code>sinkhorn</code> — doubly-stochastic scaling with GPU-resident key-chain loop.</li>
+<code>am_sinkhorn</code> — doubly-stochastic scaling with GPU-resident key-chain loop.</li>
 <li>
-<code>ewise</code>, <code>am_sweep</code>, <code>segment_sum</code>, <code>segment_mean</code> — element-wise and reduction operations.</li>
+<code>am_ewise</code>, <code>am_sweep</code>, <code>am_segment_sum</code>, <code>am_segment_mean</code> — element-wise and reduction operations.</li>
 <li>
-<code>woodbury_solve</code>, <code>woodbury_logdet</code> — Woodbury matrix identity solvers.</li>
+<code>am_woodbury_solve</code>, <code>am_woodbury_logdet</code> — Woodbury matrix identity solvers.</li>
 </ul></div>
 <div class="section level3">
 <h3 id="statistical-models-0-1-0">Statistical models<a class="anchor" aria-label="anchor" href="#statistical-models-0-1-0"></a></h3>
 <ul><li>
-<code>many_lm</code> — fit multiple linear models via GPU-accelerated QR with coefficient caching.</li>
+<code>am_many_lm</code> — fit multiple linear models via GPU-accelerated QR with coefficient caching.</li>
 <li>
-<code>lm_fit</code>, <code>array_lm</code>, <code>wls_fit</code> — single and weighted least squares.</li>
+<code>am_lm_fit</code>, <code>am_array_lm</code>, <code>am_wls_fit</code> — single and weighted least squares.</li>
 <li>
-<code>ridge_path</code>, <code>ridge_fit</code> — ridge regression over lambda grids.</li>
+<code>am_ridge_path</code>, <code>am_ridge_fit</code> — ridge regression over lambda grids.</li>
 <li>
-<code>lm_loo_cv</code> — leave-one-out cross-validation via QR downdate.</li>
+<code>am_lm_loo_cv</code> — leave-one-out cross-validation via QR downdate.</li>
 <li>
-<code>pca_coef</code> — PCA coefficient extraction from cached SVD factors.</li>
+<code>am_pca_coef</code> — PCA coefficient extraction from cached SVD factors.</li>
 </ul></div>
 <div class="section level3">
 <h3 id="sparse-operations-0-1-0">Sparse operations<a class="anchor" aria-label="anchor" href="#sparse-operations-0-1-0"></a></h3>
 <ul><li>
 <code>adgCMatrix</code> with backend-dispatched SpMV and SpMM via OpenCL, Metal, and MLX resident paths.</li>
 <li>
-<code>block_lanczos</code> and <code>svd_factor</code> subspace iteration on sparse inputs.</li>
+<code>am_block_lanczos</code> and <code>am_svd_factor</code> subspace iteration on sparse inputs.</li>
 </ul></div>
 <div class="section level3">
 <h3 id="backend-packages-separate-installation-0-1-0">Backend packages (separate installation)<a class="anchor" aria-label="anchor" href="#backend-packages-separate-installation-0-1-0"></a></h3>
@@ -117,20 +127,22 @@
 <div class="section level3">
 <h3 id="pre-release-review-fixes-0-1-0">Pre-release review fixes<a class="anchor" aria-label="anchor" href="#pre-release-review-fixes-0-1-0"></a></h3>
 <ul><li>Drop-in semantics: <code>x[i]</code> / <code>x[i] &lt;- v</code> index elements as in base R; <code>log(x, base)</code> honours <code>base</code>; <code><a href="https://rdrr.io/r/base/norm.html" class="external-link">norm()</a></code> matches <code><a href="https://rdrr.io/r/base/norm.html" class="external-link">base::norm()</a></code> for every type and no longer alters <code><a href="https://rdrr.io/r/base/norm.html" class="external-link">norm()</a></code> for plain matrices; <code><a href="https://rdrr.io/r/base/t.html" class="external-link">t()</a></code> views support the usual matrix operations; results keep their amatrix class across sub-assignment, products with vectors and plain matrices, and <code><a href="https://rdrr.io/r/base/kronecker.html" class="external-link">kronecker()</a></code>.</li>
-<li>Identity-keyed caches can no longer return a factor of different data (after <code>-x</code>, <code><a href="https://rdrr.io/r/base/Round.html" class="external-link">round()</a></code>, <code><a href="https://rdrr.io/r/base/Round.html" class="external-link">signif()</a></code>, <code><a href="https://rdrr.io/r/base/zapsmall.html" class="external-link">zapsmall()</a></code>, or re-used weights), and cache entries are released when their source matrix is collected.</li>
-<li>Loading the package, probing a backend and <code>trace_estim(seed = )</code> no longer touch the user’s random-number stream.</li>
+<li>Identity-keyed caches can no longer return a factor of different data (after <code>-x</code>, <code><a href="https://rdrr.io/r/base/Round.html" class="external-link">round()</a></code>, <code><a href="https://rdrr.io/r/base/Round.html" class="external-link">signif()</a></code>, <code><a href="../reference/matrix-exports.html">zapsmall()</a></code>, or re-used weights), and cache entries are released when their source matrix is collected.</li>
+<li>Loading the package, probing a backend and <code>am_trace_estim(seed = )</code> no longer touch the user’s random-number stream.</li>
 <li>
-<code><a href="../reference/block_lanczos.html">block_lanczos()</a></code> / <code><a href="../reference/block_lanczos.html">block_svd()</a></code> check residuals against a new <code>tol</code> argument, extend the iteration automatically and warn (<code>amatrix_not_converged</code>) when the tolerance is not met.</li>
+<code><a href="../reference/am_block_lanczos.html">am_block_lanczos()</a></code> / <code><a href="../reference/am_block_lanczos.html">am_block_svd()</a></code> check residuals against a new <code>tol</code> argument, extend the iteration automatically and warn (<code>amatrix_not_converged</code>) when the tolerance is not met.</li>
 <li>
-<code><a href="../reference/lm_fit.html">lm_fit()</a></code> / <code><a href="../reference/wls_fit.html">wls_fit()</a></code> raise <code>amatrix_rank_deficient</code> for a singular design and warn (<code>amatrix_ill_conditioned</code>) when the normal equations are unreliable; <code><a href="../reference/lm_loo_cv.html">lm_loo_cv()</a></code> uses the exact leverage identity; <code><a href="../reference/lu_factor.html">lu_factor()</a></code> stores a real LU factorization.</li>
+<code><a href="../reference/am_lm_fit.html">am_lm_fit()</a></code> / <code><a href="../reference/am_wls_fit.html">am_wls_fit()</a></code> raise <code>amatrix_rank_deficient</code> for a singular design and warn (<code>amatrix_ill_conditioned</code>) when the normal equations are unreliable; <code><a href="../reference/am_lm_loo_cv.html">am_lm_loo_cv()</a></code> uses the exact leverage identity; <code><a href="../reference/am_lu_factor.html">am_lu_factor()</a></code> stores a real LU factorization.</li>
 <li>
 <code><a href="../reference/amatrix_calibrate.html">amatrix_calibrate()</a></code> writes to the user cache directory only with <code>persist = TRUE</code>.</li>
 <li>
-<code>dist_matrix(method = "cosine")</code> returns the cosine distance (<code>1 - similarity</code>); the similarity is <code>kernel_matrix(kernel = "cosine")</code>.</li>
+<code>am_dist_matrix(method = "cosine")</code> returns the cosine distance (<code>1 - similarity</code>); the similarity is <code>am_kernel_matrix(kernel = "cosine")</code>.</li>
 <li>
-<code><a href="https://rdrr.io/r/base/sweep.html" class="external-link">sweep()</a></code> now dispatches on amatrix objects (it is exported as a standard generic with <code><a href="https://rdrr.io/r/base/sweep.html" class="external-link">base::sweep</a></code> as default); <code><a href="../reference/am_sweep.html">am_sweep()</a></code> defaults to <code>FUN = "-"</code> like base; <code><a href="../reference/rowscale.html">rowscale()</a></code>, <code><a href="../reference/rowscale.html">colscale()</a></code> and multiplicative sweeps keep sparse input sparse. <code><a href="https://rdrr.io/r/base/mean.html" class="external-link">mean()</a></code>, <code><a href="https://rdrr.io/r/base/which.html" class="external-link">which()</a></code> and <code><a href="https://rdrr.io/r/base/isSymmetric.html" class="external-link">isSymmetric()</a></code> work with only amatrix attached. <code>dim(x) &lt;- value</code> returns a valid, freshly identified object.</li>
+<code><a href="https://rdrr.io/r/base/sweep.html" class="external-link">sweep()</a></code> now dispatches on amatrix objects (it is exported as a standard generic with <code><a href="https://rdrr.io/r/base/sweep.html" class="external-link">base::sweep</a></code> as default); <code><a href="../reference/am_sweep.html">am_sweep()</a></code> defaults to <code>FUN = "-"</code> like base; <code><a href="../reference/am_rowscale.html">am_rowscale()</a></code>, <code><a href="../reference/am_rowscale.html">am_colscale()</a></code> and multiplicative sweeps keep sparse input sparse. <code><a href="https://rdrr.io/r/base/mean.html" class="external-link">mean()</a></code>, <code><a href="https://rdrr.io/r/base/which.html" class="external-link">which()</a></code> and <code><a href="https://rdrr.io/r/base/isSymmetric.html" class="external-link">isSymmetric()</a></code> work with only amatrix attached. <code>dim(x) &lt;- value</code> returns a valid, freshly identified object.</li>
 <li>Much lower per-operation overhead and fewer data copies on the CPU path.</li>
-<li>Attaching the package no longer masks other packages’ functions: the matrix trace is <code><a href="../reference/mat_trace.html">mat_trace()</a></code> (was <code>trace</code>, which masked <code><a href="https://rdrr.io/r/base/trace.html" class="external-link">base::trace</a></code>), the truncated-SVD wrapper is <code><a href="../reference/am_irlba.html">am_irlba()</a></code> (was <code>irlba</code>, which masked <code>irlba::irlba</code>), and <code>svd</code> is a standard generic with <code><a href="https://rdrr.io/r/base/svd.html" class="external-link">base::svd</a></code> as its default.</li>
+<li>Accelerator path: with <code>options(amatrix.defer_host = TRUE)</code> a successful dense product, cross-product or element-wise result was mistaken for a failure, which then marked the backend unhealthy and silently moved all work to the CPU; device-resident chains now work. When uncalibrated, small matrices and memory-bound operations on host data stay on the CPU instead of paying for a device round trip. The planner no longer resolves the calibration cache path on every operation.</li>
+<li>For package authors: a new article, <code><a href="../articles/package-authors.html">vignette("package-authors")</a></code>; a testing kit (<code><a href="../reference/amatrix_test_backend.html">amatrix_test_backend()</a></code>, <code><a href="../reference/amatrix_with_test_backend.html">amatrix_with_test_backend()</a></code>, <code><a href="../reference/amatrix_skip_if_no_accelerator.html">amatrix_skip_if_no_accelerator()</a></code>, <code><a href="../reference/amatrix_has_accelerator.html">amatrix_has_accelerator()</a></code>); and <code>mode = "float32"</code> as an explicit spelling of <code>mode = "fast"</code>.</li>
+<li>Naming: the exported API uses two prefixes. <code>amatrix_*</code> covers session, backend and diagnostic functions; <code>am_*</code> covers everything that computes (<code><a href="../reference/am_matmul.html">am_matmul()</a></code>, <code><a href="../reference/am_chol_factor.html">am_chol_factor()</a></code>, <code><a href="../reference/am_svd_factor.html">am_svd_factor()</a></code>, <code><a href="../reference/am_many_lm.html">am_many_lm()</a></code>, <code><a href="../reference/am_lm_fit.html">am_lm_fit()</a></code>, <code><a href="../reference/am_rsvd.html">am_rsvd()</a></code>, <code><a href="../reference/am_irlba.html">am_irlba()</a></code>, <code><a href="../reference/am_trace.html">am_trace()</a></code>, <code><a href="../reference/am_matfun.html">am_sqrtm()</a></code>, …). Class constructors and coercions (<code><a href="../reference/adgeMatrix.html">adgeMatrix()</a></code>, <code><a href="../reference/adgCMatrix.html">adgCMatrix()</a></code>, <code><a href="../reference/as_adgeMatrix.html">as_adgeMatrix()</a></code>, <code><a href="../reference/kron_matrix.html">kron_matrix()</a></code>, <code><a href="../reference/resident_handle.html">resident_handle()</a></code>) and <code><a href="../reference/with_amatrix.html">with_amatrix()</a></code> keep their names. Attaching the package masks nothing from base R, the recommended packages, or packages such as ‘irlba’, ‘rsvd’ and ‘rlang’; <code>svd</code>, <code>norm</code>, <code>sweep</code>, <code>mean</code>, <code>which</code> and <code>isSymmetric</code> are exported only as standard generics whose default is the base function.</li>
 </ul></div>
 <div class="section level3">
 <h3 id="error-handling-and-diagnostics-0-1-0">Error handling and diagnostics<a class="anchor" aria-label="anchor" href="#error-handling-and-diagnostics-0-1-0"></a></h3>

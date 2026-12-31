@@ -7,16 +7,16 @@ through the amatrix backend when GPU acceleration is available.
 
 ``` r
 # S4 method for class 'adgeMatrix'
-rowSums(x, na.rm = FALSE, dims = 1L)
+rowSums(x, na.rm = FALSE, dims = 1L, ...)
 
 # S4 method for class 'adgeMatrix'
-colSums(x, na.rm = FALSE, dims = 1L)
+colSums(x, na.rm = FALSE, dims = 1L, ...)
 
 # S4 method for class 'adgeMatrix'
-rowMeans(x, na.rm = FALSE, dims = 1L)
+rowMeans(x, na.rm = FALSE, dims = 1L, ...)
 
 # S4 method for class 'adgeMatrix'
-colMeans(x, na.rm = FALSE, dims = 1L)
+colMeans(x, na.rm = FALSE, dims = 1L, ...)
 ```
 
 ## Arguments
@@ -32,6 +32,10 @@ colMeans(x, na.rm = FALSE, dims = 1L)
 - dims:
 
   Integer; dimensions to sum over (passed to the backend).
+
+- ...:
+
+  Additional Matrix arguments, including `sparseResult`.
 
 ## Value
 

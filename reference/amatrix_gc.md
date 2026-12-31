@@ -1,10 +1,11 @@
-# Free stale GPU residency entries and optionally flush the model cache
+# Free idle CPU buffers, stale GPU residency entries and optionally the model cache
 
-Scans the residency registry and removes entries whose backend no longer
-reports the associated device buffer as present. Such stale entries
-arise when a backend is unloaded or the device is reset between
-sessions. Optionally flushes all cached matrix factors (QR, Cholesky,
-SVD) from the session model cache.
+Releases idle CPU buffers and the last dense solve factorization without
+affecting live results. Scans the residency registry and removes entries
+whose backend no longer reports the associated device buffer as present.
+Such stale entries arise when a backend is unloaded or the device is
+reset between sessions. Optionally flushes all cached matrix factors
+(QR, Cholesky, SVD) from the session model cache.
 
 ## Usage
 

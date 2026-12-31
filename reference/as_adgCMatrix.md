@@ -41,7 +41,8 @@ as_adgCMatrix(
 
 - precision:
 
-  Single string; `"strict"` or `"fast"`.
+  Single string; `"strict"` (double precision) or `"fast"` (single
+  precision permitted).
 
 ## Value
 

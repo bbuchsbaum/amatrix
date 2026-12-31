@@ -3,8 +3,8 @@
 Bridge [`cov2cor()`](https://rdrr.io/r/stats/cor.html) through Matrix's
 covariance-to-correlation methods so standard workflows such as
 `cov2cor(crossprod(X))` keep working when
-[`crossprod()`](https://rdrr.io/r/base/crossprod.html) preserves an
-amatrix class.
+[`crossprod()`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+preserves an amatrix class.
 
 ## Usage
 

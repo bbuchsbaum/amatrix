@@ -6,10 +6,10 @@ R `matrix`, numeric vector, or array by materializing the host copy.
 ## Usage
 
 ``` r
-# S4 method for class 'adgeMatrix'
+# S3 method for class 'adgeMatrix'
 as.matrix(x, ...)
 
-# S3 method for class 'adgeMatrix'
+# S4 method for class 'adgeMatrix'
 as.matrix(x, ...)
 
 # S4 method for class 'adgCMatrix'
@@ -62,6 +62,14 @@ as.array(x, ...)
 
 A plain R `matrix`, numeric vector, or `array` containing the
 materialized host data.
+
+## Details
+
+For a large dense result,
+[`as.matrix()`](https://rdrr.io/r/base/matrix.html) finishes any pending
+download and can share the host values for reading. A request for
+writable storage gets a private copy. Editing the returned matrix leaves
+the original object unchanged.
 
 ## Examples
 

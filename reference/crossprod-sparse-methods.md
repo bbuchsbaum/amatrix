@@ -80,9 +80,9 @@ An `adgeMatrix` or `adgCMatrix` containing the result.
 sp <- as(matrix(c(1, 0, 0, 2, 1, 0), 3, 2), "dgCMatrix")
 A  <- adgCMatrix(sp)
 crossprod(A)
-#> An amatrix dense matrix [cpu|policy=auto|precision=strict]
-#> 2 x 2 Matrix of class "adgeMatrix"
-#>      [,1] [,2]
-#> [1,]    1    2
-#> [2,]    2    5
+#> An amatrix sparse matrix [cpu|policy=auto|precision=strict]
+#> 2 x 2 sparse Matrix of class "adgCMatrix"
+#>         
+#> [1,] 1 2
+#> [2,] 2 5
 ```

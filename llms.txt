@@ -8,7 +8,7 @@ many-response regression where factorization reuse matters.
 ## What problem does it solve?
 
 If your workflow already starts with matrices and ends in `%*%`,
-[`crossprod()`](https://rdrr.io/r/base/crossprod.html),
+[`crossprod()`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md),
 [`qr()`](https://rdrr.io/r/base/qr.html), or repeated least-squares
 fits, `amatrix` gives you:
 
@@ -16,7 +16,7 @@ fits, `amatrix` gives you:
 - predictable CPU fallback when no accelerator backend is available
 - optional fast backends such as MLX on Apple Silicon
 - shared-design workflows such as
-  [`many_lm()`](https://bbuchsbaum.github.io/amatrix/reference/many_lm.md)
+  [`am_many_lm()`](https://bbuchsbaum.github.io/amatrix/reference/am_many_lm.md)
 
 You do not need to adopt a new tensor framework or rewrite the analysis
 around a separate object model.
@@ -33,7 +33,7 @@ Y <- matrix(rnorm(120 * 8), nrow = 120, ncol = 8)
 
 # Safe default: strict CPU semantics
 X_am <- adgeMatrix(X)
-fit <- many_lm(X_am, Y, method = "qr", cache = TRUE,
+fit <- am_many_lm(X_am, Y, method = "qr", cache = TRUE,
                include_residuals = TRUE)
 
 dim(coef(fit))
@@ -46,8 +46,228 @@ the same and only the constructor metadata changes.
 ``` r
 
 X_fast <- adgeMatrix(X, mode = "fast")
-fit_fast <- many_lm(X_fast, Y, method = "qr", cache = TRUE)
+fit_fast <- am_many_lm(X_fast, Y, method = "qr", cache = TRUE)
 ```
+
+## Using existing Matrix code
+
+For common dense and sparse workflows, replace
+[`library(Matrix)`](https://codeberg.org/jaganmn/Matrix) with
+[`library(amatrix)`](https://bbuchsbaum.github.io/amatrix/). The package
+re-exports Matrix’s constructors, helpers, S4 classes and methods,
+including version-specific names such as `expand2` when available. Plain
+constructors preserve the original classes and continue to run Matrix
+code. Packages can use
+`importClassesFrom(amatrix, dgeMatrix, dgCMatrix)` in `NAMESPACE`. The
+[compatibility
+checks](https://bbuchsbaum.github.io/amatrix/planning_docs/quality-tracking.html#38-compatibility-checks)
+passed with 21 Matrix releases from 1.5-0 through 1.7-8 on Ubuntu, macOS
+and Windows.
+
+``` r
+
+library(amatrix)
+X <- sparseMatrix(i = c(1, 2, 3, 3), j = c(1, 2, 1, 2), x = c(1, 2, 3, 4))
+A <- crossprod(X) + Diagonal(ncol(X))
+solve(A, c(1, 2))
+rowSums(X, sparseResult = TRUE)
+```
+
+### Accelerate a calculation and keep Matrix classes
+
+Put the calculation, including its loops, in one
+[`with_amatrix()`](https://bbuchsbaum.github.io/amatrix/reference/with_amatrix.md)
+block. With `keep_classes = TRUE` the inputs and intermediate results
+keep their ordinary Matrix classes. The default session precision is
+strict double. Add `precision = "fast"` to allow float32 on an available
+accelerator. The planner chooses a device for each eligible operation,
+accounting for input size and transfer costs. Small operations usually
+stay on the CPU. On Apple Silicon with the native MLX and Metal add-ons
+installed, the same block can use MLX for a large dense product and
+Metal for a wide sparse product. There is no need to set a backend on
+either operand. Leaving the block restores the previous session
+precision.
+
+``` r
+
+library(amatrix)
+X <- Matrix(matrix(rnorm(2048 * 2048), 2048), sparse = FALSE)
+Y <- Matrix(matrix(rnorm(2048 * 1024), 2048), sparse = FALSE)
+result <- with_amatrix(keep_classes = TRUE, precision = "fast", code = {
+  P <- X %*% Y
+  stopifnot(is(P, "dgeMatrix"))
+  list(totals = rowSums(P), gram = crossprod(P))
+})
+```
+
+An unread dense result can go straight into another operation on the
+same GPU. For example, MLX can reuse `P` for the sums and the
+cross-product. R still sees an ordinary double vector in `P@x`. Reading
+the values, editing the data or changing its shape can require a
+transfer. Set `options(amatrix.defer_host = FALSE)` to request eager
+downloads.
+
+Unqualified calls inside the block can use accelerated products,
+arithmetic, sums, means, transposes, diagonal and column extraction,
+solves and QR helpers. Other classes and arguments use the installed
+Matrix methods. For example, `Matrix::crossprod(P)` explicitly requests
+Matrix’s own generic. Assignments stay local. Functions defined outside
+the block keep their own lexical scope. A dense solve can cache its
+factors privately, so code that inspects `X@factors` can see a
+difference.
+
+This also works if you already wrapped an input or saved a factor.
+Inside a class-preserving block, unqualified
+[`qr()`](https://rdrr.io/r/base/qr.html),
+[`lu()`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md),
+[`chol()`](https://rdrr.io/r/base/chol.html),
+[`Cholesky()`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md),
+[`BunchKaufman()`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+and
+[`Schur()`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+use the classes returned by your installed Matrix version. For example,
+the following code uses an existing QR factor and checks the class of a
+fresh one.
+
+``` r
+
+A <- Matrix(matrix(c(4, 1, 2, 3), 2L), sparse = FALSE)
+x <- adgeMatrix(A, mode = "exact")
+fit <- am_qr(x)
+out <- with_amatrix(keep_classes = TRUE, code = list(qr(x), qr.R(fit)))
+stopifnot(identical(class(out[[1L]]), class(Matrix::qr(A))),
+          identical(out[[2L]], Matrix::qr.R(Matrix::qr(A))))
+```
+
+Use finite entries for packed symmetric matrices. Inside a
+`keep_classes = TRUE` block, the default
+[`BunchKaufman()`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+method rejects non-finite entries before they reach LAPACK. Some builds
+can crash on a NaN pivot. Calling
+[`Matrix::BunchKaufman()`](https://rdrr.io/pkg/Matrix/man/BunchKaufman-methods.html)
+directly bypasses this check.
+
+For repeated calls, define the function inside the block once. Its
+unqualified operators keep using the block’s settings when you call it
+later. The function accepts ordinary Matrix objects.
+
+``` r
+
+multiply <- with_amatrix(keep_classes = TRUE, code = function(a, b) a %*% b)
+A <- Matrix(matrix(c(1, 2, 3, 4), 2L), sparse = FALSE)
+stopifnot(identical(multiply(A, A), A %*% A))
+```
+
+### Work with amatrix objects
+
+Use `wrap = TRUE` to inspect device residency and retain explicit
+control over individual objects.
+
+``` r
+
+library(amatrix)
+result <- with_amatrix(precision = "fast", wrap = TRUE, code = {
+  X <- Matrix(matrix(rnorm(2048 * 2048), 2048), sparse = FALSE)
+  crossprod(X)
+})
+amatrix_residency_info(result)
+```
+
+Inside this block, unqualified calls to `Matrix`, `sparseMatrix`,
+`rsparsematrix`, `bandSparse` and `bdiag` wrap general double dense and
+compressed-column results. Assignments stay local. Structured matrices
+and explicit calls such as
+[`Matrix::Matrix()`](https://rdrr.io/pkg/Matrix/man/Matrix.html) keep
+their original classes.
+
+For existing inputs, give the block their names. It wraps each numeric
+base matrix, `dgeMatrix` or `dgCMatrix` once. The original variables
+stay unchanged.
+
+``` r
+
+X <- matrix(rnorm(2048 * 2048), 2048)
+Y <- Matrix::Matrix(matrix(rnorm(2048 * 512), 2048), sparse = FALSE)
+run <- with_amatrix(precision = "fast", wrap = c("X", "Y"), code = {
+  plan <- amatrix_backend_plan(X, "matmul", Y)
+  list(backend = plan$chosen, product = X %*% Y)
+})
+run$backend
+as.matrix(run$product)[1:3, 1:3]
+```
+
+Previously wrapped objects keep their policy and precision. For a
+wrapper that outlives the block, use `as_adgCMatrix(X)` or
+`as_adgeMatrix(X)`. Put the block around the whole calculation,
+including any loops. Local versions of `%*%`, `crossprod`, `tcrossprod`,
+row and column sums and means save repeated method lookup on eligible
+inputs. Other arguments and classes go through the original generic.
+Functions defined outside the block keep their own lexical scope.
+
+The package still depends on Matrix. See
+[`help("matrix-exports")`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+for the re-exported functions. A wrapped dense cross-product returns an
+`adgeMatrix`, while Matrix can return a symmetric `dpoMatrix`. A wrapped
+QR returns an `amQR`. On CPU, large self-products can use the upper
+triangle until an operation needs the full matrix. Sparse pairs stay
+compressed. Use
+[`amatrix_materialize_host()`](https://bbuchsbaum.github.io/amatrix/reference/amatrix_materialize_host.md)
+to get a regular `dgeMatrix` or `dgCMatrix` from a wrapped matrix. The
+same function returns `qr` or `sparseQR` for an `amQR`, a `denseLU` for
+an `amLU`, and Matrix’s upper triangular factor for an `amChol`.
+
+### Performance against Matrix
+
+On an Apple M3 Max with R 4.5.1, Matrix 1.7-3 and Apple Accelerate,
+amatrix won all 28 cases in the [original
+benchmark](https://bbuchsbaum.github.io/amatrix/planning_docs/benchmarks/matrix-original-20261229.csv)
+across six fresh processes, with a median speedup of 1.75×. The closest
+result was a 512 × 512 dense product at 1.004×.
+
+All six paths also won the original 28 cases in a paired comparison. The
+table includes 70 additional cases at sizes 1, 2, 4, 8 and 16. Each
+entry gives wins and median speedup across the 98 cases.
+
+| How the expression ran | Strict double | Automatic, float32 allowed |
+|----|---:|---:|
+| Ordinary Matrix classes inside one block | 98/98, 3.19× | 98/98, 2.84× |
+| Wrapped objects inside one block | 98/98, 2.53× | 98/98, 2.23× |
+| Wrapped objects using S4 directly | 90/98, 1.71× | 88/98, 1.51× |
+
+Direct S4 tied or lost on some tiny dense row sums and column means.
+[Hosted CPU
+checks](https://bbuchsbaum.github.io/amatrix/planning_docs/benchmarks/matrix-hosted-timings-20261229.csv)
+with Matrix 1.7-8 on Ubuntu, macOS and Windows also found 98/98 wins for
+both kinds of block. Direct S4 won 90/98 on each system.
+
+The [paired
+measurements](https://bbuchsbaum.github.io/amatrix/planning_docs/benchmarks/matrix-core-20261229.csv)
+use preconstructed objects after first dispatch and exclude block entry.
+[Including
+setup](https://bbuchsbaum.github.io/amatrix/planning_docs/benchmarks/matrix-blocks-20261229.csv),
+Matrix was faster for a single 4 × 4 product. At eight products inside
+one class-preserving block, amatrix was 1.41× faster. With the function
+[defined
+once](https://bbuchsbaum.github.io/amatrix/planning_docs/benchmarks/matrix-prepared-20261229.csv),
+one product took 1.23 µs against 2.99 µs for Matrix.
+
+[Automatic
+routing](https://bbuchsbaum.github.io/amatrix/planning_docs/benchmarks/matrix-routing-20261229.csv)
+won 78/78 comparisons that included reading the full result on the host.
+The CPU handled 26, MLX handled 44 and Metal handled eight. A separate
+slot-read test won 71/78. Results depend on the machine, BLAS, access
+pattern and transfer costs.
+
+To compare preconstructed inputs on your machine, install the package
+and run `Rscript tools/benchmark-matrix-core.R --paired --tiny` with the
+optional `bench` package installed. Add `--keep-classes` for the
+ordinary Matrix block or `--scoped` for the wrapped block. Add `--auto`
+to permit float32. Save the CSV output and run
+`Rscript tools/summarize-matrix-core.R --tiny --require-faster run.csv`
+to flag any case where Matrix ties or wins. See the [measured timings
+and
+limits](https://bbuchsbaum.github.io/amatrix/planning_docs/quality-tracking.html#36-cpu-comparison-with-matrix)
+for the test conditions and the separate GPU comparison.
 
 ## How does backend selection work?
 
@@ -64,43 +284,80 @@ amatrix_explain(X_am, "qr")
 
 If no accelerator backend is available, the same code still runs on CPU.
 
-For library code, the default per-object path is to wrap at the boundary
-with `mode = "fast"` and then keep the rest of the code generic:
+Use `with_amatrix(precision = "fast", wrap = TRUE, code = {...})` for a
+single calculation or call
+[`amatrix_use_gpu()`](https://bbuchsbaum.github.io/amatrix/reference/amatrix_use_gpu.md)
+once for new wrapped objects throughout a session. On Apple Silicon with
+MLX and Metal installed, MLX can run dense products and Metal can handle
+a sparse operand on either side of `%*%`,
+[`crossprod()`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+or
+[`tcrossprod()`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md).
+If amatrix selected MLX automatically, it only considers Metal once the
+sparse input has at least 500,000 stored entries. The dense block needs
+at least 64 columns after transposition, or 512 rows for a dense left
+operand. The final choice depends on the dimensions, transfer costs and
+any local calibration. An explicit backend, a disabled driver or a live
+device binding takes priority. Call
+[`amatrix_backend_plan()`](https://bbuchsbaum.github.io/amatrix/reference/amatrix_backend_plan.md)
+on wrapped inputs before the operation, as in the named-input example.
+Use
+[`amatrix_residency_info()`](https://bbuchsbaum.github.io/amatrix/reference/amatrix_residency_info.md)
+on the wrapped result to inspect its current device binding.
+
+MLX and Metal can keep intermediate results on device until R reads the
+values. `options(amatrix.defer_host = FALSE)` requests eager downloads.
+After an in-place write through a resident handle, read the updated
+object with [`as.matrix()`](https://rdrr.io/r/base/matrix.html) or
+[`amatrix_materialize_host()`](https://bbuchsbaum.github.io/amatrix/reference/amatrix_materialize_host.md).
+A raw slot can still contain the previous host data.
+
+For dense products and Gram matrices, amatrix uses the optimized BLAS
+linked to R when it recognizes one. On reference BLAS builds, finite
+double products with all dimensions at least 32 use a blocked CPU
+kernel. If R uses an optimized library under a generic filename, set
+`options(amatrix.host_blas = "optimized")` to keep using it.
+
+On Apple Silicon, x86-64 Linux and x86-64 Windows, CPU kernels can reuse
+up to 64 MiB of idle output storage after garbage collection. Check
+`amatrix_memory_stats()$cpu_workspace`, release idle storage with
+[`amatrix_gc()`](https://bbuchsbaum.github.io/amatrix/reference/amatrix_gc.md),
+or disable reuse with `options(amatrix.cpu_workspace_mb = 0)`. On Apple
+Silicon, arithmetic starts using multiple workers at smaller sizes when
+the result needs fresh storage.
+
+The CPU backend can divide larger sparse-by-dense products among up to
+six workers. It uses system dispatch on macOS and OpenMP when available
+elsewhere. Set `options(amatrix.cpu_threads = 1L)` to run amatrix’s CPU
+kernels serially. This leaves BLAS and GPU settings unchanged. Use
+`Rscript tools/benchmark-matrix-mixed.R` to compare both operand orders
+with Matrix, or add `--edges` to check narrow and partial groups of
+columns.
+
+For library code, set `mode = "fast"` at the boundary and keep the
+calculation generic. Here every column of `responses` has the same
+design matrix.
 
 ``` r
 
-X_am <- as_adgeMatrix(X, mode = "fast")
-fit <- many_lm(X_am, Y, method = "qr", cache = TRUE)
+design <- matrix(rnorm(120 * 6), 120)
+responses <- matrix(rnorm(120 * 8), 120)
+X_am <- as_adgeMatrix(design, mode = "fast")
+fit <- am_many_lm(X_am, responses, method = "qr", cache = TRUE)
 ```
 
-That asks `amatrix` to prefer an available fast-capable accelerator
-automatically and otherwise fall back to CPU. You do not need to
-hardcode `"mlx"` or set session-global defaults first.
-
-If a caller wants to flip defaults for one local block instead of one
-object, use
-[`with_amatrix()`](https://bbuchsbaum.github.io/amatrix/reference/with_amatrix.md):
+The equivalent choice for a local block is `precision = "fast"`.
 
 ``` r
 
-with_amatrix(policy = "auto", precision = "fast", {
-  X_am <- as_adgeMatrix(X)
-  fit <- many_lm(X_am, Y, method = "qr", cache = TRUE)
+fit <- with_amatrix(policy = "auto", precision = "fast", code = {
+  X_am <- as_adgeMatrix(design)
+  am_many_lm(X_am, responses, method = "qr", cache = TRUE)
 })
 ```
 
-Persistent session setters such as
-[`amatrix_set_default_policy()`](https://bbuchsbaum.github.io/amatrix/reference/amatrix_set_default_policy.md)
-and
-[`amatrix_set_default_precision()`](https://bbuchsbaum.github.io/amatrix/reference/amatrix_set_default_precision.md)
-are still available for power users who genuinely want session-wide
-behavior, for example from `.Rprofile`.
-
-For especially hot repeated paths, you can still bind resident storage
-explicitly with
-[`amatrix_bind_resident()`](https://bbuchsbaum.github.io/amatrix/reference/amatrix_bind_resident.md),
-but that should be an optimization step rather than the default
-package-author workflow.
+For explicit control over the lifetime of device buffers, see
+[`amatrix_bind_resident()`](https://bbuchsbaum.github.io/amatrix/reference/amatrix_bind_resident.md).
 
 If you maintain a package and want a complete worked example of this
 adoption path, see
@@ -111,12 +368,32 @@ in this repo: logistic regression via IRLS whose hot kernels are
 [`stats::glm.fit()`](https://rdrr.io/r/stats/glm.html) and benchmarked
 with `logit_demo_benchmark()`.
 
+## Which hardware is supported?
+
+- **CPU** supplies the double-precision reference and is always
+  available.
+- **Apple Silicon** can use `amatrix.mlx` automatically for eligible
+  fast-precision operations. Add `amatrix.metal` for sparse products.
+- **OpenCL and ArrayFire** require a compatible runtime and backend. Use
+  [`amatrix_use_gpu()`](https://bbuchsbaum.github.io/amatrix/reference/amatrix_use_gpu.md)
+  to enable one for the session. The timing data here cover Apple
+  hardware. Other GPU configurations are experimental.
+
+If you maintain a package, see the *Using amatrix in Your Own Package*
+article
+([`vignette("package-authors", package = "amatrix")`](https://bbuchsbaum.github.io/amatrix/articles/package-authors.md))
+for the adoption pattern, imports, precision choices and how to test
+without a GPU.
+
 ## When is it worth using?
 
 - one design matrix and many response columns
 - repeated fits where QR or other factors can be reused
 - workflows that need Matrix-compatible objects instead of a separate
   tensor API
+- iterative algorithms that keep their data on the device (the recorded
+  benchmarks show the largest gains there; a single moderate-size dense
+  product is often no faster than a tuned CPU BLAS)
 - Apple Silicon systems where MLX can accelerate the hot path
 
 ## Modes
@@ -125,44 +402,43 @@ with `logit_demo_benchmark()`.
   CPU-only machines.
 - `adgeMatrix(x, mode = "exact")` pins execution to strict CPU
   semantics.
-- `adgeMatrix(x, mode = "fast")` requests reduced-precision execution
-  and prefers an available fast-capable accelerator automatically, with
-  CPU fallback when none is available.
+- `adgeMatrix(x, mode = "fast")` (also spelled `mode = "float32"`)
+  permits single precision. A supported GPU can compute in float32. The
+  CPU fallback stays in double precision. Check accuracy on your data
+  before enabling fast precision for a whole analysis.
 
 ## Backend tiers
 
-amatrix makes explicit support claims per backend. Tier labels track
-what the quality gates have actually proven on the current release, not
-aspiration.
-
-| Tier | Backend(s) | What it means |
+| Tier | Backend | Behavior |
 |----|----|----|
-| **Authoritative** | `cpu` | Reference of record for correctness. Always available. CPU failures are stop-ship. |
-| **Supported** | `mlx` (Apple Silicon) | Default Apple Silicon fast path when installed and healthy. Conformance-green on dense/model workloads. |
-| **Explicit probe** | `arrayfire`, `opencl`, `metal` | Installed and loadable, but enabled only on explicit request — one call: [`amatrix_use_gpu()`](https://bbuchsbaum.github.io/amatrix/reference/amatrix_use_gpu.md). Supported surface is backend-specific and evidence-backed. |
-| **Experimental** | other registered backends | Limited or local-only coverage. Health probe may route away silently. Not a general beta fast-path claim. |
+| Authoritative | `cpu` | Double-precision reference for the conformance tests. |
+| Provisional | `mlx` | First choice on Apple Silicon for eligible fast work. |
+| Experimental | `metal` | Can run eligible sparse products automatically alongside MLX. Call `amatrix_use_gpu("metal")` to select Metal directly. |
+| Provisional | `arrayfire` | Explicit probe. ArrayFire defaults to its CPU runtime on Apple Silicon. |
+| Experimental | `opencl` | Use `amatrix_use_gpu("opencl")` to request activation. Coverage depends on the device and driver. |
+| Experimental | Other registered backends | Check support and accuracy before use. |
 
-Each tier is backed by the cross-backend conformance suite
-(`devtools::test()`) and the benchmark regression gate: a backend earns
-“Supported” only once it is conformance-green on the dense and model
-workloads and holds the speed contract against the CPU baseline. At
-runtime, the tier claim plus the current health state from the first-use
-canary probe is available via:
-
-``` r
-
-amatrix_backend_status()
-```
-
-Optional backends ship as separate packages: `amatrix.mlx`,
-`amatrix.arrayfire`, `amatrix.opencl`, `amatrix.metal`. Install only the
-ones you need — the core package works on pure CPU with no accelerator
-dependencies.
+Inspect availability and health for the current session with
+[`amatrix_backend_status()`](https://bbuchsbaum.github.io/amatrix/reference/amatrix_backend_status.md).
 
 ## Installation
 
-Core `amatrix` is CPU-only and has no accelerator dependencies. Install
-it from the `bbuchsbaum` R-universe:
+The core package requires R 4.3 or later and Matrix. To use the
+implementation described here, install from this checkout in a shell
+with the R build tools available. The last two commands are optional on
+Apple Silicon and require the prerequisites below.
+
+``` sh
+R CMD INSTALL .
+R CMD INSTALL backends/amatrix.mlx
+R CMD INSTALL backends/amatrix.metal
+```
+
+For the packaged version, use the `bbuchsbaum` R-universe. Its build may
+differ from this branch. Keep the core and its backends at the same
+version: amatrix refuses a backend built for another one, and
+[`amatrix_gpu_status()`](https://bbuchsbaum.github.io/amatrix/reference/amatrix_gpu_status.md)
+prints the command that updates it.
 
 ``` r
 
@@ -172,69 +448,66 @@ install.packages(
 )
 ```
 
-GPU execution comes from optional sister packages — install the one that
-matches your platform from the same repository:
+GPU execution comes from optional add-ons. On Apple Silicon you can
+install both the dense and sparse backends.
 
 ``` r
 
-# Apple Silicon GPU via MLX
 install.packages(
-  "amatrix.mlx",
+  c("amatrix.mlx", "amatrix.metal"),
   repos = c("https://bbuchsbaum.r-universe.dev", "https://cloud.r-project.org")
 )
 ```
 
 | Backend package | Platform | System prerequisite |
 |:---|:---|:---|
-| `amatrix.mlx` | macOS arm64 (Apple Silicon) | Homebrew `mlx-c`, or `MLX_C_PREFIX`; builds a mock bridge without it |
+| `amatrix.mlx` | macOS 14+ on Apple Silicon | None. The package contains MLX (a download of about 40 MB). |
 | `amatrix.metal` | macOS | Xcode Command Line Tools |
 | `amatrix.arrayfire` | any OS with ArrayFire \>= 3.8 | ArrayFire runtime (on arm64 macOS it pins to the CPU runtime by default) |
-| `amatrix.opencl` | unix with OpenCL + CLBlast | OpenCL driver and CLBlast; enable with [`amatrix_use_gpu()`](https://bbuchsbaum.github.io/amatrix/reference/amatrix_use_gpu.md) |
+| `amatrix.opencl` | unix with OpenCL + CLBlast | OpenCL driver and CLBlast. Enable with [`amatrix_use_gpu()`](https://bbuchsbaum.github.io/amatrix/reference/amatrix_use_gpu.md). |
 
-Install only the backends you need; the core package works on pure CPU
-without any of them.
+## Automatic GPU selection
 
-## GPU in one line
-
-On **Apple Silicon** the GPU is zero-config: install `amatrix.mlx` and
-MLX probing is on by default in every launch mode. The first operation
-that needs the GPU probes it in a disposable child process and routes
-eligible work to MLX automatically — there is nothing to call.
+On Apple Silicon, install `amatrix.mlx` with its native library and
+allow float32 using `precision = "fast"` inside a block or
+`mode = "fast"` on an object. On first use amatrix can probe MLX in a
+separate process. If MLX is the automatic choice, eligible sparse
+products can also use an installed `amatrix.metal` backend. Specifying a
+backend explicitly prevents this automatic switch.
 
 ``` r
 
 library(amatrix)
-#> amatrix GPU backends: mlx ready (activates on first use). See amatrix_gpu_status().
-
 X <- adgeMatrix(matrix(rnorm(4096 * 4096), 4096), mode = "fast")
-Z <- X %*% X   # runs on the GPU
+Z <- X %*% X
+amatrix_residency_info(Z)
 ```
 
-**Everywhere else** (OpenCL, ArrayFire, Metal) the backends are opt-in,
-so turn one on with a single call that enables, health-checks, and
-adopts the best installed backend:
+To enable GPU use across the session, call
+[`amatrix_use_gpu()`](https://bbuchsbaum.github.io/amatrix/reference/amatrix_use_gpu.md)
+once. This also lets you opt into backends such as OpenCL. On success
+the call sets the session precision to `"fast"`. Pass a backend name
+only if you want to set a specific policy.
 
 ``` r
 
 amatrix_use_gpu()
-#> amatrix: GPU enabled - opencl backend (float32 'fast' precision, ~1e-4 vs
-#> float64; 'strict' float64 stays on CPU). amatrix_gpu_status() for details.
+amatrix_gpu_status()
 ```
 
-To see why you are (or are not) on the GPU, call
-[`amatrix_gpu_status()`](https://bbuchsbaum.github.io/amatrix/reference/amatrix_gpu_status.md).
-GPU work runs in float32 (`mode = "fast"`, conformance tolerance
-~`1e-4`); strict float64 always stays on the CPU. See the [GPU
-article](https://bbuchsbaum.github.io/amatrix/articles/gpu.html) for the
-full story.
+Strict double precision stays on the CPU. Tests compare float32 results
+at a tolerance of `1e-4`. Performance and accuracy depend on the
+workload. See the [GPU
+article](https://bbuchsbaum.github.io/amatrix/articles/gpu.html) for
+backend setup and the [routing
+checks](https://bbuchsbaum.github.io/amatrix/planning_docs/quality-tracking.html#37-automatic-gpu-routing-and-host-reads)
+for device traces and measurements.
 
 ## CPU-only / quiet startup
 
-The default policy is already CPU-first, and attaching the package does
-no GPU probing — the one-line note is purely informational, printed only
-when an optional backend package is installed. If you want it quiet (for
-example on a shared CPU-only machine, or in scripts and reports), pick
-the level that suits you:
+The default policy is `"auto"` and the default precision is `"strict"`.
+Attaching the package checks for installed add-ons without probing
+devices. You can control the startup message and backend discovery.
 
 - **Suppress the note for one call:**
   `suppressPackageStartupMessages(library(amatrix))` — always works, no
@@ -274,7 +547,7 @@ Key help pages:
 
 - [`?adgeMatrix`](https://bbuchsbaum.github.io/amatrix/reference/adgeMatrix.md)
   for matrix constructors
-- [`?many_lm`](https://bbuchsbaum.github.io/amatrix/reference/many_lm.md)
+- [`?am_many_lm`](https://bbuchsbaum.github.io/amatrix/reference/am_many_lm.md)
   for the flagship shared-design regression path
 - [`?amatrix_backend_status`](https://bbuchsbaum.github.io/amatrix/reference/amatrix_backend_status.md)
   for backend availability and health
@@ -293,13 +566,28 @@ Key help pages:
   : Virtual base class for backend-aware matrices
 - [`aTransposeView-class`](https://bbuchsbaum.github.io/amatrix/reference/aTransposeView-class.md)
   : Lazy transpose view of an adgeMatrix
-- [`addmm()`](https://bbuchsbaum.github.io/amatrix/reference/addmm.md) :
-  Scaled matrix multiply with optional bias: alpha\*(A%\*%B) + beta\*C
 - [`adgCMatrix-class`](https://bbuchsbaum.github.io/amatrix/reference/adgCMatrix-class.md)
   : Sparse column-compressed matrix with backend-dispatch metadata
 - [`adgCMatrix()`](https://bbuchsbaum.github.io/amatrix/reference/adgCMatrix.md)
   : Create a backend-aware sparse matrix
 - [`adgeMatrix-class`](https://bbuchsbaum.github.io/amatrix/reference/adgeMatrix-class.md)
+  [`forceSymmetric,adgeMatrix,missing-method`](https://bbuchsbaum.github.io/amatrix/reference/adgeMatrix-class.md)
+  [`forceSymmetric,adgeMatrix,character-method`](https://bbuchsbaum.github.io/amatrix/reference/adgeMatrix-class.md)
+  [`symmpart,adgeMatrix-method`](https://bbuchsbaum.github.io/amatrix/reference/adgeMatrix-class.md)
+  [`skewpart,adgeMatrix-method`](https://bbuchsbaum.github.io/amatrix/reference/adgeMatrix-class.md)
+  [`pack,adgeMatrix-method`](https://bbuchsbaum.github.io/amatrix/reference/adgeMatrix-class.md)
+  [`band,adgeMatrix-method`](https://bbuchsbaum.github.io/amatrix/reference/adgeMatrix-class.md)
+  [`triu,adgeMatrix-method`](https://bbuchsbaum.github.io/amatrix/reference/adgeMatrix-class.md)
+  [`tril,adgeMatrix-method`](https://bbuchsbaum.github.io/amatrix/reference/adgeMatrix-class.md)
+  [`isDiagonal,adgeMatrix-method`](https://bbuchsbaum.github.io/amatrix/reference/adgeMatrix-class.md)
+  [`isTriangular,adgeMatrix-method`](https://bbuchsbaum.github.io/amatrix/reference/adgeMatrix-class.md)
+  [`rcond,adgeMatrix,character-method`](https://bbuchsbaum.github.io/amatrix/reference/adgeMatrix-class.md)
+  [`expm,adgeMatrix-method`](https://bbuchsbaum.github.io/amatrix/reference/adgeMatrix-class.md)
+  [`chol2inv,adgeMatrix-method`](https://bbuchsbaum.github.io/amatrix/reference/adgeMatrix-class.md)
+  [`lu,adgeMatrix-method`](https://bbuchsbaum.github.io/amatrix/reference/adgeMatrix-class.md)
+  [`Schur,adgeMatrix-method`](https://bbuchsbaum.github.io/amatrix/reference/adgeMatrix-class.md)
+  [`Schur,adgeMatrix,logical-method`](https://bbuchsbaum.github.io/amatrix/reference/adgeMatrix-class.md)
+  [`Schur,adgeMatrix,missing-method`](https://bbuchsbaum.github.io/amatrix/reference/adgeMatrix-class.md)
   : Dense general matrix with backend-dispatch metadata
 - [`adgeMatrix()`](https://bbuchsbaum.github.io/amatrix/reference/adgeMatrix.md)
   : Create a backend-aware dense matrix
@@ -313,23 +601,267 @@ Key help pages:
   : LU factorization result for general square matrices
 - [`amSVD-class`](https://bbuchsbaum.github.io/amatrix/reference/amSVD-class.md)
   : Truncated SVD factorization result
+- [`am_addmm()`](https://bbuchsbaum.github.io/amatrix/reference/am_addmm.md)
+  : Scaled matrix multiply with optional bias: alpha\*(A%\*%B) + beta\*C
 - [`am_rowargmax()`](https://bbuchsbaum.github.io/amatrix/reference/am_argreduce.md)
   [`am_rowargmin()`](https://bbuchsbaum.github.io/amatrix/reference/am_argreduce.md)
   [`am_colargmax()`](https://bbuchsbaum.github.io/amatrix/reference/am_argreduce.md)
   [`am_colargmin()`](https://bbuchsbaum.github.io/amatrix/reference/am_argreduce.md)
   : Row and column argmax/argmin
+- [`am_array_lm()`](https://bbuchsbaum.github.io/amatrix/reference/am_array_lm.md)
+  : Fit linear models with array-shaped response
+- [`am_batch_chol()`](https://bbuchsbaum.github.io/amatrix/reference/am_batch_chol.md)
+  : Batch Cholesky factorization
+- [`am_batch_crossprod()`](https://bbuchsbaum.github.io/amatrix/reference/am_batch_crossprod.md)
+  : Batch crossproduct
+- [`am_batch_solve()`](https://bbuchsbaum.github.io/amatrix/reference/am_batch_solve.md)
+  : Batch triangular solve
+- [`am_block_lanczos()`](https://bbuchsbaum.github.io/amatrix/reference/am_block_lanczos.md)
+  [`am_block_svd()`](https://bbuchsbaum.github.io/amatrix/reference/am_block_lanczos.md)
+  : Block Lanczos SVD via block Krylov iteration
+- [`am_chol_diag()`](https://bbuchsbaum.github.io/amatrix/reference/am_chol_diag.md)
+  : Extract the diagonal of a Cholesky factor
+- [`am_chol_factor()`](https://bbuchsbaum.github.io/amatrix/reference/am_chol_factor.md)
+  : Compute the Cholesky factorization of an adgeMatrix
+- [`am_chol_logdet()`](https://bbuchsbaum.github.io/amatrix/reference/am_chol_logdet.md)
+  : Log-determinant from a Cholesky factor
+- [`am_chol_solve()`](https://bbuchsbaum.github.io/amatrix/reference/am_chol_solve.md)
+  : Solve a linear system using a Cholesky factor
+- [`am_chol_solve_batches()`](https://bbuchsbaum.github.io/amatrix/reference/am_chol_solve_batches.md)
+  : Solve many right-hand-side batches with one Cholesky factor
+- [`am_correlation()`](https://bbuchsbaum.github.io/amatrix/reference/am_correlation.md)
+  : Compute a correlation matrix
+- [`am_covariance()`](https://bbuchsbaum.github.io/amatrix/reference/am_covariance.md)
+  : Backend-dispatched covariance matrix
+- [`am_crossprod_add_diag()`](https://bbuchsbaum.github.io/amatrix/reference/am_crossprod_add_diag.md)
+  : Cross-product plus diagonal perturbation
+- [`am_crossprod_weighted()`](https://bbuchsbaum.github.io/amatrix/reference/am_crossprod_weighted.md)
+  : Weighted cross-product X'WX
+- [`am_dist_matrix()`](https://bbuchsbaum.github.io/amatrix/reference/am_dist_matrix.md)
+  : GPU-accelerated pairwise distance matrix
+- [`am_dot()`](https://bbuchsbaum.github.io/amatrix/reference/am_dot.md)
+  : Inner product of two vectors or matrices
+- [`am_eigh()`](https://bbuchsbaum.github.io/amatrix/reference/am_eigh.md)
+  : Symmetric eigendecomposition
+- [`am_ewise()`](https://bbuchsbaum.github.io/amatrix/reference/am_ewise.md)
+  : Element-wise operations
 - [`am_ewise_inplace()`](https://bbuchsbaum.github.io/amatrix/reference/am_ewise_inplace.md)
   : In-place elementwise operation on a resident handle
+- [`am_gemm()`](https://bbuchsbaum.github.io/amatrix/reference/am_gemm.md)
+  : Generalised matrix multiply (BLAS DGEMM interface)
 - [`am_irlba()`](https://bbuchsbaum.github.io/amatrix/reference/am_irlba.md)
   : GPU-accelerated truncated SVD via irlba
+- [`am_irlba_native()`](https://bbuchsbaum.github.io/amatrix/reference/am_irlba_native.md)
+  : GPU-native truncated SVD via Lanczos bidiagonalization
+- [`am_kernel_matrix()`](https://bbuchsbaum.github.io/amatrix/reference/am_kernel_matrix.md)
+  : GPU-accelerated pairwise kernel matrix
+- [`am_kron()`](https://bbuchsbaum.github.io/amatrix/reference/am_kron.md)
+  : Eager Kronecker product
+- [`am_lm_fit()`](https://bbuchsbaum.github.io/amatrix/reference/am_lm_fit.md)
+  : Fit a single linear model
+- [`am_lm_loo_cv()`](https://bbuchsbaum.github.io/amatrix/reference/am_lm_loo_cv.md)
+  : Leave-one-out cross-validation for linear models
+- [`am_lu_factor()`](https://bbuchsbaum.github.io/amatrix/reference/am_lu_factor.md)
+  : LU-factor a general square matrix
+- [`am_lu_solve()`](https://bbuchsbaum.github.io/amatrix/reference/am_lu_solve.md)
+  : Solve a linear system using an LU factor
+- [`am_many_lm()`](https://bbuchsbaum.github.io/amatrix/reference/am_many_lm.md)
+  : Fit multiple linear models against a shared design matrix
+- [`am_sqrtm()`](https://bbuchsbaum.github.io/amatrix/reference/am_matfun.md)
+  [`am_powm()`](https://bbuchsbaum.github.io/amatrix/reference/am_matfun.md)
+  [`am_logm()`](https://bbuchsbaum.github.io/amatrix/reference/am_matfun.md)
+  : Matrix functions via symmetric eigendecomposition
+- [`am_matmul()`](https://bbuchsbaum.github.io/amatrix/reference/am_matmul.md)
+  : Matrix multiplication
+- [`am_pairwise_sqdist_argmin()`](https://bbuchsbaum.github.io/amatrix/reference/am_pairwise_sqdist_argmin.md)
+  : Nearest-centroid assignment via fused squared-distance computation
+- [`am_pca_coef()`](https://bbuchsbaum.github.io/amatrix/reference/am_pca_coef.md)
+  : Principal-component regression coefficients from a truncated SVD
 - [`am_qr()`](https://bbuchsbaum.github.io/amatrix/reference/am_qr.md) :
   QR decomposition of an amatrix object
+- [`am_qr_downdate()`](https://bbuchsbaum.github.io/amatrix/reference/am_qr_downdate.md)
+  : QR downdate after removing one row
+- [`am_qr_info()`](https://bbuchsbaum.github.io/amatrix/reference/am_qr_info.md)
+  : Inspect an amQR factorization object
+- [`am_quad_form()`](https://bbuchsbaum.github.io/amatrix/reference/am_quad_form.md)
+  : Evaluate a quadratic form using a Cholesky factor
+- [`am_rh_colSums()`](https://bbuchsbaum.github.io/amatrix/reference/am_rh_colSums.md)
+  : Column sums of a GPU-resident handle
+- [`am_rh_rowSums()`](https://bbuchsbaum.github.io/amatrix/reference/am_rh_rowSums.md)
+  : Row sums of a GPU-resident handle
+- [`am_ridge_fit()`](https://bbuchsbaum.github.io/amatrix/reference/am_ridge_fit.md)
+  : Fit a single ridge regression model
+- [`am_ridge_path()`](https://bbuchsbaum.github.io/amatrix/reference/am_ridge_path.md)
+  : Compute a ridge regression solution path
+- [`am_rowmeans()`](https://bbuchsbaum.github.io/amatrix/reference/am_rowmeans.md)
+  [`am_colmeans()`](https://bbuchsbaum.github.io/amatrix/reference/am_rowmeans.md)
+  : Row and column means
+- [`am_rowscale()`](https://bbuchsbaum.github.io/amatrix/reference/am_rowscale.md)
+  [`am_colscale()`](https://bbuchsbaum.github.io/amatrix/reference/am_rowscale.md)
+  : Row and column diagonal scaling
+- [`am_rowsums()`](https://bbuchsbaum.github.io/amatrix/reference/am_rowsums.md)
+  [`am_colsums()`](https://bbuchsbaum.github.io/amatrix/reference/am_rowsums.md)
+  : Row and column sums
+- [`am_rsvd()`](https://bbuchsbaum.github.io/amatrix/reference/am_rsvd.md)
+  : GPU-native randomized SVD (Halko et al. 2011)
 - [`am_scatter_mean()`](https://bbuchsbaum.github.io/amatrix/reference/am_scatter_mean.md)
   : Scatter mean by group labels
+- [`am_segment_mean()`](https://bbuchsbaum.github.io/amatrix/reference/am_segment_mean.md)
+  : Segment mean by group labels
+- [`am_segment_sum()`](https://bbuchsbaum.github.io/amatrix/reference/am_segment_sum.md)
+  : Segment sum by group labels
+- [`am_sinkhorn()`](https://bbuchsbaum.github.io/amatrix/reference/am_sinkhorn.md)
+  : Doubly-stochastic scaling via Sinkhorn-Knopp iterations
+- [`am_solve_triangular()`](https://bbuchsbaum.github.io/amatrix/reference/am_solve_triangular.md)
+  : Solve a triangular linear system
+- [`am_svd_factor()`](https://bbuchsbaum.github.io/amatrix/reference/am_svd_factor.md)
+  : Compute a truncated SVD of an aMatrix
+- [`am_svd_project()`](https://bbuchsbaum.github.io/amatrix/reference/am_svd_project.md)
+  : Project new data onto SVD left singular vectors
+- [`am_svd_reconstruct()`](https://bbuchsbaum.github.io/amatrix/reference/am_svd_reconstruct.md)
+  : Reconstruct data from SVD coordinates
 - [`am_sweep()`](https://bbuchsbaum.github.io/amatrix/reference/am_sweep.md)
   : Backend-dispatched sweep
 - [`am_sweep_inplace()`](https://bbuchsbaum.github.io/amatrix/reference/am_sweep_inplace.md)
   : In-place broadcast sweep on a resident handle
+- [`am_sym()`](https://bbuchsbaum.github.io/amatrix/reference/am_sym.md)
+  : Symmetrise a matrix
+- [`am_tcrossprod_weighted()`](https://bbuchsbaum.github.io/amatrix/reference/am_tcrossprod_weighted.md)
+  : Row-weighted outer cross-product
+- [`am_trace()`](https://bbuchsbaum.github.io/amatrix/reference/am_trace.md)
+  : Matrix trace
+- [`am_trace_estim()`](https://bbuchsbaum.github.io/amatrix/reference/am_trace_estim.md)
+  : Stochastic trace estimator (Hutchinson)
+- [`am_wls_fit()`](https://bbuchsbaum.github.io/amatrix/reference/am_wls_fit.md)
+  : Fit a weighted least squares model
+- [`am_woodbury_logdet()`](https://bbuchsbaum.github.io/amatrix/reference/am_woodbury_logdet.md)
+  : Log-determinant via the Woodbury matrix determinant lemma
+- [`am_woodbury_solve()`](https://bbuchsbaum.github.io/amatrix/reference/am_woodbury_solve.md)
+  : Solve a linear system using the Woodbury matrix identity
+- [`am_xty_weighted()`](https://bbuchsbaum.github.io/amatrix/reference/am_xty_weighted.md)
+  : Weighted cross-product X'Wy
+- [`amatrix-binding`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-binding.md)
+  [`cbind2,adgeMatrix,integer-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-binding.md)
+  [`cbind2,adgeMatrix,logical-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-binding.md)
+  [`cbind2,adgeMatrix,matrix-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-binding.md)
+  [`cbind2,adgeMatrix,Matrix-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-binding.md)
+  [`cbind2,adgeMatrix,numeric-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-binding.md)
+  [`cbind2,aMatrix,aMatrix-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-binding.md)
+  [`cbind2,aMatrix,ANY-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-binding.md)
+  [`cbind2,ANY,aMatrix-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-binding.md)
+  [`cbind2,integer,adgeMatrix-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-binding.md)
+  [`cbind2,logical,adgeMatrix-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-binding.md)
+  [`cbind2,matrix,adgeMatrix-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-binding.md)
+  [`cbind2,Matrix,adgeMatrix-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-binding.md)
+  [`cbind2,matrix,aMatrix-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-binding.md)
+  [`cbind2,Matrix,aMatrix-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-binding.md)
+  [`cbind2,numeric,adgeMatrix-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-binding.md)
+  [`rbind2,adgeMatrix,integer-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-binding.md)
+  [`rbind2,adgeMatrix,logical-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-binding.md)
+  [`rbind2,adgeMatrix,matrix-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-binding.md)
+  [`rbind2,adgeMatrix,Matrix-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-binding.md)
+  [`rbind2,adgeMatrix,numeric-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-binding.md)
+  [`rbind2,aMatrix,aMatrix-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-binding.md)
+  [`rbind2,aMatrix,ANY-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-binding.md)
+  [`rbind2,ANY,aMatrix-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-binding.md)
+  [`rbind2,integer,adgeMatrix-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-binding.md)
+  [`rbind2,logical,adgeMatrix-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-binding.md)
+  [`rbind2,matrix,adgeMatrix-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-binding.md)
+  [`rbind2,Matrix,adgeMatrix-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-binding.md)
+  [`rbind2,matrix,aMatrix-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-binding.md)
+  [`rbind2,Matrix,aMatrix-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-binding.md)
+  [`rbind2,numeric,adgeMatrix-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-binding.md)
+  : Combine wrapped matrices by rows or columns
+- [`amatrix-coercion`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-coercion.md)
+  [`coerce,adgCMatrix,adgeMatrix-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-coercion.md)
+  [`coerce,adgCMatrix,dgCMatrix-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-coercion.md)
+  [`coerce,adgeMatrix,adgCMatrix-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-coercion.md)
+  [`coerce,adgeMatrix,dgeMatrix-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-coercion.md)
+  [`coerce,adlgCMatrix,lgCMatrix-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-coercion.md)
+  [`coerce,adlgeMatrix,lgeMatrix-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-coercion.md)
+  [`coerce,aTransposeView,adgeMatrix-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-coercion.md)
+  [`coerce,dgCMatrix,adgCMatrix-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-coercion.md)
+  [`coerce,dgCMatrix,adgeMatrix-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-coercion.md)
+  [`coerce,dgeMatrix,adgCMatrix-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-coercion.md)
+  [`coerce,dgeMatrix,adgeMatrix-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-coercion.md)
+  [`coerce,lgCMatrix,adlgCMatrix-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-coercion.md)
+  [`coerce,lgeMatrix,adlgeMatrix-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-coercion.md)
+  [`coerce,matrix,adgCMatrix-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-coercion.md)
+  [`coerce,matrix,adgeMatrix-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-coercion.md)
+  [`coerce,matrix,adlgCMatrix-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-coercion.md)
+  [`coerce,matrix,adlgeMatrix-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-coercion.md)
+  : Convert between wrapped and ordinary Matrix classes
+- [`amatrix-display`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-display.md)
+  [`show,adgCMatrix-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-display.md)
+  [`show,adgeMatrix-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-display.md)
+  [`show,adlgCMatrix-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-display.md)
+  [`show,adlgeMatrix-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-display.md)
+  [`show,amChol-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-display.md)
+  [`show,amLU-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-display.md)
+  [`show,amSVD-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-display.md)
+  [`show,aTransposeView-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-display.md)
+  [`show,KronMatrix-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-display.md)
+  : Display wrapped matrices, views and factorizations
+- [`amatrix-operators`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-operators.md)
+  [`Arith,adgCMatrix,missing-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-operators.md)
+  [`Arith,adgeMatrix,missing-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-operators.md)
+  [`diag<-,adgCMatrix-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-operators.md)
+  [`diag<-,adgeMatrix-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-operators.md)
+  [`Logic,adlgCMatrix,adlgCMatrix-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-operators.md)
+  [`Logic,adlgCMatrix,adlgeMatrix-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-operators.md)
+  [`Logic,adlgeMatrix,adlgCMatrix-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-operators.md)
+  [`Logic,adlgeMatrix,adlgeMatrix-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-operators.md)
+  [`Math,adgCMatrix-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-operators.md)
+  [`Math,adgeMatrix-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-operators.md)
+  [`Math,aTransposeView-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-operators.md)
+  [`Math2,adgCMatrix-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-operators.md)
+  [`Math2,adgeMatrix-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-operators.md)
+  [`Math2,aTransposeView-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-operators.md)
+  [`Ops,adgCMatrix,adgCMatrix-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-operators.md)
+  [`Ops,adgCMatrix,adgeMatrix-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-operators.md)
+  [`Ops,adgCMatrix,ANY-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-operators.md)
+  [`Ops,adgCMatrix,dgCMatrix-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-operators.md)
+  [`Ops,adgCMatrix,integer-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-operators.md)
+  [`Ops,adgCMatrix,logical-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-operators.md)
+  [`Ops,adgCMatrix,matrix-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-operators.md)
+  [`Ops,adgCMatrix,Matrix-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-operators.md)
+  [`Ops,adgCMatrix,numeric-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-operators.md)
+  [`Ops,adgeMatrix,adgCMatrix-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-operators.md)
+  [`Ops,adgeMatrix,adgeMatrix-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-operators.md)
+  [`Ops,adgeMatrix,ANY-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-operators.md)
+  [`Ops,adgeMatrix,dgeMatrix-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-operators.md)
+  [`Ops,adgeMatrix,integer-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-operators.md)
+  [`Ops,adgeMatrix,logical-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-operators.md)
+  [`Ops,adgeMatrix,matrix-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-operators.md)
+  [`Ops,adgeMatrix,Matrix-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-operators.md)
+  [`Ops,adgeMatrix,numeric-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-operators.md)
+  [`Ops,adlgCMatrix,adlgCMatrix-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-operators.md)
+  [`Ops,adlgCMatrix,ANY-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-operators.md)
+  [`Ops,adlgCMatrix,missing-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-operators.md)
+  [`Ops,adlgeMatrix,adlgeMatrix-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-operators.md)
+  [`Ops,adlgeMatrix,ANY-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-operators.md)
+  [`Ops,adlgeMatrix,missing-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-operators.md)
+  [`Ops,ANY,adgCMatrix-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-operators.md)
+  [`Ops,ANY,adgeMatrix-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-operators.md)
+  [`Ops,ANY,adlgCMatrix-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-operators.md)
+  [`Ops,ANY,adlgeMatrix-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-operators.md)
+  [`Ops,ANY,aTransposeView-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-operators.md)
+  [`Ops,aTransposeView,ANY-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-operators.md)
+  [`Ops,aTransposeView,missing-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-operators.md)
+  [`Ops,dgCMatrix,adgCMatrix-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-operators.md)
+  [`Ops,dgeMatrix,adgeMatrix-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-operators.md)
+  [`Ops,integer,adgCMatrix-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-operators.md)
+  [`Ops,integer,adgeMatrix-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-operators.md)
+  [`Ops,logical,adgCMatrix-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-operators.md)
+  [`Ops,logical,adgeMatrix-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-operators.md)
+  [`Ops,matrix,adgCMatrix-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-operators.md)
+  [`Ops,Matrix,adgCMatrix-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-operators.md)
+  [`Ops,matrix,adgeMatrix-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-operators.md)
+  [`Ops,Matrix,adgeMatrix-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-operators.md)
+  [`Ops,numeric,adgCMatrix-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-operators.md)
+  [`Ops,numeric,adgeMatrix-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-operators.md)
+  [`Summary,aTransposeView-method`](https://bbuchsbaum.github.io/amatrix/reference/amatrix-operators.md)
+  : Element-wise operations and diagonal replacement
 - [`amatrix_backend_capabilities()`](https://bbuchsbaum.github.io/amatrix/reference/amatrix_backend_capabilities.md)
   : Query the capabilities of a registered backend
 - [`amatrix_backend_features()`](https://bbuchsbaum.github.io/amatrix/reference/amatrix_backend_features.md)
@@ -374,14 +906,16 @@ Key help pages:
 - [`amatrix_fallback_log_reset()`](https://bbuchsbaum.github.io/amatrix/reference/amatrix_fallback_log_reset.md)
   : Clear the amatrix backend fallback log
 - [`amatrix_gc()`](https://bbuchsbaum.github.io/amatrix/reference/amatrix_gc.md)
-  : Free stale GPU residency entries and optionally flush the model
-  cache
+  : Free idle CPU buffers, stale GPU residency entries and optionally
+  the model cache
 - [`amatrix_gpu_status()`](https://bbuchsbaum.github.io/amatrix/reference/amatrix_gpu_status.md)
   : GPU backend status: why am I (not) on the GPU?
+- [`amatrix_has_accelerator()`](https://bbuchsbaum.github.io/amatrix/reference/amatrix_has_accelerator.md)
+  : Is an accelerator backend usable in this session?
 - [`amatrix_materialize_host()`](https://bbuchsbaum.github.io/amatrix/reference/amatrix_materialize_host.md)
   : Force materialization of an aMatrix to a host Matrix object
 - [`amatrix_memory_stats()`](https://bbuchsbaum.github.io/amatrix/reference/amatrix_memory_stats.md)
-  : Report GPU residency and model cache usage
+  : Report GPU residency, CPU workspace and model cache usage
 - [`amatrix_prepare_operands()`](https://bbuchsbaum.github.io/amatrix/reference/amatrix_prepare_operands.md)
   : Prepare operands for a repeated matrix product
 - [`amatrix_register_backend()`](https://bbuchsbaum.github.io/amatrix/reference/amatrix_register_backend.md)
@@ -396,12 +930,16 @@ Key help pages:
   : Set the session-level default dispatch policy
 - [`amatrix_set_default_precision()`](https://bbuchsbaum.github.io/amatrix/reference/amatrix_set_default_precision.md)
   : Set the session-level default precision mode
+- [`amatrix_skip_if_no_accelerator()`](https://bbuchsbaum.github.io/amatrix/reference/amatrix_skip_if_no_accelerator.md)
+  : Skip a test when no accelerator backend is usable
+- [`amatrix_test_backend()`](https://bbuchsbaum.github.io/amatrix/reference/amatrix_test_backend.md)
+  : A stand-in backend for tests
 - [`amatrix_use_gpu()`](https://bbuchsbaum.github.io/amatrix/reference/amatrix_use_gpu.md)
   : Enable GPU acceleration for this session
 - [`amatrix_warm()`](https://bbuchsbaum.github.io/amatrix/reference/amatrix_warm.md)
   : Warm up GPU backends to eliminate cold-start latency
-- [`array_lm()`](https://bbuchsbaum.github.io/amatrix/reference/array_lm.md)
-  : Fit linear models with array-shaped response
+- [`amatrix_with_test_backend()`](https://bbuchsbaum.github.io/amatrix/reference/amatrix_with_test_backend.md)
+  : Run code with a test backend registered
 - [`as.matrix(`*`<amChol>`*`)`](https://bbuchsbaum.github.io/amatrix/reference/as.matrix.amChol.md)
   : Materialize the dense upper Cholesky factor of an amChol
 - [`as_adgCMatrix()`](https://bbuchsbaum.github.io/amatrix/reference/as_adgCMatrix.md)
@@ -410,29 +948,10 @@ Key help pages:
   : Coerce an object to adgeMatrix
 - [`as_adgeMatrix.resident_handle()`](https://bbuchsbaum.github.io/amatrix/reference/as_adgeMatrix.resident_handle.md)
   : Convert a resident handle back to an adgeMatrix
-- [`batch_chol()`](https://bbuchsbaum.github.io/amatrix/reference/batch_chol.md)
-  : Batch Cholesky factorization
-- [`batch_crossprod()`](https://bbuchsbaum.github.io/amatrix/reference/batch_crossprod.md)
-  : Batch crossproduct
-- [`batch_solve()`](https://bbuchsbaum.github.io/amatrix/reference/batch_solve.md)
-  : Batch triangular solve
-- [`block_lanczos()`](https://bbuchsbaum.github.io/amatrix/reference/block_lanczos.md)
-  [`block_svd()`](https://bbuchsbaum.github.io/amatrix/reference/block_lanczos.md)
-  : Block Lanczos SVD via block Krylov iteration
 - [`chol(`*`<adgeMatrix>`*`)`](https://bbuchsbaum.github.io/amatrix/reference/chol-methods.md)
   : Cholesky factorization for adgeMatrix
 - [`chol(`*`<adgCMatrix>`*`)`](https://bbuchsbaum.github.io/amatrix/reference/chol-sparse-methods.md)
   : Cholesky factorization for adgCMatrix
-- [`chol_diag()`](https://bbuchsbaum.github.io/amatrix/reference/chol_diag.md)
-  : Extract the diagonal of a Cholesky factor
-- [`chol_factor()`](https://bbuchsbaum.github.io/amatrix/reference/chol_factor.md)
-  : Compute the Cholesky factorization of an adgeMatrix
-- [`chol_logdet()`](https://bbuchsbaum.github.io/amatrix/reference/chol_logdet.md)
-  : Log-determinant from a Cholesky factor
-- [`chol_solve()`](https://bbuchsbaum.github.io/amatrix/reference/chol_solve.md)
-  : Solve a linear system using a Cholesky factor
-- [`chol_solve_batches()`](https://bbuchsbaum.github.io/amatrix/reference/chol_solve_batches.md)
-  : Solve many right-hand-side batches with one Cholesky factor
 - [`as.matrix(`*`<adgeMatrix>`*`)`](https://bbuchsbaum.github.io/amatrix/reference/coerce-methods.md)
   [`as.matrix(`*`<adgCMatrix>`*`)`](https://bbuchsbaum.github.io/amatrix/reference/coerce-methods.md)
   [`as.matrix(`*`<aTransposeView>`*`)`](https://bbuchsbaum.github.io/amatrix/reference/coerce-methods.md)
@@ -443,13 +962,9 @@ Key help pages:
   [`as.array(`*`<adgeMatrix>`*`)`](https://bbuchsbaum.github.io/amatrix/reference/coerce-methods.md)
   [`as.array(`*`<adgCMatrix>`*`)`](https://bbuchsbaum.github.io/amatrix/reference/coerce-methods.md)
   : Coerce amatrix objects to base R types
-- [`correlation()`](https://bbuchsbaum.github.io/amatrix/reference/correlation.md)
-  : Compute a correlation matrix
 - [`cov2cor(`*`<adgeMatrix>`*`)`](https://bbuchsbaum.github.io/amatrix/reference/cov2cor-methods.md)
   [`cov2cor(`*`<adgCMatrix>`*`)`](https://bbuchsbaum.github.io/amatrix/reference/cov2cor-methods.md)
   : Covariance-to-correlation methods for amatrix objects
-- [`covariance()`](https://bbuchsbaum.github.io/amatrix/reference/covariance.md)
-  : Backend-dispatched covariance matrix
 - [`crossprod(`*`<adgeMatrix>`*`,`*`<ANY>`*`)`](https://bbuchsbaum.github.io/amatrix/reference/crossprod-methods.md)
   [`crossprod(`*`<adgeMatrix>`*`,`*`<missing>`*`)`](https://bbuchsbaum.github.io/amatrix/reference/crossprod-methods.md)
   [`tcrossprod(`*`<adgeMatrix>`*`,`*`<ANY>`*`)`](https://bbuchsbaum.github.io/amatrix/reference/crossprod-methods.md)
@@ -472,30 +987,10 @@ Key help pages:
   [`tcrossprod(`*`<adgCMatrix>`*`,`*`<adgeMatrix>`*`)`](https://bbuchsbaum.github.io/amatrix/reference/crossprod-sparse-methods.md)
   [`tcrossprod(`*`<adgCMatrix>`*`,`*`<adgCMatrix>`*`)`](https://bbuchsbaum.github.io/amatrix/reference/crossprod-sparse-methods.md)
   : Cross-product methods for adgCMatrix
-- [`crossprod_add_diag()`](https://bbuchsbaum.github.io/amatrix/reference/crossprod_add_diag.md)
-  : Cross-product plus diagonal perturbation
-- [`crossprod_weighted()`](https://bbuchsbaum.github.io/amatrix/reference/crossprod_weighted.md)
-  : Weighted cross-product X'WX
-- [`dist_matrix()`](https://bbuchsbaum.github.io/amatrix/reference/dist_matrix.md)
-  : GPU-accelerated pairwise distance matrix
-- [`dot()`](https://bbuchsbaum.github.io/amatrix/reference/dot.md) :
-  Inner product of two vectors or matrices
 - [`eigen(`*`<adgeMatrix>`*`)`](https://bbuchsbaum.github.io/amatrix/reference/eigen-methods.md)
   : Eigendecomposition for adgeMatrix
 - [`eigen(`*`<adgCMatrix>`*`)`](https://bbuchsbaum.github.io/amatrix/reference/eigen-sparse-methods.md)
   : Eigendecomposition for adgCMatrix
-- [`eigh()`](https://bbuchsbaum.github.io/amatrix/reference/eigh.md) :
-  Symmetric eigendecomposition
-- [`ewise()`](https://bbuchsbaum.github.io/amatrix/reference/ewise.md) :
-  Element-wise operations
-- [`gemm()`](https://bbuchsbaum.github.io/amatrix/reference/gemm.md) :
-  Generalised matrix multiply (BLAS DGEMM interface)
-- [`irlba_native()`](https://bbuchsbaum.github.io/amatrix/reference/irlba_native.md)
-  : GPU-native truncated SVD via Lanczos bidiagonalization
-- [`kernel_matrix()`](https://bbuchsbaum.github.io/amatrix/reference/kernel_matrix.md)
-  : GPU-accelerated pairwise kernel matrix
-- [`kron()`](https://bbuchsbaum.github.io/amatrix/reference/kron.md) :
-  Eager Kronecker product
 - [`kron_matrix()`](https://bbuchsbaum.github.io/amatrix/reference/kron_matrix.md)
   : Construct a lazy Kronecker product
 - [`kronecker(`*`<adgeMatrix>`*`,`*`<adgeMatrix>`*`)`](https://bbuchsbaum.github.io/amatrix/reference/kronecker-methods.md)
@@ -507,22 +1002,6 @@ Key help pages:
   [`kronecker(`*`<adgCMatrix>`*`,`*`<matrix>`*`)`](https://bbuchsbaum.github.io/amatrix/reference/kronecker-methods.md)
   [`kronecker(`*`<matrix>`*`,`*`<adgCMatrix>`*`)`](https://bbuchsbaum.github.io/amatrix/reference/kronecker-methods.md)
   : Kronecker product of backend-aware matrices
-- [`lm_fit()`](https://bbuchsbaum.github.io/amatrix/reference/lm_fit.md)
-  : Fit a single linear model
-- [`lm_loo_cv()`](https://bbuchsbaum.github.io/amatrix/reference/lm_loo_cv.md)
-  : Leave-one-out cross-validation for linear models
-- [`lu_factor()`](https://bbuchsbaum.github.io/amatrix/reference/lu_factor.md)
-  : LU-factor a general square matrix
-- [`lu_solve()`](https://bbuchsbaum.github.io/amatrix/reference/lu_solve.md)
-  : Solve a linear system using an LU factor
-- [`many_lm()`](https://bbuchsbaum.github.io/amatrix/reference/many_lm.md)
-  : Fit multiple linear models against a shared design matrix
-- [`mat_sqrt()`](https://bbuchsbaum.github.io/amatrix/reference/mat_fun.md)
-  [`mat_pow()`](https://bbuchsbaum.github.io/amatrix/reference/mat_fun.md)
-  [`mat_log()`](https://bbuchsbaum.github.io/amatrix/reference/mat_fun.md)
-  : Matrix functions via symmetric eigendecomposition
-- [`mat_trace()`](https://bbuchsbaum.github.io/amatrix/reference/mat_trace.md)
-  : Matrix trace
 - [`` `%*%`( ``*`<adgeMatrix>`*`,`*`<matrix>`*`)`](https://bbuchsbaum.github.io/amatrix/reference/matmul-methods.md)
   [`` `%*%`( ``*`<adgeMatrix>`*`,`*`<Matrix>`*`)`](https://bbuchsbaum.github.io/amatrix/reference/matmul-methods.md)
   [`` `%*%`( ``*`<adgeMatrix>`*`,`*`<dgeMatrix>`*`)`](https://bbuchsbaum.github.io/amatrix/reference/matmul-methods.md)
@@ -539,28 +1018,299 @@ Key help pages:
   [`` `%*%`( ``*`<adgCMatrix>`*`,`*`<adgeMatrix>`*`)`](https://bbuchsbaum.github.io/amatrix/reference/matmul-sparse-methods.md)
   [`` `%*%`( ``*`<adgCMatrix>`*`,`*`<adgCMatrix>`*`)`](https://bbuchsbaum.github.io/amatrix/reference/matmul-sparse-methods.md)
   : Matrix multiplication for adgCMatrix
-- [`matmul()`](https://bbuchsbaum.github.io/amatrix/reference/matmul.md)
-  : Matrix multiplication
-- [`pairwise_sqdist_argmin()`](https://bbuchsbaum.github.io/amatrix/reference/pairwise_sqdist_argmin.md)
-  : Nearest-centroid assignment via fused squared-distance computation
-- [`pca_coef()`](https://bbuchsbaum.github.io/amatrix/reference/pca_coef.md)
-  : Principal-component regression coefficients from a truncated SVD
-- [`qr_downdate()`](https://bbuchsbaum.github.io/amatrix/reference/qr_downdate.md)
-  : QR downdate after removing one row
-- [`qr_info()`](https://bbuchsbaum.github.io/amatrix/reference/qr_info.md)
-  : Inspect an amQR factorization object
-- [`quad_form()`](https://bbuchsbaum.github.io/amatrix/reference/quad_form.md)
-  : Evaluate a quadratic form using a Cholesky factor
+- [`matrix-classes`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  [`BunchKaufman-class`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  [`BunchKaufmanFactorization-class`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  [`CHMfactor-class`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  [`CHMsimpl-class`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  [`CHMsuper-class`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  [`Cholesky-class`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  [`CholeskyFactorization-class`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  [`CsparseMatrix-class`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  [`LU-class`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  [`Matrix-class`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  [`MatrixFactorization-class`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  [`QR-class`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  [`RsparseMatrix-class`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  [`Schur-class`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  [`SchurFactorization-class`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  [`TsparseMatrix-class`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  [`abIndex-class`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  [`atomicVector-class`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  [`compMatrix-class`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  [`copMatrix-class`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  [`corMatrix-class`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  [`dCHMsimpl-class`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  [`dCHMsuper-class`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  [`dMatrix-class`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  [`ddenseMatrix-class`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  [`ddiMatrix-class`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  [`denseLU-class`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  [`denseMatrix-class`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  [`dgCMatrix-class`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  [`dgRMatrix-class`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  [`dgTMatrix-class`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  [`dgeMatrix-class`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  [`diagonalMatrix-class`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  [`dpoMatrix-class`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  [`dppMatrix-class`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  [`dsCMatrix-class`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  [`dsRMatrix-class`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  [`dsTMatrix-class`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  [`dspMatrix-class`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  [`dsparseMatrix-class`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  [`dsparseVector-class`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  [`dsyMatrix-class`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  [`dtCMatrix-class`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  [`dtRMatrix-class`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  [`dtTMatrix-class`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  [`dtpMatrix-class`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  [`dtrMatrix-class`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  [`generalMatrix-class`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  [`iMatrix-class`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  [`indMatrix-class`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  [`index-class`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  [`isparseVector-class`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  [`lMatrix-class`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  [`ldenseMatrix-class`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  [`ldiMatrix-class`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  [`lgCMatrix-class`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  [`lgRMatrix-class`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  [`lgTMatrix-class`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  [`lgeMatrix-class`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  [`lsCMatrix-class`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  [`lsRMatrix-class`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  [`lsTMatrix-class`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  [`lspMatrix-class`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  [`lsparseMatrix-class`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  [`lsparseVector-class`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  [`lsyMatrix-class`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  [`ltCMatrix-class`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  [`ltRMatrix-class`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  [`ltTMatrix-class`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  [`ltpMatrix-class`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  [`ltrMatrix-class`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  [`nCHMsimpl-class`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  [`nCHMsuper-class`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  [`nMatrix-class`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  [`ndenseMatrix-class`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  [`ndiMatrix-class`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  [`ngCMatrix-class`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  [`ngRMatrix-class`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  [`ngTMatrix-class`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  [`ngeMatrix-class`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  [`nsCMatrix-class`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  [`nsRMatrix-class`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  [`nsTMatrix-class`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  [`nspMatrix-class`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  [`nsparseMatrix-class`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  [`nsparseVector-class`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  [`nsyMatrix-class`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  [`ntCMatrix-class`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  [`ntRMatrix-class`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  [`ntTMatrix-class`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  [`ntpMatrix-class`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  [`ntrMatrix-class`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  [`number-class`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  [`pBunchKaufman-class`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  [`pCholesky-class`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  [`pMatrix-class`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  [`packedMatrix-class`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  [`pcorMatrix-class`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  [`replValue-class`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  [`rleDiff-class`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  [`sparseLU-class`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  [`sparseMatrix-class`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  [`sparseQR-class`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  [`sparseVector-class`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  [`symmetricMatrix-class`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  [`triangularMatrix-class`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  [`unpackedMatrix-class`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  [`xsparseVector-class`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  [`zMatrix-class`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  [`zsparseVector-class`](https://bbuchsbaum.github.io/amatrix/reference/matrix-classes.md)
+  : Matrix classes available to downstream packages
+- [`matrix-exports`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`det`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`all.equal`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`format`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`head`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`tail`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`image`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`print`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`toeplitz`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`unname`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`update`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`zapsmall`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`diag<-`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`qr.X`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`is.null.DN`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`c.sparseVector`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`uniqTsparse`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`cBind`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`rBind`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`Arith`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`Compare`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`Logic`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`Math`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`Math2`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`Ops`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`Summary`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`cbind2`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`rbind2`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`coerce`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`show`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`crossprod`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`tcrossprod`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`band`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`isDiagonal`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`isTriangular`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`pack`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`unpack`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`symmpart`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`skewpart`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`expand`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`expm`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`Schur`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`BunchKaufman`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`KhatriRao`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`fac2sparse`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`spMatrix`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`condest`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`qrR`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`updown`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`readHB`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`dmperm`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`diagN2U`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`diagU2N`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`isLDL`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`onenormest`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`Hilbert`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`rowScale`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`colScale`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`dimScale`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`fac2Sparse`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`facmul`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`mat2triplet`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`anyDuplicatedT`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`qr2rankMatrix`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`invPerm`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`MatrixClass`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`T2graph`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`graph2T`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`formatSparseM`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`formatSpMatrix`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`printSpMatrix`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`printSpMatrix2`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`abIseq`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`abIseq1`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`rep2abI`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`Matrix.Version`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`aggregateT`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`asUniqueT`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`isUniqueT`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`expand1`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`expand2`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`asPerm`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`invertPerm`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`isPerm`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`signPerm`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`..2dge`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`.C2nC`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`.CR2RC`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`.CR2T`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`.M2diag`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`.M2sym`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`.M2tri`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`.SuiteSparse_version`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`.T2CR`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`.T2Cmat`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`.asmatrix`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`.bdiag`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`.dense2g`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`.dense2kind`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`.dense2m`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`.dense2sparse`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`.dense2sy`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`.dense2v`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`.diag.dsC`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`.diag2dense`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`.diag2mat`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`.diag2sT`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`.diag2sparse`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`.diag2tT`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`.diagN2U`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`.diagU2N`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`.dsy2dsp`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`.dsy2mat`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`.dxC2mat`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`.formatSparseSimple`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`.m2dense`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`.m2dgC`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`.m2lgC`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`.m2ngC`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`.m2ngCn`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`.m2ngTn`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`.m2sparse`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`.n2dgT`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`.nC2d`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`.nC2l`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`.solve.dgC.chol`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`.solve.dgC.lu`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`.solve.dgC.qr`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`.sparse2dense`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`.sparse2g`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`.sparse2kind`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`.sparse2m`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`.sparse2v`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`.sparseDiagonal`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`.symDiagonal`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`.tCR2RC`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`.trDiagonal`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`.updateCHMfactor`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`.validateCsparse`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`.M2C`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`.M2R`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`.M2T`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`.M2gen`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`.M2kind`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`.M2m`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`.M2packed`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`.M2unpacked`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`.M2v`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`.ind2dense`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`.ind2sparse`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`.tCRT`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`.M2V`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`.m2V`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`summary`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`diff`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`rcond`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`chol2inv`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`drop`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`%&%`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`Matrix`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`sparseMatrix`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`Diagonal`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`bdiag`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`drop0`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`nnzero`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`rsparsematrix`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`sparseVector`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`bandSparse`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`sparse.model.matrix`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`forceSymmetric`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`tril`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`triu`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`rankMatrix`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`Cholesky`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`lu`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`nearPD`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`readMM`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  [`writeMM`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+  : Matrix constructors and utilities
 - [`resident_handle()`](https://bbuchsbaum.github.io/amatrix/reference/resident_handle.md)
   : Create a mutable GPU-resident handle
-- [`rh_colSums()`](https://bbuchsbaum.github.io/amatrix/reference/rh_colSums.md)
-  : Column sums of a GPU-resident handle
-- [`rh_rowSums()`](https://bbuchsbaum.github.io/amatrix/reference/rh_rowSums.md)
-  : Row sums of a GPU-resident handle
-- [`ridge_fit()`](https://bbuchsbaum.github.io/amatrix/reference/ridge_fit.md)
-  : Fit a single ridge regression model
-- [`ridge_path()`](https://bbuchsbaum.github.io/amatrix/reference/ridge_path.md)
-  : Compute a ridge regression solution path
 - [`rowSums(`*`<adgeMatrix>`*`)`](https://bbuchsbaum.github.io/amatrix/reference/rowcol-summary-methods.md)
   [`colSums(`*`<adgeMatrix>`*`)`](https://bbuchsbaum.github.io/amatrix/reference/rowcol-summary-methods.md)
   [`rowMeans(`*`<adgeMatrix>`*`)`](https://bbuchsbaum.github.io/amatrix/reference/rowcol-summary-methods.md)
@@ -571,57 +1321,22 @@ Key help pages:
   [`rowMeans(`*`<adgCMatrix>`*`)`](https://bbuchsbaum.github.io/amatrix/reference/rowcol-summary-sparse-methods.md)
   [`colMeans(`*`<adgCMatrix>`*`)`](https://bbuchsbaum.github.io/amatrix/reference/rowcol-summary-sparse-methods.md)
   : Row and column summary methods for adgCMatrix
-- [`rowmeans()`](https://bbuchsbaum.github.io/amatrix/reference/rowmeans.md)
-  [`colmeans()`](https://bbuchsbaum.github.io/amatrix/reference/rowmeans.md)
-  : Row and column means
-- [`rowscale()`](https://bbuchsbaum.github.io/amatrix/reference/rowscale.md)
-  [`colscale()`](https://bbuchsbaum.github.io/amatrix/reference/rowscale.md)
-  : Row and column diagonal scaling
-- [`rowsums()`](https://bbuchsbaum.github.io/amatrix/reference/rowsums.md)
-  [`colsums()`](https://bbuchsbaum.github.io/amatrix/reference/rowsums.md)
-  : Row and column sums
-- [`rsvd()`](https://bbuchsbaum.github.io/amatrix/reference/rsvd.md) :
-  GPU-native randomized SVD (Halko et al. 2011)
-- [`segment_mean()`](https://bbuchsbaum.github.io/amatrix/reference/segment_mean.md)
-  : Segment mean by group labels
-- [`segment_sum()`](https://bbuchsbaum.github.io/amatrix/reference/segment_sum.md)
-  : Segment sum by group labels
-- [`sinkhorn()`](https://bbuchsbaum.github.io/amatrix/reference/sinkhorn.md)
-  : Doubly-stochastic scaling via Sinkhorn-Knopp iterations
 - [`solve(`*`<adgeMatrix>`*`,`*`<missing>`*`)`](https://bbuchsbaum.github.io/amatrix/reference/solve-methods.md)
   [`solve(`*`<adgeMatrix>`*`,`*`<ANY>`*`)`](https://bbuchsbaum.github.io/amatrix/reference/solve-methods.md)
+  [`solve(`*`<adgeMatrix>`*`,`*`<numeric>`*`)`](https://bbuchsbaum.github.io/amatrix/reference/solve-methods.md)
+  [`solve(`*`<adgeMatrix>`*`,`*`<logical>`*`)`](https://bbuchsbaum.github.io/amatrix/reference/solve-methods.md)
+  [`solve(`*`<adgeMatrix>`*`,`*`<matrix>`*`)`](https://bbuchsbaum.github.io/amatrix/reference/solve-methods.md)
+  [`solve(`*`<adgeMatrix>`*`,`*`<Matrix>`*`)`](https://bbuchsbaum.github.io/amatrix/reference/solve-methods.md)
   : Solve a linear system for adgeMatrix
 - [`solve(`*`<adgCMatrix>`*`,`*`<missing>`*`)`](https://bbuchsbaum.github.io/amatrix/reference/solve-sparse-methods.md)
   [`solve(`*`<adgCMatrix>`*`,`*`<ANY>`*`)`](https://bbuchsbaum.github.io/amatrix/reference/solve-sparse-methods.md)
   : Solve a linear system for adgCMatrix
-- [`solve_triangular()`](https://bbuchsbaum.github.io/amatrix/reference/solve_triangular.md)
-  : Solve a triangular linear system
 - [`svd(`*`<adgeMatrix>`*`)`](https://bbuchsbaum.github.io/amatrix/reference/svd-methods.md)
   : Singular value decomposition for adgeMatrix
 - [`svd(`*`<adgCMatrix>`*`)`](https://bbuchsbaum.github.io/amatrix/reference/svd-sparse-methods.md)
   : Singular value decomposition for adgCMatrix
-- [`svd_factor()`](https://bbuchsbaum.github.io/amatrix/reference/svd_factor.md)
-  : Compute a truncated SVD of an aMatrix
-- [`svd_project()`](https://bbuchsbaum.github.io/amatrix/reference/svd_project.md)
-  : Project new data onto SVD left singular vectors
-- [`svd_reconstruct()`](https://bbuchsbaum.github.io/amatrix/reference/svd_reconstruct.md)
-  : Reconstruct data from SVD coordinates
-- [`sym()`](https://bbuchsbaum.github.io/amatrix/reference/sym.md) :
-  Symmetrise a matrix
-- [`tcrossprod_weighted()`](https://bbuchsbaum.github.io/amatrix/reference/tcrossprod_weighted.md)
-  : Row-weighted outer cross-product
-- [`trace_estim()`](https://bbuchsbaum.github.io/amatrix/reference/trace_estim.md)
-  : Stochastic trace estimator (Hutchinson)
 - [`with_amatrix()`](https://bbuchsbaum.github.io/amatrix/reference/with_amatrix.md)
   : Evaluate code with temporary amatrix defaults
-- [`wls_fit()`](https://bbuchsbaum.github.io/amatrix/reference/wls_fit.md)
-  : Fit a weighted least squares model
-- [`woodbury_logdet()`](https://bbuchsbaum.github.io/amatrix/reference/woodbury_logdet.md)
-  : Log-determinant via the Woodbury matrix determinant lemma
-- [`woodbury_solve()`](https://bbuchsbaum.github.io/amatrix/reference/woodbury_solve.md)
-  : Solve a linear system using the Woodbury matrix identity
-- [`xty_weighted()`](https://bbuchsbaum.github.io/amatrix/reference/xty_weighted.md)
-  : Weighted cross-product X'Wy
 
 # Articles
 
@@ -631,5 +1346,7 @@ Key help pages:
   amatrix](https://bbuchsbaum.github.io/amatrix/articles/amatrix.md):
 - [GPU Acceleration: Zero to First
   Matmul](https://bbuchsbaum.github.io/amatrix/articles/gpu.md):
+- [Using amatrix in Your Own
+  Package](https://bbuchsbaum.github.io/amatrix/articles/package-authors.md):
 - [When is amatrix
   fast?](https://bbuchsbaum.github.io/amatrix/articles/performance.md):

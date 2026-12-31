@@ -7,7 +7,7 @@
 
     <a class="navbar-brand me-2" href="../index.html">amatrix</a>
 
-    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">0.1.0</small>
+    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">0.2.0</small>
 
 
     <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbar" aria-controls="navbar" aria-expanded="false" aria-label="Toggle navigation">
@@ -20,6 +20,7 @@
 <li class="nav-item dropdown">
   <button class="nav-link dropdown-toggle" type="button" id="dropdown-articles" data-bs-toggle="dropdown" aria-expanded="false" aria-haspopup="true">Articles</button>
   <ul class="dropdown-menu" aria-labelledby="dropdown-articles"><li><a class="dropdown-item" href="../articles/gpu.html">GPU Acceleration: Zero to First Matmul</a></li>
+    <li><a class="dropdown-item" href="../articles/package-authors.html">Using amatrix in Your Own Package</a></li>
     <li><a class="dropdown-item" href="../articles/performance.html">When is amatrix fast?</a></li>
   </ul></li>
 <li class="nav-item"><a class="nav-link" href="../news/index.html">Changelog</a></li>
@@ -70,13 +71,6 @@
 
         <dt>
 
-          <code><a href="addmm.html">addmm()</a></code>
-
-        </dt>
-        <dd>Scaled matrix multiply with optional bias: alpha*(A%*%B) + beta*C</dd>
-
-        <dt>
-
           <code><a href="adgCMatrix-class.html">adgCMatrix-class</a></code>
 
         </dt>
@@ -91,7 +85,7 @@
 
         <dt>
 
-          <code><a href="adgeMatrix-class.html">adgeMatrix-class</a></code>
+          <code><a href="adgeMatrix-class.html">adgeMatrix-class</a></code> <code><a href="adgeMatrix-class.html">forceSymmetric,adgeMatrix,missing-method</a></code> <code><a href="adgeMatrix-class.html">forceSymmetric,adgeMatrix,character-method</a></code> <code><a href="adgeMatrix-class.html">symmpart,adgeMatrix-method</a></code> <code><a href="adgeMatrix-class.html">skewpart,adgeMatrix-method</a></code> <code><a href="adgeMatrix-class.html">pack,adgeMatrix-method</a></code> <code><a href="adgeMatrix-class.html">band,adgeMatrix-method</a></code> <code><a href="adgeMatrix-class.html">triu,adgeMatrix-method</a></code> <code><a href="adgeMatrix-class.html">tril,adgeMatrix-method</a></code> <code><a href="adgeMatrix-class.html">isDiagonal,adgeMatrix-method</a></code> <code><a href="adgeMatrix-class.html">isTriangular,adgeMatrix-method</a></code> <code><a href="adgeMatrix-class.html">rcond,adgeMatrix,character-method</a></code> <code><a href="adgeMatrix-class.html">expm,adgeMatrix-method</a></code> <code><a href="adgeMatrix-class.html">chol2inv,adgeMatrix-method</a></code> <code><a href="adgeMatrix-class.html">lu,adgeMatrix-method</a></code> <code><a href="adgeMatrix-class.html">Schur,adgeMatrix-method</a></code> <code><a href="adgeMatrix-class.html">Schur,adgeMatrix,logical-method</a></code> <code><a href="adgeMatrix-class.html">Schur,adgeMatrix,missing-method</a></code>
 
         </dt>
         <dd>Dense general matrix with backend-dispatch metadata</dd>
@@ -140,10 +134,143 @@
 
         <dt>
 
+          <code><a href="am_addmm.html">am_addmm()</a></code>
+
+        </dt>
+        <dd>Scaled matrix multiply with optional bias: alpha*(A%*%B) + beta*C</dd>
+
+        <dt>
+
           <code><a href="am_argreduce.html">am_rowargmax()</a></code> <code><a href="am_argreduce.html">am_rowargmin()</a></code> <code><a href="am_argreduce.html">am_colargmax()</a></code> <code><a href="am_argreduce.html">am_colargmin()</a></code>
 
         </dt>
         <dd>Row and column argmax/argmin</dd>
+
+        <dt>
+
+          <code><a href="am_array_lm.html">am_array_lm()</a></code>
+
+        </dt>
+        <dd>Fit linear models with array-shaped response</dd>
+
+        <dt>
+
+          <code><a href="am_batch_chol.html">am_batch_chol()</a></code>
+
+        </dt>
+        <dd>Batch Cholesky factorization</dd>
+
+        <dt>
+
+          <code><a href="am_batch_crossprod.html">am_batch_crossprod()</a></code>
+
+        </dt>
+        <dd>Batch crossproduct</dd>
+
+        <dt>
+
+          <code><a href="am_batch_solve.html">am_batch_solve()</a></code>
+
+        </dt>
+        <dd>Batch triangular solve</dd>
+
+        <dt>
+
+          <code><a href="am_block_lanczos.html">am_block_lanczos()</a></code> <code><a href="am_block_lanczos.html">am_block_svd()</a></code>
+
+        </dt>
+        <dd>Block Lanczos SVD via block Krylov iteration</dd>
+
+        <dt>
+
+          <code><a href="am_chol_diag.html">am_chol_diag()</a></code>
+
+        </dt>
+        <dd>Extract the diagonal of a Cholesky factor</dd>
+
+        <dt>
+
+          <code><a href="am_chol_factor.html">am_chol_factor()</a></code>
+
+        </dt>
+        <dd>Compute the Cholesky factorization of an adgeMatrix</dd>
+
+        <dt>
+
+          <code><a href="am_chol_logdet.html">am_chol_logdet()</a></code>
+
+        </dt>
+        <dd>Log-determinant from a Cholesky factor</dd>
+
+        <dt>
+
+          <code><a href="am_chol_solve.html">am_chol_solve()</a></code>
+
+        </dt>
+        <dd>Solve a linear system using a Cholesky factor</dd>
+
+        <dt>
+
+          <code><a href="am_chol_solve_batches.html">am_chol_solve_batches()</a></code>
+
+        </dt>
+        <dd>Solve many right-hand-side batches with one Cholesky factor</dd>
+
+        <dt>
+
+          <code><a href="am_correlation.html">am_correlation()</a></code>
+
+        </dt>
+        <dd>Compute a correlation matrix</dd>
+
+        <dt>
+
+          <code><a href="am_covariance.html">am_covariance()</a></code>
+
+        </dt>
+        <dd>Backend-dispatched covariance matrix</dd>
+
+        <dt>
+
+          <code><a href="am_crossprod_add_diag.html">am_crossprod_add_diag()</a></code>
+
+        </dt>
+        <dd>Cross-product plus diagonal perturbation</dd>
+
+        <dt>
+
+          <code><a href="am_crossprod_weighted.html">am_crossprod_weighted()</a></code>
+
+        </dt>
+        <dd>Weighted cross-product X'WX</dd>
+
+        <dt>
+
+          <code><a href="am_dist_matrix.html">am_dist_matrix()</a></code>
+
+        </dt>
+        <dd>GPU-accelerated pairwise distance matrix</dd>
+
+        <dt>
+
+          <code><a href="am_dot.html">am_dot()</a></code>
+
+        </dt>
+        <dd>Inner product of two vectors or matrices</dd>
+
+        <dt>
+
+          <code><a href="am_eigh.html">am_eigh()</a></code>
+
+        </dt>
+        <dd>Symmetric eigendecomposition</dd>
+
+        <dt>
+
+          <code><a href="am_ewise.html">am_ewise()</a></code>
+
+        </dt>
+        <dd>Element-wise operations</dd>
 
         <dt>
 
@@ -154,10 +281,101 @@
 
         <dt>
 
+          <code><a href="am_gemm.html">am_gemm()</a></code>
+
+        </dt>
+        <dd>Generalised matrix multiply (BLAS DGEMM interface)</dd>
+
+        <dt>
+
           <code><a href="am_irlba.html">am_irlba()</a></code>
 
         </dt>
         <dd>GPU-accelerated truncated SVD via irlba</dd>
+
+        <dt>
+
+          <code><a href="am_irlba_native.html">am_irlba_native()</a></code>
+
+        </dt>
+        <dd>GPU-native truncated SVD via Lanczos bidiagonalization</dd>
+
+        <dt>
+
+          <code><a href="am_kernel_matrix.html">am_kernel_matrix()</a></code>
+
+        </dt>
+        <dd>GPU-accelerated pairwise kernel matrix</dd>
+
+        <dt>
+
+          <code><a href="am_kron.html">am_kron()</a></code>
+
+        </dt>
+        <dd>Eager Kronecker product</dd>
+
+        <dt>
+
+          <code><a href="am_lm_fit.html">am_lm_fit()</a></code>
+
+        </dt>
+        <dd>Fit a single linear model</dd>
+
+        <dt>
+
+          <code><a href="am_lm_loo_cv.html">am_lm_loo_cv()</a></code>
+
+        </dt>
+        <dd>Leave-one-out cross-validation for linear models</dd>
+
+        <dt>
+
+          <code><a href="am_lu_factor.html">am_lu_factor()</a></code>
+
+        </dt>
+        <dd>LU-factor a general square matrix</dd>
+
+        <dt>
+
+          <code><a href="am_lu_solve.html">am_lu_solve()</a></code>
+
+        </dt>
+        <dd>Solve a linear system using an LU factor</dd>
+
+        <dt>
+
+          <code><a href="am_many_lm.html">am_many_lm()</a></code>
+
+        </dt>
+        <dd>Fit multiple linear models against a shared design matrix</dd>
+
+        <dt>
+
+          <code><a href="am_matfun.html">am_sqrtm()</a></code> <code><a href="am_matfun.html">am_powm()</a></code> <code><a href="am_matfun.html">am_logm()</a></code>
+
+        </dt>
+        <dd>Matrix functions via symmetric eigendecomposition</dd>
+
+        <dt>
+
+          <code><a href="am_matmul.html">am_matmul()</a></code>
+
+        </dt>
+        <dd>Matrix multiplication</dd>
+
+        <dt>
+
+          <code><a href="am_pairwise_sqdist_argmin.html">am_pairwise_sqdist_argmin()</a></code>
+
+        </dt>
+        <dd>Nearest-centroid assignment via fused squared-distance computation</dd>
+
+        <dt>
+
+          <code><a href="am_pca_coef.html">am_pca_coef()</a></code>
+
+        </dt>
+        <dd>Principal-component regression coefficients from a truncated SVD</dd>
 
         <dt>
 
@@ -168,10 +386,136 @@
 
         <dt>
 
+          <code><a href="am_qr_downdate.html">am_qr_downdate()</a></code>
+
+        </dt>
+        <dd>QR downdate after removing one row</dd>
+
+        <dt>
+
+          <code><a href="am_qr_info.html">am_qr_info()</a></code>
+
+        </dt>
+        <dd>Inspect an amQR factorization object</dd>
+
+        <dt>
+
+          <code><a href="am_quad_form.html">am_quad_form()</a></code>
+
+        </dt>
+        <dd>Evaluate a quadratic form using a Cholesky factor</dd>
+
+        <dt>
+
+          <code><a href="am_rh_colSums.html">am_rh_colSums()</a></code>
+
+        </dt>
+        <dd>Column sums of a GPU-resident handle</dd>
+
+        <dt>
+
+          <code><a href="am_rh_rowSums.html">am_rh_rowSums()</a></code>
+
+        </dt>
+        <dd>Row sums of a GPU-resident handle</dd>
+
+        <dt>
+
+          <code><a href="am_ridge_fit.html">am_ridge_fit()</a></code>
+
+        </dt>
+        <dd>Fit a single ridge regression model</dd>
+
+        <dt>
+
+          <code><a href="am_ridge_path.html">am_ridge_path()</a></code>
+
+        </dt>
+        <dd>Compute a ridge regression solution path</dd>
+
+        <dt>
+
+          <code><a href="am_rowmeans.html">am_rowmeans()</a></code> <code><a href="am_rowmeans.html">am_colmeans()</a></code>
+
+        </dt>
+        <dd>Row and column means</dd>
+
+        <dt>
+
+          <code><a href="am_rowscale.html">am_rowscale()</a></code> <code><a href="am_rowscale.html">am_colscale()</a></code>
+
+        </dt>
+        <dd>Row and column diagonal scaling</dd>
+
+        <dt>
+
+          <code><a href="am_rowsums.html">am_rowsums()</a></code> <code><a href="am_rowsums.html">am_colsums()</a></code>
+
+        </dt>
+        <dd>Row and column sums</dd>
+
+        <dt>
+
+          <code><a href="am_rsvd.html">am_rsvd()</a></code>
+
+        </dt>
+        <dd>GPU-native randomized SVD (Halko et al. 2011)</dd>
+
+        <dt>
+
           <code><a href="am_scatter_mean.html">am_scatter_mean()</a></code>
 
         </dt>
         <dd>Scatter mean by group labels</dd>
+
+        <dt>
+
+          <code><a href="am_segment_mean.html">am_segment_mean()</a></code>
+
+        </dt>
+        <dd>Segment mean by group labels</dd>
+
+        <dt>
+
+          <code><a href="am_segment_sum.html">am_segment_sum()</a></code>
+
+        </dt>
+        <dd>Segment sum by group labels</dd>
+
+        <dt>
+
+          <code><a href="am_sinkhorn.html">am_sinkhorn()</a></code>
+
+        </dt>
+        <dd>Doubly-stochastic scaling via Sinkhorn-Knopp iterations</dd>
+
+        <dt>
+
+          <code><a href="am_solve_triangular.html">am_solve_triangular()</a></code>
+
+        </dt>
+        <dd>Solve a triangular linear system</dd>
+
+        <dt>
+
+          <code><a href="am_svd_factor.html">am_svd_factor()</a></code>
+
+        </dt>
+        <dd>Compute a truncated SVD of an aMatrix</dd>
+
+        <dt>
+
+          <code><a href="am_svd_project.html">am_svd_project()</a></code>
+
+        </dt>
+        <dd>Project new data onto SVD left singular vectors</dd>
+
+        <dt>
+
+          <code><a href="am_svd_reconstruct.html">am_svd_reconstruct()</a></code>
+
+        </dt>
+        <dd>Reconstruct data from SVD coordinates</dd>
 
         <dt>
 
@@ -186,6 +530,90 @@
 
         </dt>
         <dd>In-place broadcast sweep on a resident handle</dd>
+
+        <dt>
+
+          <code><a href="am_sym.html">am_sym()</a></code>
+
+        </dt>
+        <dd>Symmetrise a matrix</dd>
+
+        <dt>
+
+          <code><a href="am_tcrossprod_weighted.html">am_tcrossprod_weighted()</a></code>
+
+        </dt>
+        <dd>Row-weighted outer cross-product</dd>
+
+        <dt>
+
+          <code><a href="am_trace.html">am_trace()</a></code>
+
+        </dt>
+        <dd>Matrix trace</dd>
+
+        <dt>
+
+          <code><a href="am_trace_estim.html">am_trace_estim()</a></code>
+
+        </dt>
+        <dd>Stochastic trace estimator (Hutchinson)</dd>
+
+        <dt>
+
+          <code><a href="am_wls_fit.html">am_wls_fit()</a></code>
+
+        </dt>
+        <dd>Fit a weighted least squares model</dd>
+
+        <dt>
+
+          <code><a href="am_woodbury_logdet.html">am_woodbury_logdet()</a></code>
+
+        </dt>
+        <dd>Log-determinant via the Woodbury matrix determinant lemma</dd>
+
+        <dt>
+
+          <code><a href="am_woodbury_solve.html">am_woodbury_solve()</a></code>
+
+        </dt>
+        <dd>Solve a linear system using the Woodbury matrix identity</dd>
+
+        <dt>
+
+          <code><a href="am_xty_weighted.html">am_xty_weighted()</a></code>
+
+        </dt>
+        <dd>Weighted cross-product X'Wy</dd>
+
+        <dt>
+
+          <code><a href="amatrix-binding.html">amatrix-binding</a></code> <code><a href="amatrix-binding.html">cbind2,adgeMatrix,integer-method</a></code> <code><a href="amatrix-binding.html">cbind2,adgeMatrix,logical-method</a></code> <code><a href="amatrix-binding.html">cbind2,adgeMatrix,matrix-method</a></code> <code><a href="amatrix-binding.html">cbind2,adgeMatrix,Matrix-method</a></code> <code><a href="amatrix-binding.html">cbind2,adgeMatrix,numeric-method</a></code> <code><a href="amatrix-binding.html">cbind2,aMatrix,aMatrix-method</a></code> <code><a href="amatrix-binding.html">cbind2,aMatrix,ANY-method</a></code> <code><a href="amatrix-binding.html">cbind2,ANY,aMatrix-method</a></code> <code><a href="amatrix-binding.html">cbind2,integer,adgeMatrix-method</a></code> <code><a href="amatrix-binding.html">cbind2,logical,adgeMatrix-method</a></code> <code><a href="amatrix-binding.html">cbind2,matrix,adgeMatrix-method</a></code> <code><a href="amatrix-binding.html">cbind2,Matrix,adgeMatrix-method</a></code> <code><a href="amatrix-binding.html">cbind2,matrix,aMatrix-method</a></code> <code><a href="amatrix-binding.html">cbind2,Matrix,aMatrix-method</a></code> <code><a href="amatrix-binding.html">cbind2,numeric,adgeMatrix-method</a></code> <code><a href="amatrix-binding.html">rbind2,adgeMatrix,integer-method</a></code> <code><a href="amatrix-binding.html">rbind2,adgeMatrix,logical-method</a></code> <code><a href="amatrix-binding.html">rbind2,adgeMatrix,matrix-method</a></code> <code><a href="amatrix-binding.html">rbind2,adgeMatrix,Matrix-method</a></code> <code><a href="amatrix-binding.html">rbind2,adgeMatrix,numeric-method</a></code> <code><a href="amatrix-binding.html">rbind2,aMatrix,aMatrix-method</a></code> <code><a href="amatrix-binding.html">rbind2,aMatrix,ANY-method</a></code> <code><a href="amatrix-binding.html">rbind2,ANY,aMatrix-method</a></code> <code><a href="amatrix-binding.html">rbind2,integer,adgeMatrix-method</a></code> <code><a href="amatrix-binding.html">rbind2,logical,adgeMatrix-method</a></code> <code><a href="amatrix-binding.html">rbind2,matrix,adgeMatrix-method</a></code> <code><a href="amatrix-binding.html">rbind2,Matrix,adgeMatrix-method</a></code> <code><a href="amatrix-binding.html">rbind2,matrix,aMatrix-method</a></code> <code><a href="amatrix-binding.html">rbind2,Matrix,aMatrix-method</a></code> <code><a href="amatrix-binding.html">rbind2,numeric,adgeMatrix-method</a></code>
+
+        </dt>
+        <dd>Combine wrapped matrices by rows or columns</dd>
+
+        <dt>
+
+          <code><a href="amatrix-coercion.html">amatrix-coercion</a></code> <code><a href="amatrix-coercion.html">coerce,adgCMatrix,adgeMatrix-method</a></code> <code><a href="amatrix-coercion.html">coerce,adgCMatrix,dgCMatrix-method</a></code> <code><a href="amatrix-coercion.html">coerce,adgeMatrix,adgCMatrix-method</a></code> <code><a href="amatrix-coercion.html">coerce,adgeMatrix,dgeMatrix-method</a></code> <code><a href="amatrix-coercion.html">coerce,adlgCMatrix,lgCMatrix-method</a></code> <code><a href="amatrix-coercion.html">coerce,adlgeMatrix,lgeMatrix-method</a></code> <code><a href="amatrix-coercion.html">coerce,aTransposeView,adgeMatrix-method</a></code> <code><a href="amatrix-coercion.html">coerce,dgCMatrix,adgCMatrix-method</a></code> <code><a href="amatrix-coercion.html">coerce,dgCMatrix,adgeMatrix-method</a></code> <code><a href="amatrix-coercion.html">coerce,dgeMatrix,adgCMatrix-method</a></code> <code><a href="amatrix-coercion.html">coerce,dgeMatrix,adgeMatrix-method</a></code> <code><a href="amatrix-coercion.html">coerce,lgCMatrix,adlgCMatrix-method</a></code> <code><a href="amatrix-coercion.html">coerce,lgeMatrix,adlgeMatrix-method</a></code> <code><a href="amatrix-coercion.html">coerce,matrix,adgCMatrix-method</a></code> <code><a href="amatrix-coercion.html">coerce,matrix,adgeMatrix-method</a></code> <code><a href="amatrix-coercion.html">coerce,matrix,adlgCMatrix-method</a></code> <code><a href="amatrix-coercion.html">coerce,matrix,adlgeMatrix-method</a></code>
+
+        </dt>
+        <dd>Convert between wrapped and ordinary Matrix classes</dd>
+
+        <dt>
+
+          <code><a href="amatrix-display.html">amatrix-display</a></code> <code><a href="amatrix-display.html">show,adgCMatrix-method</a></code> <code><a href="amatrix-display.html">show,adgeMatrix-method</a></code> <code><a href="amatrix-display.html">show,adlgCMatrix-method</a></code> <code><a href="amatrix-display.html">show,adlgeMatrix-method</a></code> <code><a href="amatrix-display.html">show,amChol-method</a></code> <code><a href="amatrix-display.html">show,amLU-method</a></code> <code><a href="amatrix-display.html">show,amSVD-method</a></code> <code><a href="amatrix-display.html">show,aTransposeView-method</a></code> <code><a href="amatrix-display.html">show,KronMatrix-method</a></code>
+
+        </dt>
+        <dd>Display wrapped matrices, views and factorizations</dd>
+
+        <dt>
+
+          <code><a href="amatrix-operators.html">amatrix-operators</a></code> <code><a href="amatrix-operators.html">Arith,adgCMatrix,missing-method</a></code> <code><a href="amatrix-operators.html">Arith,adgeMatrix,missing-method</a></code> <code><a href="amatrix-operators.html">diag&lt;-,adgCMatrix-method</a></code> <code><a href="amatrix-operators.html">diag&lt;-,adgeMatrix-method</a></code> <code><a href="amatrix-operators.html">Logic,adlgCMatrix,adlgCMatrix-method</a></code> <code><a href="amatrix-operators.html">Logic,adlgCMatrix,adlgeMatrix-method</a></code> <code><a href="amatrix-operators.html">Logic,adlgeMatrix,adlgCMatrix-method</a></code> <code><a href="amatrix-operators.html">Logic,adlgeMatrix,adlgeMatrix-method</a></code> <code><a href="amatrix-operators.html">Math,adgCMatrix-method</a></code> <code><a href="amatrix-operators.html">Math,adgeMatrix-method</a></code> <code><a href="amatrix-operators.html">Math,aTransposeView-method</a></code> <code><a href="amatrix-operators.html">Math2,adgCMatrix-method</a></code> <code><a href="amatrix-operators.html">Math2,adgeMatrix-method</a></code> <code><a href="amatrix-operators.html">Math2,aTransposeView-method</a></code> <code><a href="amatrix-operators.html">Ops,adgCMatrix,adgCMatrix-method</a></code> <code><a href="amatrix-operators.html">Ops,adgCMatrix,adgeMatrix-method</a></code> <code><a href="amatrix-operators.html">Ops,adgCMatrix,ANY-method</a></code> <code><a href="amatrix-operators.html">Ops,adgCMatrix,dgCMatrix-method</a></code> <code><a href="amatrix-operators.html">Ops,adgCMatrix,integer-method</a></code> <code><a href="amatrix-operators.html">Ops,adgCMatrix,logical-method</a></code> <code><a href="amatrix-operators.html">Ops,adgCMatrix,matrix-method</a></code> <code><a href="amatrix-operators.html">Ops,adgCMatrix,Matrix-method</a></code> <code><a href="amatrix-operators.html">Ops,adgCMatrix,numeric-method</a></code> <code><a href="amatrix-operators.html">Ops,adgeMatrix,adgCMatrix-method</a></code> <code><a href="amatrix-operators.html">Ops,adgeMatrix,adgeMatrix-method</a></code> <code><a href="amatrix-operators.html">Ops,adgeMatrix,ANY-method</a></code> <code><a href="amatrix-operators.html">Ops,adgeMatrix,dgeMatrix-method</a></code> <code><a href="amatrix-operators.html">Ops,adgeMatrix,integer-method</a></code> <code><a href="amatrix-operators.html">Ops,adgeMatrix,logical-method</a></code> <code><a href="amatrix-operators.html">Ops,adgeMatrix,matrix-method</a></code> <code><a href="amatrix-operators.html">Ops,adgeMatrix,Matrix-method</a></code> <code><a href="amatrix-operators.html">Ops,adgeMatrix,numeric-method</a></code> <code><a href="amatrix-operators.html">Ops,adlgCMatrix,adlgCMatrix-method</a></code> <code><a href="amatrix-operators.html">Ops,adlgCMatrix,ANY-method</a></code> <code><a href="amatrix-operators.html">Ops,adlgCMatrix,missing-method</a></code> <code><a href="amatrix-operators.html">Ops,adlgeMatrix,adlgeMatrix-method</a></code> <code><a href="amatrix-operators.html">Ops,adlgeMatrix,ANY-method</a></code> <code><a href="amatrix-operators.html">Ops,adlgeMatrix,missing-method</a></code> <code><a href="amatrix-operators.html">Ops,ANY,adgCMatrix-method</a></code> <code><a href="amatrix-operators.html">Ops,ANY,adgeMatrix-method</a></code> <code><a href="amatrix-operators.html">Ops,ANY,adlgCMatrix-method</a></code> <code><a href="amatrix-operators.html">Ops,ANY,adlgeMatrix-method</a></code> <code><a href="amatrix-operators.html">Ops,ANY,aTransposeView-method</a></code> <code><a href="amatrix-operators.html">Ops,aTransposeView,ANY-method</a></code> <code><a href="amatrix-operators.html">Ops,aTransposeView,missing-method</a></code> <code><a href="amatrix-operators.html">Ops,dgCMatrix,adgCMatrix-method</a></code> <code><a href="amatrix-operators.html">Ops,dgeMatrix,adgeMatrix-method</a></code> <code><a href="amatrix-operators.html">Ops,integer,adgCMatrix-method</a></code> <code><a href="amatrix-operators.html">Ops,integer,adgeMatrix-method</a></code> <code><a href="amatrix-operators.html">Ops,logical,adgCMatrix-method</a></code> <code><a href="amatrix-operators.html">Ops,logical,adgeMatrix-method</a></code> <code><a href="amatrix-operators.html">Ops,matrix,adgCMatrix-method</a></code> <code><a href="amatrix-operators.html">Ops,Matrix,adgCMatrix-method</a></code> <code><a href="amatrix-operators.html">Ops,matrix,adgeMatrix-method</a></code> <code><a href="amatrix-operators.html">Ops,Matrix,adgeMatrix-method</a></code> <code><a href="amatrix-operators.html">Ops,numeric,adgCMatrix-method</a></code> <code><a href="amatrix-operators.html">Ops,numeric,adgeMatrix-method</a></code> <code><a href="amatrix-operators.html">Summary,aTransposeView-method</a></code>
+
+        </dt>
+        <dd>Element-wise operations and diagonal replacement</dd>
 
         <dt>
 
@@ -339,7 +767,7 @@
           <code><a href="amatrix_gc.html">amatrix_gc()</a></code>
 
         </dt>
-        <dd>Free stale GPU residency entries and optionally flush the model cache</dd>
+        <dd>Free idle CPU buffers, stale GPU residency entries and optionally the model cache</dd>
 
         <dt>
 
@@ -347,6 +775,13 @@
 
         </dt>
         <dd>GPU backend status: why am I (not) on the GPU?</dd>
+
+        <dt>
+
+          <code><a href="amatrix_has_accelerator.html">amatrix_has_accelerator()</a></code>
+
+        </dt>
+        <dd>Is an accelerator backend usable in this session?</dd>
 
         <dt>
 
@@ -360,7 +795,7 @@
           <code><a href="amatrix_memory_stats.html">amatrix_memory_stats()</a></code>
 
         </dt>
-        <dd>Report GPU residency and model cache usage</dd>
+        <dd>Report GPU residency, CPU workspace and model cache usage</dd>
 
         <dt>
 
@@ -413,6 +848,20 @@
 
         <dt>
 
+          <code><a href="amatrix_skip_if_no_accelerator.html">amatrix_skip_if_no_accelerator()</a></code>
+
+        </dt>
+        <dd>Skip a test when no accelerator backend is usable</dd>
+
+        <dt>
+
+          <code><a href="amatrix_test_backend.html">amatrix_test_backend()</a></code>
+
+        </dt>
+        <dd>A stand-in backend for tests</dd>
+
+        <dt>
+
           <code><a href="amatrix_use_gpu.html">amatrix_use_gpu()</a></code>
 
         </dt>
@@ -427,10 +876,10 @@
 
         <dt>
 
-          <code><a href="array_lm.html">array_lm()</a></code>
+          <code><a href="amatrix_with_test_backend.html">amatrix_with_test_backend()</a></code>
 
         </dt>
-        <dd>Fit linear models with array-shaped response</dd>
+        <dd>Run code with a test backend registered</dd>
 
         <dt>
 
@@ -462,34 +911,6 @@
 
         <dt>
 
-          <code><a href="batch_chol.html">batch_chol()</a></code>
-
-        </dt>
-        <dd>Batch Cholesky factorization</dd>
-
-        <dt>
-
-          <code><a href="batch_crossprod.html">batch_crossprod()</a></code>
-
-        </dt>
-        <dd>Batch crossproduct</dd>
-
-        <dt>
-
-          <code><a href="batch_solve.html">batch_solve()</a></code>
-
-        </dt>
-        <dd>Batch triangular solve</dd>
-
-        <dt>
-
-          <code><a href="block_lanczos.html">block_lanczos()</a></code> <code><a href="block_lanczos.html">block_svd()</a></code>
-
-        </dt>
-        <dd>Block Lanczos SVD via block Krylov iteration</dd>
-
-        <dt>
-
           <code><a href="chol-methods.html">chol(<i>&lt;adgeMatrix&gt;</i>)</a></code>
 
         </dt>
@@ -504,41 +925,6 @@
 
         <dt>
 
-          <code><a href="chol_diag.html">chol_diag()</a></code>
-
-        </dt>
-        <dd>Extract the diagonal of a Cholesky factor</dd>
-
-        <dt>
-
-          <code><a href="chol_factor.html">chol_factor()</a></code>
-
-        </dt>
-        <dd>Compute the Cholesky factorization of an adgeMatrix</dd>
-
-        <dt>
-
-          <code><a href="chol_logdet.html">chol_logdet()</a></code>
-
-        </dt>
-        <dd>Log-determinant from a Cholesky factor</dd>
-
-        <dt>
-
-          <code><a href="chol_solve.html">chol_solve()</a></code>
-
-        </dt>
-        <dd>Solve a linear system using a Cholesky factor</dd>
-
-        <dt>
-
-          <code><a href="chol_solve_batches.html">chol_solve_batches()</a></code>
-
-        </dt>
-        <dd>Solve many right-hand-side batches with one Cholesky factor</dd>
-
-        <dt>
-
           <code><a href="coerce-methods.html">as.matrix(<i>&lt;adgeMatrix&gt;</i>)</a></code> <code><a href="coerce-methods.html">as.matrix(<i>&lt;adgCMatrix&gt;</i>)</a></code> <code><a href="coerce-methods.html">as.matrix(<i>&lt;aTransposeView&gt;</i>)</a></code> <code><a href="coerce-methods.html">as.matrix(<i>&lt;amChol&gt;</i>)</a></code> <code><a href="coerce-methods.html">as.matrix(<i>&lt;KronMatrix&gt;</i>)</a></code> <code><a href="coerce-methods.html">as.numeric(<i>&lt;adgeMatrix&gt;</i>)</a></code> <code><a href="coerce-methods.html">as.vector(<i>&lt;adgeMatrix&gt;</i>)</a></code> <code><a href="coerce-methods.html">as.array(<i>&lt;adgeMatrix&gt;</i>)</a></code> <code><a href="coerce-methods.html">as.array(<i>&lt;adgCMatrix&gt;</i>)</a></code>
 
         </dt>
@@ -546,24 +932,10 @@
 
         <dt>
 
-          <code><a href="correlation.html">correlation()</a></code>
-
-        </dt>
-        <dd>Compute a correlation matrix</dd>
-
-        <dt>
-
           <code><a href="cov2cor-methods.html">cov2cor(<i>&lt;adgeMatrix&gt;</i>)</a></code> <code><a href="cov2cor-methods.html">cov2cor(<i>&lt;adgCMatrix&gt;</i>)</a></code>
 
         </dt>
         <dd>Covariance-to-correlation methods for amatrix objects</dd>
-
-        <dt>
-
-          <code><a href="covariance.html">covariance()</a></code>
-
-        </dt>
-        <dd>Backend-dispatched covariance matrix</dd>
 
         <dt>
 
@@ -581,34 +953,6 @@
 
         <dt>
 
-          <code><a href="crossprod_add_diag.html">crossprod_add_diag()</a></code>
-
-        </dt>
-        <dd>Cross-product plus diagonal perturbation</dd>
-
-        <dt>
-
-          <code><a href="crossprod_weighted.html">crossprod_weighted()</a></code>
-
-        </dt>
-        <dd>Weighted cross-product X'WX</dd>
-
-        <dt>
-
-          <code><a href="dist_matrix.html">dist_matrix()</a></code>
-
-        </dt>
-        <dd>GPU-accelerated pairwise distance matrix</dd>
-
-        <dt>
-
-          <code><a href="dot.html">dot()</a></code>
-
-        </dt>
-        <dd>Inner product of two vectors or matrices</dd>
-
-        <dt>
-
           <code><a href="eigen-methods.html">eigen(<i>&lt;adgeMatrix&gt;</i>)</a></code>
 
         </dt>
@@ -620,48 +964,6 @@
 
         </dt>
         <dd>Eigendecomposition for adgCMatrix</dd>
-
-        <dt>
-
-          <code><a href="eigh.html">eigh()</a></code>
-
-        </dt>
-        <dd>Symmetric eigendecomposition</dd>
-
-        <dt>
-
-          <code><a href="ewise.html">ewise()</a></code>
-
-        </dt>
-        <dd>Element-wise operations</dd>
-
-        <dt>
-
-          <code><a href="gemm.html">gemm()</a></code>
-
-        </dt>
-        <dd>Generalised matrix multiply (BLAS DGEMM interface)</dd>
-
-        <dt>
-
-          <code><a href="irlba_native.html">irlba_native()</a></code>
-
-        </dt>
-        <dd>GPU-native truncated SVD via Lanczos bidiagonalization</dd>
-
-        <dt>
-
-          <code><a href="kernel_matrix.html">kernel_matrix()</a></code>
-
-        </dt>
-        <dd>GPU-accelerated pairwise kernel matrix</dd>
-
-        <dt>
-
-          <code><a href="kron.html">kron()</a></code>
-
-        </dt>
-        <dd>Eager Kronecker product</dd>
 
         <dt>
 
@@ -679,55 +981,6 @@
 
         <dt>
 
-          <code><a href="lm_fit.html">lm_fit()</a></code>
-
-        </dt>
-        <dd>Fit a single linear model</dd>
-
-        <dt>
-
-          <code><a href="lm_loo_cv.html">lm_loo_cv()</a></code>
-
-        </dt>
-        <dd>Leave-one-out cross-validation for linear models</dd>
-
-        <dt>
-
-          <code><a href="lu_factor.html">lu_factor()</a></code>
-
-        </dt>
-        <dd>LU-factor a general square matrix</dd>
-
-        <dt>
-
-          <code><a href="lu_solve.html">lu_solve()</a></code>
-
-        </dt>
-        <dd>Solve a linear system using an LU factor</dd>
-
-        <dt>
-
-          <code><a href="many_lm.html">many_lm()</a></code>
-
-        </dt>
-        <dd>Fit multiple linear models against a shared design matrix</dd>
-
-        <dt>
-
-          <code><a href="mat_fun.html">mat_sqrt()</a></code> <code><a href="mat_fun.html">mat_pow()</a></code> <code><a href="mat_fun.html">mat_log()</a></code>
-
-        </dt>
-        <dd>Matrix functions via symmetric eigendecomposition</dd>
-
-        <dt>
-
-          <code><a href="mat_trace.html">mat_trace()</a></code>
-
-        </dt>
-        <dd>Matrix trace</dd>
-
-        <dt>
-
           <code><a href="matmul-methods.html">`%*%`(<i>&lt;adgeMatrix&gt;</i>,<i>&lt;matrix&gt;</i>)</a></code> <code><a href="matmul-methods.html">`%*%`(<i>&lt;adgeMatrix&gt;</i>,<i>&lt;Matrix&gt;</i>)</a></code> <code><a href="matmul-methods.html">`%*%`(<i>&lt;adgeMatrix&gt;</i>,<i>&lt;dgeMatrix&gt;</i>)</a></code> <code><a href="matmul-methods.html">`%*%`(<i>&lt;adgeMatrix&gt;</i>,<i>&lt;dgCMatrix&gt;</i>)</a></code> <code><a href="matmul-methods.html">`%*%`(<i>&lt;adgeMatrix&gt;</i>,<i>&lt;adgeMatrix&gt;</i>)</a></code> <code><a href="matmul-methods.html">`%*%`(<i>&lt;adgeMatrix&gt;</i>,<i>&lt;adgCMatrix&gt;</i>)</a></code> <code><a href="matmul-methods.html">`%*%`(<i>&lt;numeric&gt;</i>,<i>&lt;adgeMatrix&gt;</i>)</a></code>
 
         </dt>
@@ -742,45 +995,17 @@
 
         <dt>
 
-          <code><a href="matmul.html">matmul()</a></code>
+          <code><a href="matrix-classes.html">matrix-classes</a></code> <code><a href="matrix-classes.html">BunchKaufman-class</a></code> <code><a href="matrix-classes.html">BunchKaufmanFactorization-class</a></code> <code><a href="matrix-classes.html">CHMfactor-class</a></code> <code><a href="matrix-classes.html">CHMsimpl-class</a></code> <code><a href="matrix-classes.html">CHMsuper-class</a></code> <code><a href="matrix-classes.html">Cholesky-class</a></code> <code><a href="matrix-classes.html">CholeskyFactorization-class</a></code> <code><a href="matrix-classes.html">CsparseMatrix-class</a></code> <code><a href="matrix-classes.html">LU-class</a></code> <code><a href="matrix-classes.html">Matrix-class</a></code> <code><a href="matrix-classes.html">MatrixFactorization-class</a></code> <code><a href="matrix-classes.html">QR-class</a></code> <code><a href="matrix-classes.html">RsparseMatrix-class</a></code> <code><a href="matrix-classes.html">Schur-class</a></code> <code><a href="matrix-classes.html">SchurFactorization-class</a></code> <code><a href="matrix-classes.html">TsparseMatrix-class</a></code> <code><a href="matrix-classes.html">abIndex-class</a></code> <code><a href="matrix-classes.html">atomicVector-class</a></code> <code><a href="matrix-classes.html">compMatrix-class</a></code> <code><a href="matrix-classes.html">copMatrix-class</a></code> <code><a href="matrix-classes.html">corMatrix-class</a></code> <code><a href="matrix-classes.html">dCHMsimpl-class</a></code> <code><a href="matrix-classes.html">dCHMsuper-class</a></code> <code><a href="matrix-classes.html">dMatrix-class</a></code> <code><a href="matrix-classes.html">ddenseMatrix-class</a></code> <code><a href="matrix-classes.html">ddiMatrix-class</a></code> <code><a href="matrix-classes.html">denseLU-class</a></code> <code><a href="matrix-classes.html">denseMatrix-class</a></code> <code><a href="matrix-classes.html">dgCMatrix-class</a></code> <code><a href="matrix-classes.html">dgRMatrix-class</a></code> <code><a href="matrix-classes.html">dgTMatrix-class</a></code> <code><a href="matrix-classes.html">dgeMatrix-class</a></code> <code><a href="matrix-classes.html">diagonalMatrix-class</a></code> <code><a href="matrix-classes.html">dpoMatrix-class</a></code> <code><a href="matrix-classes.html">dppMatrix-class</a></code> <code><a href="matrix-classes.html">dsCMatrix-class</a></code> <code><a href="matrix-classes.html">dsRMatrix-class</a></code> <code><a href="matrix-classes.html">dsTMatrix-class</a></code> <code><a href="matrix-classes.html">dspMatrix-class</a></code> <code><a href="matrix-classes.html">dsparseMatrix-class</a></code> <code><a href="matrix-classes.html">dsparseVector-class</a></code> <code><a href="matrix-classes.html">dsyMatrix-class</a></code> <code><a href="matrix-classes.html">dtCMatrix-class</a></code> <code><a href="matrix-classes.html">dtRMatrix-class</a></code> <code><a href="matrix-classes.html">dtTMatrix-class</a></code> <code><a href="matrix-classes.html">dtpMatrix-class</a></code> <code><a href="matrix-classes.html">dtrMatrix-class</a></code> <code><a href="matrix-classes.html">generalMatrix-class</a></code> <code><a href="matrix-classes.html">iMatrix-class</a></code> <code><a href="matrix-classes.html">indMatrix-class</a></code> <code><a href="matrix-classes.html">index-class</a></code> <code><a href="matrix-classes.html">isparseVector-class</a></code> <code><a href="matrix-classes.html">lMatrix-class</a></code> <code><a href="matrix-classes.html">ldenseMatrix-class</a></code> <code><a href="matrix-classes.html">ldiMatrix-class</a></code> <code><a href="matrix-classes.html">lgCMatrix-class</a></code> <code><a href="matrix-classes.html">lgRMatrix-class</a></code> <code><a href="matrix-classes.html">lgTMatrix-class</a></code> <code><a href="matrix-classes.html">lgeMatrix-class</a></code> <code><a href="matrix-classes.html">lsCMatrix-class</a></code> <code><a href="matrix-classes.html">lsRMatrix-class</a></code> <code><a href="matrix-classes.html">lsTMatrix-class</a></code> <code><a href="matrix-classes.html">lspMatrix-class</a></code> <code><a href="matrix-classes.html">lsparseMatrix-class</a></code> <code><a href="matrix-classes.html">lsparseVector-class</a></code> <code><a href="matrix-classes.html">lsyMatrix-class</a></code> <code><a href="matrix-classes.html">ltCMatrix-class</a></code> <code><a href="matrix-classes.html">ltRMatrix-class</a></code> <code><a href="matrix-classes.html">ltTMatrix-class</a></code> <code><a href="matrix-classes.html">ltpMatrix-class</a></code> <code><a href="matrix-classes.html">ltrMatrix-class</a></code> <code><a href="matrix-classes.html">nCHMsimpl-class</a></code> <code><a href="matrix-classes.html">nCHMsuper-class</a></code> <code><a href="matrix-classes.html">nMatrix-class</a></code> <code><a href="matrix-classes.html">ndenseMatrix-class</a></code> <code><a href="matrix-classes.html">ndiMatrix-class</a></code> <code><a href="matrix-classes.html">ngCMatrix-class</a></code> <code><a href="matrix-classes.html">ngRMatrix-class</a></code> <code><a href="matrix-classes.html">ngTMatrix-class</a></code> <code><a href="matrix-classes.html">ngeMatrix-class</a></code> <code><a href="matrix-classes.html">nsCMatrix-class</a></code> <code><a href="matrix-classes.html">nsRMatrix-class</a></code> <code><a href="matrix-classes.html">nsTMatrix-class</a></code> <code><a href="matrix-classes.html">nspMatrix-class</a></code> <code><a href="matrix-classes.html">nsparseMatrix-class</a></code> <code><a href="matrix-classes.html">nsparseVector-class</a></code> <code><a href="matrix-classes.html">nsyMatrix-class</a></code> <code><a href="matrix-classes.html">ntCMatrix-class</a></code> <code><a href="matrix-classes.html">ntRMatrix-class</a></code> <code><a href="matrix-classes.html">ntTMatrix-class</a></code> <code><a href="matrix-classes.html">ntpMatrix-class</a></code> <code><a href="matrix-classes.html">ntrMatrix-class</a></code> <code><a href="matrix-classes.html">number-class</a></code> <code><a href="matrix-classes.html">pBunchKaufman-class</a></code> <code><a href="matrix-classes.html">pCholesky-class</a></code> <code><a href="matrix-classes.html">pMatrix-class</a></code> <code><a href="matrix-classes.html">packedMatrix-class</a></code> <code><a href="matrix-classes.html">pcorMatrix-class</a></code> <code><a href="matrix-classes.html">replValue-class</a></code> <code><a href="matrix-classes.html">rleDiff-class</a></code> <code><a href="matrix-classes.html">sparseLU-class</a></code> <code><a href="matrix-classes.html">sparseMatrix-class</a></code> <code><a href="matrix-classes.html">sparseQR-class</a></code> <code><a href="matrix-classes.html">sparseVector-class</a></code> <code><a href="matrix-classes.html">symmetricMatrix-class</a></code> <code><a href="matrix-classes.html">triangularMatrix-class</a></code> <code><a href="matrix-classes.html">unpackedMatrix-class</a></code> <code><a href="matrix-classes.html">xsparseVector-class</a></code> <code><a href="matrix-classes.html">zMatrix-class</a></code> <code><a href="matrix-classes.html">zsparseVector-class</a></code>
 
         </dt>
-        <dd>Matrix multiplication</dd>
+        <dd>Matrix classes available to downstream packages</dd>
 
         <dt>
 
-          <code><a href="pairwise_sqdist_argmin.html">pairwise_sqdist_argmin()</a></code>
+          <code><a href="matrix-exports.html">matrix-exports</a></code> <code><a href="matrix-exports.html">det</a></code> <code><a href="matrix-exports.html">all.equal</a></code> <code><a href="matrix-exports.html">format</a></code> <code><a href="matrix-exports.html">head</a></code> <code><a href="matrix-exports.html">tail</a></code> <code><a href="matrix-exports.html">image</a></code> <code><a href="matrix-exports.html">print</a></code> <code><a href="matrix-exports.html">toeplitz</a></code> <code><a href="matrix-exports.html">unname</a></code> <code><a href="matrix-exports.html">update</a></code> <code><a href="matrix-exports.html">zapsmall</a></code> <code><a href="matrix-exports.html">diag&lt;-</a></code> <code><a href="matrix-exports.html">qr.X</a></code> <code><a href="matrix-exports.html">is.null.DN</a></code> <code><a href="matrix-exports.html">c.sparseVector</a></code> <code><a href="matrix-exports.html">uniqTsparse</a></code> <code><a href="matrix-exports.html">cBind</a></code> <code><a href="matrix-exports.html">rBind</a></code> <code><a href="matrix-exports.html">Arith</a></code> <code><a href="matrix-exports.html">Compare</a></code> <code><a href="matrix-exports.html">Logic</a></code> <code><a href="matrix-exports.html">Math</a></code> <code><a href="matrix-exports.html">Math2</a></code> <code><a href="matrix-exports.html">Ops</a></code> <code><a href="matrix-exports.html">Summary</a></code> <code><a href="matrix-exports.html">cbind2</a></code> <code><a href="matrix-exports.html">rbind2</a></code> <code><a href="matrix-exports.html">coerce</a></code> <code><a href="matrix-exports.html">show</a></code> <code><a href="matrix-exports.html">crossprod</a></code> <code><a href="matrix-exports.html">tcrossprod</a></code> <code><a href="matrix-exports.html">band</a></code> <code><a href="matrix-exports.html">isDiagonal</a></code> <code><a href="matrix-exports.html">isTriangular</a></code> <code><a href="matrix-exports.html">pack</a></code> <code><a href="matrix-exports.html">unpack</a></code> <code><a href="matrix-exports.html">symmpart</a></code> <code><a href="matrix-exports.html">skewpart</a></code> <code><a href="matrix-exports.html">expand</a></code> <code><a href="matrix-exports.html">expm</a></code> <code><a href="matrix-exports.html">Schur</a></code> <code><a href="matrix-exports.html">BunchKaufman</a></code> <code><a href="matrix-exports.html">KhatriRao</a></code> <code><a href="matrix-exports.html">fac2sparse</a></code> <code><a href="matrix-exports.html">spMatrix</a></code> <code><a href="matrix-exports.html">condest</a></code> <code><a href="matrix-exports.html">qrR</a></code> <code><a href="matrix-exports.html">updown</a></code> <code><a href="matrix-exports.html">readHB</a></code> <code><a href="matrix-exports.html">dmperm</a></code> <code><a href="matrix-exports.html">diagN2U</a></code> <code><a href="matrix-exports.html">diagU2N</a></code> <code><a href="matrix-exports.html">isLDL</a></code> <code><a href="matrix-exports.html">onenormest</a></code> <code><a href="matrix-exports.html">Hilbert</a></code> <code><a href="matrix-exports.html">rowScale</a></code> <code><a href="matrix-exports.html">colScale</a></code> <code><a href="matrix-exports.html">dimScale</a></code> <code><a href="matrix-exports.html">fac2Sparse</a></code> <code><a href="matrix-exports.html">facmul</a></code> <code><a href="matrix-exports.html">mat2triplet</a></code> <code><a href="matrix-exports.html">anyDuplicatedT</a></code> <code><a href="matrix-exports.html">qr2rankMatrix</a></code> <code><a href="matrix-exports.html">invPerm</a></code> <code><a href="matrix-exports.html">MatrixClass</a></code> <code><a href="matrix-exports.html">T2graph</a></code> <code><a href="matrix-exports.html">graph2T</a></code> <code><a href="matrix-exports.html">formatSparseM</a></code> <code><a href="matrix-exports.html">formatSpMatrix</a></code> <code><a href="matrix-exports.html">printSpMatrix</a></code> <code><a href="matrix-exports.html">printSpMatrix2</a></code> <code><a href="matrix-exports.html">abIseq</a></code> <code><a href="matrix-exports.html">abIseq1</a></code> <code><a href="matrix-exports.html">rep2abI</a></code> <code><a href="matrix-exports.html">Matrix.Version</a></code> <code><a href="matrix-exports.html">aggregateT</a></code> <code><a href="matrix-exports.html">asUniqueT</a></code> <code><a href="matrix-exports.html">isUniqueT</a></code> <code><a href="matrix-exports.html">expand1</a></code> <code><a href="matrix-exports.html">expand2</a></code> <code><a href="matrix-exports.html">asPerm</a></code> <code><a href="matrix-exports.html">invertPerm</a></code> <code><a href="matrix-exports.html">isPerm</a></code> <code><a href="matrix-exports.html">signPerm</a></code> <code><a href="matrix-exports.html">..2dge</a></code> <code><a href="matrix-exports.html">.C2nC</a></code> <code><a href="matrix-exports.html">.CR2RC</a></code> <code><a href="matrix-exports.html">.CR2T</a></code> <code><a href="matrix-exports.html">.M2diag</a></code> <code><a href="matrix-exports.html">.M2sym</a></code> <code><a href="matrix-exports.html">.M2tri</a></code> <code><a href="matrix-exports.html">.SuiteSparse_version</a></code> <code><a href="matrix-exports.html">.T2CR</a></code> <code><a href="matrix-exports.html">.T2Cmat</a></code> <code><a href="matrix-exports.html">.asmatrix</a></code> <code><a href="matrix-exports.html">.bdiag</a></code> <code><a href="matrix-exports.html">.dense2g</a></code> <code><a href="matrix-exports.html">.dense2kind</a></code> <code><a href="matrix-exports.html">.dense2m</a></code> <code><a href="matrix-exports.html">.dense2sparse</a></code> <code><a href="matrix-exports.html">.dense2sy</a></code> <code><a href="matrix-exports.html">.dense2v</a></code> <code><a href="matrix-exports.html">.diag.dsC</a></code> <code><a href="matrix-exports.html">.diag2dense</a></code> <code><a href="matrix-exports.html">.diag2mat</a></code> <code><a href="matrix-exports.html">.diag2sT</a></code> <code><a href="matrix-exports.html">.diag2sparse</a></code> <code><a href="matrix-exports.html">.diag2tT</a></code> <code><a href="matrix-exports.html">.diagN2U</a></code> <code><a href="matrix-exports.html">.diagU2N</a></code> <code><a href="matrix-exports.html">.dsy2dsp</a></code> <code><a href="matrix-exports.html">.dsy2mat</a></code> <code><a href="matrix-exports.html">.dxC2mat</a></code> <code><a href="matrix-exports.html">.formatSparseSimple</a></code> <code><a href="matrix-exports.html">.m2dense</a></code> <code><a href="matrix-exports.html">.m2dgC</a></code> <code><a href="matrix-exports.html">.m2lgC</a></code> <code><a href="matrix-exports.html">.m2ngC</a></code> <code><a href="matrix-exports.html">.m2ngCn</a></code> <code><a href="matrix-exports.html">.m2ngTn</a></code> <code><a href="matrix-exports.html">.m2sparse</a></code> <code><a href="matrix-exports.html">.n2dgT</a></code> <code><a href="matrix-exports.html">.nC2d</a></code> <code><a href="matrix-exports.html">.nC2l</a></code> <code><a href="matrix-exports.html">.solve.dgC.chol</a></code> <code><a href="matrix-exports.html">.solve.dgC.lu</a></code> <code><a href="matrix-exports.html">.solve.dgC.qr</a></code> <code><a href="matrix-exports.html">.sparse2dense</a></code> <code><a href="matrix-exports.html">.sparse2g</a></code> <code><a href="matrix-exports.html">.sparse2kind</a></code> <code><a href="matrix-exports.html">.sparse2m</a></code> <code><a href="matrix-exports.html">.sparse2v</a></code> <code><a href="matrix-exports.html">.sparseDiagonal</a></code> <code><a href="matrix-exports.html">.symDiagonal</a></code> <code><a href="matrix-exports.html">.tCR2RC</a></code> <code><a href="matrix-exports.html">.trDiagonal</a></code> <code><a href="matrix-exports.html">.updateCHMfactor</a></code> <code><a href="matrix-exports.html">.validateCsparse</a></code> <code><a href="matrix-exports.html">.M2C</a></code> <code><a href="matrix-exports.html">.M2R</a></code> <code><a href="matrix-exports.html">.M2T</a></code> <code><a href="matrix-exports.html">.M2gen</a></code> <code><a href="matrix-exports.html">.M2kind</a></code> <code><a href="matrix-exports.html">.M2m</a></code> <code><a href="matrix-exports.html">.M2packed</a></code> <code><a href="matrix-exports.html">.M2unpacked</a></code> <code><a href="matrix-exports.html">.M2v</a></code> <code><a href="matrix-exports.html">.ind2dense</a></code> <code><a href="matrix-exports.html">.ind2sparse</a></code> <code><a href="matrix-exports.html">.tCRT</a></code> <code><a href="matrix-exports.html">.M2V</a></code> <code><a href="matrix-exports.html">.m2V</a></code> <code><a href="matrix-exports.html">summary</a></code> <code><a href="matrix-exports.html">diff</a></code> <code><a href="matrix-exports.html">rcond</a></code> <code><a href="matrix-exports.html">chol2inv</a></code> <code><a href="matrix-exports.html">drop</a></code> <code><a href="matrix-exports.html">%&amp;%</a></code> <code><a href="matrix-exports.html">Matrix</a></code> <code><a href="matrix-exports.html">sparseMatrix</a></code> <code><a href="matrix-exports.html">Diagonal</a></code> <code><a href="matrix-exports.html">bdiag</a></code> <code><a href="matrix-exports.html">drop0</a></code> <code><a href="matrix-exports.html">nnzero</a></code> <code><a href="matrix-exports.html">rsparsematrix</a></code> <code><a href="matrix-exports.html">sparseVector</a></code> <code><a href="matrix-exports.html">bandSparse</a></code> <code><a href="matrix-exports.html">sparse.model.matrix</a></code> <code><a href="matrix-exports.html">forceSymmetric</a></code> <code><a href="matrix-exports.html">tril</a></code> <code><a href="matrix-exports.html">triu</a></code> <code><a href="matrix-exports.html">rankMatrix</a></code> <code><a href="matrix-exports.html">Cholesky</a></code> <code><a href="matrix-exports.html">lu</a></code> <code><a href="matrix-exports.html">nearPD</a></code> <code><a href="matrix-exports.html">readMM</a></code> <code><a href="matrix-exports.html">writeMM</a></code>
 
         </dt>
-        <dd>Nearest-centroid assignment via fused squared-distance computation</dd>
-
-        <dt>
-
-          <code><a href="pca_coef.html">pca_coef()</a></code>
-
-        </dt>
-        <dd>Principal-component regression coefficients from a truncated SVD</dd>
-
-        <dt>
-
-          <code><a href="qr_downdate.html">qr_downdate()</a></code>
-
-        </dt>
-        <dd>QR downdate after removing one row</dd>
-
-        <dt>
-
-          <code><a href="qr_info.html">qr_info()</a></code>
-
-        </dt>
-        <dd>Inspect an amQR factorization object</dd>
-
-        <dt>
-
-          <code><a href="quad_form.html">quad_form()</a></code>
-
-        </dt>
-        <dd>Evaluate a quadratic form using a Cholesky factor</dd>
+        <dd>Matrix constructors and utilities</dd>
 
         <dt>
 
@@ -788,34 +1013,6 @@
 
         </dt>
         <dd>Create a mutable GPU-resident handle</dd>
-
-        <dt>
-
-          <code><a href="rh_colSums.html">rh_colSums()</a></code>
-
-        </dt>
-        <dd>Column sums of a GPU-resident handle</dd>
-
-        <dt>
-
-          <code><a href="rh_rowSums.html">rh_rowSums()</a></code>
-
-        </dt>
-        <dd>Row sums of a GPU-resident handle</dd>
-
-        <dt>
-
-          <code><a href="ridge_fit.html">ridge_fit()</a></code>
-
-        </dt>
-        <dd>Fit a single ridge regression model</dd>
-
-        <dt>
-
-          <code><a href="ridge_path.html">ridge_path()</a></code>
-
-        </dt>
-        <dd>Compute a ridge regression solution path</dd>
 
         <dt>
 
@@ -833,56 +1030,7 @@
 
         <dt>
 
-          <code><a href="rowmeans.html">rowmeans()</a></code> <code><a href="rowmeans.html">colmeans()</a></code>
-
-        </dt>
-        <dd>Row and column means</dd>
-
-        <dt>
-
-          <code><a href="rowscale.html">rowscale()</a></code> <code><a href="rowscale.html">colscale()</a></code>
-
-        </dt>
-        <dd>Row and column diagonal scaling</dd>
-
-        <dt>
-
-          <code><a href="rowsums.html">rowsums()</a></code> <code><a href="rowsums.html">colsums()</a></code>
-
-        </dt>
-        <dd>Row and column sums</dd>
-
-        <dt>
-
-          <code><a href="rsvd.html">rsvd()</a></code>
-
-        </dt>
-        <dd>GPU-native randomized SVD (Halko et al. 2011)</dd>
-
-        <dt>
-
-          <code><a href="segment_mean.html">segment_mean()</a></code>
-
-        </dt>
-        <dd>Segment mean by group labels</dd>
-
-        <dt>
-
-          <code><a href="segment_sum.html">segment_sum()</a></code>
-
-        </dt>
-        <dd>Segment sum by group labels</dd>
-
-        <dt>
-
-          <code><a href="sinkhorn.html">sinkhorn()</a></code>
-
-        </dt>
-        <dd>Doubly-stochastic scaling via Sinkhorn-Knopp iterations</dd>
-
-        <dt>
-
-          <code><a href="solve-methods.html">solve(<i>&lt;adgeMatrix&gt;</i>,<i>&lt;missing&gt;</i>)</a></code> <code><a href="solve-methods.html">solve(<i>&lt;adgeMatrix&gt;</i>,<i>&lt;ANY&gt;</i>)</a></code>
+          <code><a href="solve-methods.html">solve(<i>&lt;adgeMatrix&gt;</i>,<i>&lt;missing&gt;</i>)</a></code> <code><a href="solve-methods.html">solve(<i>&lt;adgeMatrix&gt;</i>,<i>&lt;ANY&gt;</i>)</a></code> <code><a href="solve-methods.html">solve(<i>&lt;adgeMatrix&gt;</i>,<i>&lt;numeric&gt;</i>)</a></code> <code><a href="solve-methods.html">solve(<i>&lt;adgeMatrix&gt;</i>,<i>&lt;logical&gt;</i>)</a></code> <code><a href="solve-methods.html">solve(<i>&lt;adgeMatrix&gt;</i>,<i>&lt;matrix&gt;</i>)</a></code> <code><a href="solve-methods.html">solve(<i>&lt;adgeMatrix&gt;</i>,<i>&lt;Matrix&gt;</i>)</a></code>
 
         </dt>
         <dd>Solve a linear system for adgeMatrix</dd>
@@ -893,13 +1041,6 @@
 
         </dt>
         <dd>Solve a linear system for adgCMatrix</dd>
-
-        <dt>
-
-          <code><a href="solve_triangular.html">solve_triangular()</a></code>
-
-        </dt>
-        <dd>Solve a triangular linear system</dd>
 
         <dt>
 
@@ -917,80 +1058,10 @@
 
         <dt>
 
-          <code><a href="svd_factor.html">svd_factor()</a></code>
-
-        </dt>
-        <dd>Compute a truncated SVD of an aMatrix</dd>
-
-        <dt>
-
-          <code><a href="svd_project.html">svd_project()</a></code>
-
-        </dt>
-        <dd>Project new data onto SVD left singular vectors</dd>
-
-        <dt>
-
-          <code><a href="svd_reconstruct.html">svd_reconstruct()</a></code>
-
-        </dt>
-        <dd>Reconstruct data from SVD coordinates</dd>
-
-        <dt>
-
-          <code><a href="sym.html">sym()</a></code>
-
-        </dt>
-        <dd>Symmetrise a matrix</dd>
-
-        <dt>
-
-          <code><a href="tcrossprod_weighted.html">tcrossprod_weighted()</a></code>
-
-        </dt>
-        <dd>Row-weighted outer cross-product</dd>
-
-        <dt>
-
-          <code><a href="trace_estim.html">trace_estim()</a></code>
-
-        </dt>
-        <dd>Stochastic trace estimator (Hutchinson)</dd>
-
-        <dt>
-
           <code><a href="with_amatrix.html">with_amatrix()</a></code>
 
         </dt>
         <dd>Evaluate code with temporary amatrix defaults</dd>
-
-        <dt>
-
-          <code><a href="wls_fit.html">wls_fit()</a></code>
-
-        </dt>
-        <dd>Fit a weighted least squares model</dd>
-
-        <dt>
-
-          <code><a href="woodbury_logdet.html">woodbury_logdet()</a></code>
-
-        </dt>
-        <dd>Log-determinant via the Woodbury matrix determinant lemma</dd>
-
-        <dt>
-
-          <code><a href="woodbury_solve.html">woodbury_solve()</a></code>
-
-        </dt>
-        <dd>Solve a linear system using the Woodbury matrix identity</dd>
-
-        <dt>
-
-          <code><a href="xty_weighted.html">xty_weighted()</a></code>
-
-        </dt>
-        <dd>Weighted cross-product X'Wy</dd>
       </dl></div>
   </main></div>
 

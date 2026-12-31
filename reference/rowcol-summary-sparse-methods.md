@@ -8,16 +8,16 @@ available.
 
 ``` r
 # S4 method for class 'adgCMatrix'
-rowSums(x, na.rm = FALSE, dims = 1L)
+rowSums(x, na.rm = FALSE, dims = 1L, ...)
 
 # S4 method for class 'adgCMatrix'
-colSums(x, na.rm = FALSE, dims = 1L)
+colSums(x, na.rm = FALSE, dims = 1L, ...)
 
 # S4 method for class 'adgCMatrix'
-rowMeans(x, na.rm = FALSE, dims = 1L)
+rowMeans(x, na.rm = FALSE, dims = 1L, ...)
 
 # S4 method for class 'adgCMatrix'
-colMeans(x, na.rm = FALSE, dims = 1L)
+colMeans(x, na.rm = FALSE, dims = 1L, ...)
 ```
 
 ## Arguments
@@ -34,9 +34,13 @@ colMeans(x, na.rm = FALSE, dims = 1L)
 
   Integer; dimensions to sum over (passed to the backend).
 
+- ...:
+
+  Additional Matrix arguments, including `sparseResult`.
+
 ## Value
 
-A numeric vector of length equal to the number of rows or columns.
+A numeric vector or, with `sparseResult = TRUE`, a sparse vector.
 
 ## Examples
 

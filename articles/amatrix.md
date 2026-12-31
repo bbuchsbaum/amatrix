@@ -13,7 +13,7 @@ that carry backend preferences into linear algebra and model fitting.
 This vignette uses one common workload: one design matrix, many response
 columns. By the end, you will have a backend-aware design matrix, a
 shared-design QR fit from
-[`many_lm()`](https://bbuchsbaum.github.io/amatrix/reference/many_lm.md),
+[`am_many_lm()`](https://bbuchsbaum.github.io/amatrix/reference/am_many_lm.md),
 and a compact way to inspect where `amatrix` plans to run each
 operation.
 
@@ -40,14 +40,14 @@ that shares the same design.
 ``` r
 
 X_am <- adgeMatrix(X)
-fit <- many_lm(X_am, Y, method = "qr", include_fitted = TRUE, include_residuals = TRUE)
+fit <- am_many_lm(X_am, Y, method = "qr", include_fitted = TRUE, include_residuals = TRUE)
 dim(coef(fit))
 #> [1] 6 8
 ```
 
 [`adgeMatrix()`](https://bbuchsbaum.github.io/amatrix/reference/adgeMatrix.md)
 is the main dense-matrix constructor.
-[`many_lm()`](https://bbuchsbaum.github.io/amatrix/reference/many_lm.md)
+[`am_many_lm()`](https://bbuchsbaum.github.io/amatrix/reference/am_many_lm.md)
 then fits all response columns against the same design in one call and
 returns a coefficient matrix with one column per response.
 
@@ -97,8 +97,8 @@ one shared design.
 ``` r
 
 X_cache_am <- adgeMatrix(X)
-fit_a <- many_lm(X_cache_am, Y[, 1:4, drop = FALSE], method = "qr", cache = TRUE)
-fit_b <- many_lm(X_cache_am, Y[, 5:8, drop = FALSE], method = "qr", cache = TRUE)
+fit_a <- am_many_lm(X_cache_am, Y[, 1:4, drop = FALSE], method = "qr", cache = TRUE)
+fit_b <- am_many_lm(X_cache_am, Y[, 5:8, drop = FALSE], method = "qr", cache = TRUE)
 
 c(first_call = fit_a$cache_reused, second_call = fit_b$cache_reused)
 #>  first_call second_call 
@@ -154,7 +154,7 @@ the same and you only change the constructor metadata:
 ``` r
 
 X_fast <- adgeMatrix(X, mode = "fast")
-fit_fast <- many_lm(X_fast, Y, method = "qr", cache = TRUE)
+fit_fast <- am_many_lm(X_fast, Y, method = "qr", cache = TRUE)
 
 coef(fit_fast)
 ```
@@ -165,7 +165,7 @@ at the boundary and keep the rest of the code generic:
 ``` r
 
 X_am <- as_adgeMatrix(X, mode = "fast")
-fit <- many_lm(X_am, Y, method = "qr", cache = TRUE)
+fit <- am_many_lm(X_am, Y, method = "qr", cache = TRUE)
 ```
 
 That per-object path does not require session-global setters or a
@@ -180,7 +180,7 @@ object, use
 
 with_amatrix(policy = "auto", precision = "fast", {
   X_am <- as_adgeMatrix(X)
-  fit <- many_lm(X_am, Y, method = "qr", cache = TRUE)
+  fit <- am_many_lm(X_am, Y, method = "qr", cache = TRUE)
 })
 ```
 
@@ -192,7 +192,7 @@ only when you need to optimize a particularly hot repeated path.
 
 The next functions to explore are
 [`adgeMatrix()`](https://bbuchsbaum.github.io/amatrix/reference/adgeMatrix.md),
-[`many_lm()`](https://bbuchsbaum.github.io/amatrix/reference/many_lm.md),
+[`am_many_lm()`](https://bbuchsbaum.github.io/amatrix/reference/am_many_lm.md),
 [`amatrix_backend_status()`](https://bbuchsbaum.github.io/amatrix/reference/amatrix_backend_status.md),
 and
 [`amatrix_explain()`](https://bbuchsbaum.github.io/amatrix/reference/amatrix_explain.md).

@@ -13,7 +13,7 @@ precision compatibility, and calibration thresholds."><link href="../albers.css"
 
     <a class="navbar-brand me-2" href="../index.html">amatrix</a>
 
-    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">0.1.0</small>
+    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">0.2.0</small>
 
 
     <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbar" aria-controls="navbar" aria-expanded="false" aria-label="Toggle navigation">
@@ -26,6 +26,7 @@ precision compatibility, and calibration thresholds."><link href="../albers.css"
 <li class="nav-item dropdown">
   <button class="nav-link dropdown-toggle" type="button" id="dropdown-articles" data-bs-toggle="dropdown" aria-expanded="false" aria-haspopup="true">Articles</button>
   <ul class="dropdown-menu" aria-labelledby="dropdown-articles"><li><a class="dropdown-item" href="../articles/gpu.html">GPU Acceleration: Zero to First Matmul</a></li>
+    <li><a class="dropdown-item" href="../articles/package-authors.html">Using amatrix in Your Own Package</a></li>
     <li><a class="dropdown-item" href="../articles/performance.html">When is amatrix fast?</a></li>
   </ul></li>
 <li class="nav-item"><a class="nav-link" href="../news/index.html">Changelog</a></li>
@@ -62,7 +63,9 @@ precision compatibility, and calibration thresholds.</p>
 
 
 <dl><dt id="arg-x">x<a class="anchor" aria-label="anchor" href="#arg-x"></a></dt>
-<dd><p>An <code>aMatrix</code> object.</p></dd>
+<dd><p>An <code>aMatrix</code> object. For matrix multiplication and binary
+cross-products one operand may be an ordinary numeric matrix,
+<code>dgeMatrix</code> or <code>dgCMatrix</code>.</p></dd>
 
 
 <dt id="arg-op">op<a class="anchor" aria-label="anchor" href="#arg-op"></a></dt>
@@ -71,7 +74,7 @@ precision compatibility, and calibration thresholds.</p>
 
 
 <dt id="arg-y">y<a class="anchor" aria-label="anchor" href="#arg-y"></a></dt>
-<dd><p>Right-hand-side <code>aMatrix</code> or <code>NULL</code>. Used for
+<dd><p>Right-hand-side matrix or <code>NULL</code>. Used for
 binary operations such as <code>"matmul"</code> to check compatibility
 and calibration workload.</p></dd>
 

@@ -25,9 +25,14 @@ adgCMatrix(
 
 - mode:
 
-  Single string shortcut passed to `.amatrix_resolve_mode()`. Pass
-  `NULL` to use the individual arguments. `mode = "fast"` prefers an
-  available fast-capable accelerator automatically, with CPU fallback.
+  One of `"exact"`, `"fast"` or its explicit alias `"float32"`; sets
+  `backend`, `policy` and `precision` together (`NULL` uses the
+  individual arguments). `"exact"` computes in double precision on the
+  CPU. `"fast"` / `"float32"` **permits single-precision (float32)
+  arithmetic**, about 7 significant digits instead of 16, so that an
+  available accelerator can be used; results then differ from base R at
+  roughly the `1e-6` relative level. With no accelerator available it
+  falls back to the CPU in double precision.
 
 - backend:
 
@@ -45,7 +50,8 @@ adgCMatrix(
 
 - precision:
 
-  Single string; `"strict"` or `"fast"`.
+  Single string; `"strict"` (double precision) or `"fast"` (single
+  precision permitted).
 
 ## Value
 

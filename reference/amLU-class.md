@@ -2,9 +2,9 @@
 
 Stores a square matrix together with its pivoted LU factorization
 (LAPACK `DGETRF`), computed once by
-[`lu_factor`](https://bbuchsbaum.github.io/amatrix/reference/lu_factor.md)
+[`am_lu_factor`](https://bbuchsbaum.github.io/amatrix/reference/am_lu_factor.md)
 and reused by every
-[`lu_solve`](https://bbuchsbaum.github.io/amatrix/reference/lu_solve.md)
+[`am_lu_solve`](https://bbuchsbaum.github.io/amatrix/reference/am_lu_solve.md)
 call (LAPACK `DGETRS`).
 
 ## Slots
@@ -12,7 +12,7 @@ call (LAPACK `DGETRS`).
 - `A`:
 
   Numeric square matrix; the original matrix passed to
-  [`lu_factor`](https://bbuchsbaum.github.io/amatrix/reference/lu_factor.md).
+  [`am_lu_factor`](https://bbuchsbaum.github.io/amatrix/reference/am_lu_factor.md).
 
 - `lu`:
 
@@ -35,5 +35,5 @@ call (LAPACK `DGETRS`).
 
 ## See also
 
-[`lu_factor`](https://bbuchsbaum.github.io/amatrix/reference/lu_factor.md),
-[`lu_solve`](https://bbuchsbaum.github.io/amatrix/reference/lu_solve.md)
+[`am_lu_factor`](https://bbuchsbaum.github.io/amatrix/reference/am_lu_factor.md),
+[`am_lu_solve`](https://bbuchsbaum.github.io/amatrix/reference/am_lu_solve.md)

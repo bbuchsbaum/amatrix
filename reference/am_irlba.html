@@ -13,7 +13,7 @@ Lanczos loop avoid host round-trips."><link href="../albers.css" rel="stylesheet
 
     <a class="navbar-brand me-2" href="../index.html">amatrix</a>
 
-    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">0.1.0</small>
+    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">0.2.0</small>
 
 
     <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbar" aria-controls="navbar" aria-expanded="false" aria-label="Toggle navigation">
@@ -26,6 +26,7 @@ Lanczos loop avoid host round-trips."><link href="../albers.css" rel="stylesheet
 <li class="nav-item dropdown">
   <button class="nav-link dropdown-toggle" type="button" id="dropdown-articles" data-bs-toggle="dropdown" aria-expanded="false" aria-haspopup="true">Articles</button>
   <ul class="dropdown-menu" aria-labelledby="dropdown-articles"><li><a class="dropdown-item" href="../articles/gpu.html">GPU Acceleration: Zero to First Matmul</a></li>
+    <li><a class="dropdown-item" href="../articles/package-authors.html">Using amatrix in Your Own Package</a></li>
     <li><a class="dropdown-item" href="../articles/performance.html">When is amatrix fast?</a></li>
   </ul></li>
 <li class="nav-item"><a class="nav-link" href="../news/index.html">Changelog</a></li>
@@ -104,18 +105,18 @@ Ignored if <code>A</code> is already an amatrix object.</p></dd>
 <dt id="arg-implementation">implementation<a class="anchor" aria-label="anchor" href="#arg-implementation"></a></dt>
 <dd><p>Lanczos implementation to use. <code>"compat"</code>
 preserves the current <code>irlba::irlba()</code> wrapper behavior. <code>"block"</code>
-routes to <code><a href="block_lanczos.html">block_lanczos</a></code> for a GEMM-oriented approximation.</p></dd>
+routes to <code><a href="am_block_lanczos.html">am_block_lanczos</a></code> for a GEMM-oriented approximation.</p></dd>
 
 
 <dt id="arg-block-size">block_size<a class="anchor" aria-label="anchor" href="#arg-block-size"></a></dt>
-<dd><p>Block size passed to <code>am_block_lanczos()</code> when
+<dd><p>Block size passed to <code><a href="am_block_lanczos.html">am_block_lanczos()</a></code> when
 <code>implementation = "block"</code>. Defaults to a small MLX-friendly block
 size derived from the requested rank.</p></dd>
 
 
 <dt id="arg-n-steps">n_steps<a class="anchor" aria-label="anchor" href="#arg-n-steps"></a></dt>
 <dd><p>Number of block Krylov steps passed to
-<code>am_block_lanczos()</code> when <code>implementation = "block"</code>.</p></dd>
+<code><a href="am_block_lanczos.html">am_block_lanczos()</a></code> when <code>implementation = "block"</code>.</p></dd>
 
 </dl></div>
     <div class="section level2">
@@ -126,7 +127,7 @@ size derived from the requested rank.</p></dd>
     <div class="section level2">
     <h2 id="details">Details<a class="anchor" aria-label="anchor" href="#details"></a></h2>
     <p>The hot loop in irlba is two matrix-vector products per Lanczos step:
-<code>A %*% v</code> and <code>w %*% A</code>. Both route through <code>am_matmul()</code>
+<code>A %*% v</code> and <code>w %*% A</code>. Both route through <code><a href="am_matmul.html">am_matmul()</a></code>
 when <code>A</code> is an <code>adgeMatrix</code>, giving GPU acceleration on the dominant
 cost. Orthogonalization, <code>svd(B)</code>, and convergence tests remain on CPU
 where they belong (the subspace dimension <code>work</code> is always small).</p>
@@ -135,7 +136,7 @@ non-standard dispatch path. Pass an <code>adgeMatrix</code> instead.</p>
     </div>
     <div class="section level2">
     <h2 id="see-also">See also<a class="anchor" aria-label="anchor" href="#see-also"></a></h2>
-    <div class="dont-index"><p><code><a href="adgeMatrix.html">adgeMatrix</a></code>, <code><a href="svd_factor.html">svd_factor</a></code></p></div>
+    <div class="dont-index"><p><code><a href="adgeMatrix.html">adgeMatrix</a></code>, <code><a href="am_svd_factor.html">am_svd_factor</a></code></p></div>
     </div>
 
     <div class="section level2">

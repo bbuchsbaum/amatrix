@@ -2,7 +2,7 @@
 
 Stores the rank-`k` truncated singular value decomposition of an
 `aMatrix` as returned by
-[`svd_factor`](https://bbuchsbaum.github.io/amatrix/reference/svd_factor.md).
+[`am_svd_factor`](https://bbuchsbaum.github.io/amatrix/reference/am_svd_factor.md).
 Left and right singular vectors are kept as base R matrices so they are
 always host-accessible; optional `adgeMatrix` copies of `t(u)` and `v`
 may be present for GPU-accelerated projection.
@@ -60,6 +60,6 @@ may be present for GPU-accelerated projection.
 
 ## See also
 
-[`svd_factor`](https://bbuchsbaum.github.io/amatrix/reference/svd_factor.md),
-[`svd_project`](https://bbuchsbaum.github.io/amatrix/reference/svd_project.md),
-[`svd_reconstruct`](https://bbuchsbaum.github.io/amatrix/reference/svd_reconstruct.md)
+[`am_svd_factor`](https://bbuchsbaum.github.io/amatrix/reference/am_svd_factor.md),
+[`am_svd_project`](https://bbuchsbaum.github.io/amatrix/reference/am_svd_project.md),
+[`am_svd_reconstruct`](https://bbuchsbaum.github.io/amatrix/reference/am_svd_reconstruct.md)

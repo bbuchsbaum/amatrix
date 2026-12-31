@@ -63,7 +63,7 @@ amatrix_backend_status()
 #> 4       mlx     FALSE unprobed
 #> 5    opencl     FALSE unprobed
 #>                                                                                      health_reason
-#> 1                            namespace unavailable: there is no package called ‘amatrix.arrayfire’
+#> 1                                                          package amatrix.arrayfire not installed
 #> 2                                                                                             <NA>
 #> 3                                namespace unavailable: there is no package called ‘amatrix.metal’
 #> 4                                  namespace unavailable: there is no package called ‘amatrix.mlx’

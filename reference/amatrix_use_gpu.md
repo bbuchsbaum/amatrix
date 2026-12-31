@@ -19,7 +19,10 @@ amatrix_use_gpu(backend = NULL, quiet = FALSE)
 
   Optional backend name (`"mlx"`, `"metal"`, `"arrayfire"`, `"opencl"`).
   Default `NULL` tries the automatic preference order and adopts the
-  first healthy one.
+  first healthy one. When MLX is chosen automatically, large sparse
+  products with a wide dense right-hand side can also use Metal. The
+  first such product probes Metal in isolation. Naming a backend
+  disables this selection.
 
 - quiet:
 

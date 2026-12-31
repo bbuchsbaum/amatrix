@@ -4,8 +4,9 @@ pkgdown_sha: ~
 articles:
   amatrix: amatrix.html
   gpu: gpu.html
+  package-authors: package-authors.html
   performance: performance.html
-last_built: 2026-11-12T01:37Z
+last_built: 2026-12-31T15:47Z
 urls:
   reference: https://bbuchsbaum.github.io/amatrix/reference
   article: https://bbuchsbaum.github.io/amatrix/articles

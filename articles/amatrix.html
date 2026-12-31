@@ -23,7 +23,7 @@
 
     <a class="navbar-brand me-2" href="../index.html">amatrix</a>
 
-    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">0.1.0</small>
+    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">0.2.0</small>
 
 
     <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbar" aria-controls="navbar" aria-expanded="false" aria-label="Toggle navigation">
@@ -38,6 +38,7 @@
   <button class="nav-link dropdown-toggle" type="button" id="dropdown-articles" data-bs-toggle="dropdown" aria-expanded="false" aria-haspopup="true">Articles</button>
   <ul class="dropdown-menu" aria-labelledby="dropdown-articles">
 <li><a class="dropdown-item" href="../articles/gpu.html">GPU Acceleration: Zero to First Matmul</a></li>
+    <li><a class="dropdown-item" href="../articles/package-authors.html">Using amatrix in Your Own Package</a></li>
     <li><a class="dropdown-item" href="../articles/performance.html">When is amatrix fast?</a></li>
   </ul>
 </li>
@@ -79,7 +80,7 @@ Matrix-compatible objects that carry backend preferences into linear
 algebra and model fitting.</p>
 <p>This vignette uses one common workload: one design matrix, many
 response columns. By the end, you will have a backend-aware design
-matrix, a shared-design QR fit from <code><a href="../reference/many_lm.html">many_lm()</a></code>, and a
+matrix, a shared-design QR fit from <code><a href="../reference/am_many_lm.html">am_many_lm()</a></code>, and a
 compact way to inspect where <code>amatrix</code> plans to run each
 operation.</p>
 <div class="section level2">
@@ -103,13 +104,13 @@ separate regression target that shares the same design.</p>
 </h2>
 <div class="sourceCode" id="cb3"><pre class="downlit sourceCode r">
 <code class="sourceCode R"><span><span class="va">X_am</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/adgeMatrix.html">adgeMatrix</a></span><span class="op">(</span><span class="va">X</span><span class="op">)</span></span>
-<span><span class="va">fit</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/many_lm.html">many_lm</a></span><span class="op">(</span><span class="va">X_am</span>, <span class="va">Y</span>, method <span class="op">=</span> <span class="st">"qr"</span>, include_fitted <span class="op">=</span> <span class="cn">TRUE</span>, include_residuals <span class="op">=</span> <span class="cn">TRUE</span><span class="op">)</span></span>
+<span><span class="va">fit</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/am_many_lm.html">am_many_lm</a></span><span class="op">(</span><span class="va">X_am</span>, <span class="va">Y</span>, method <span class="op">=</span> <span class="st">"qr"</span>, include_fitted <span class="op">=</span> <span class="cn">TRUE</span>, include_residuals <span class="op">=</span> <span class="cn">TRUE</span><span class="op">)</span></span>
 <span><span class="fu"><a href="https://rdrr.io/r/base/dim.html" class="external-link">dim</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/stats/coef.html" class="external-link">coef</a></span><span class="op">(</span><span class="va">fit</span><span class="op">)</span><span class="op">)</span></span>
 <span><span class="co">#&gt; [1] 6 8</span></span></code></pre></div>
 <p><code><a href="../reference/adgeMatrix.html">adgeMatrix()</a></code> is the main dense-matrix constructor.
-<code><a href="../reference/many_lm.html">many_lm()</a></code> then fits all response columns against the same
-design in one call and returns a coefficient matrix with one column per
-response.</p>
+<code><a href="../reference/am_many_lm.html">am_many_lm()</a></code> then fits all response columns against the
+same design in one call and returns a coefficient matrix with one column
+per response.</p>
 </div>
 <div class="section level2">
 <h2 id="how-does-amatrix-decide-where-to-run">How does <code>amatrix</code> decide where to run?<a class="anchor" aria-label="anchor" href="#how-does-amatrix-decide-where-to-run"></a>
@@ -151,8 +152,8 @@ is that the design-matrix factorization can be reused across calls when
 responses against one shared design.</p>
 <div class="sourceCode" id="cb6"><pre class="downlit sourceCode r">
 <code class="sourceCode R"><span><span class="va">X_cache_am</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/adgeMatrix.html">adgeMatrix</a></span><span class="op">(</span><span class="va">X</span><span class="op">)</span></span>
-<span><span class="va">fit_a</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/many_lm.html">many_lm</a></span><span class="op">(</span><span class="va">X_cache_am</span>, <span class="va">Y</span><span class="op">[</span>, <span class="fl">1</span><span class="op">:</span><span class="fl">4</span>, drop <span class="op">=</span> <span class="cn">FALSE</span><span class="op">]</span>, method <span class="op">=</span> <span class="st">"qr"</span>, cache <span class="op">=</span> <span class="cn">TRUE</span><span class="op">)</span></span>
-<span><span class="va">fit_b</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/many_lm.html">many_lm</a></span><span class="op">(</span><span class="va">X_cache_am</span>, <span class="va">Y</span><span class="op">[</span>, <span class="fl">5</span><span class="op">:</span><span class="fl">8</span>, drop <span class="op">=</span> <span class="cn">FALSE</span><span class="op">]</span>, method <span class="op">=</span> <span class="st">"qr"</span>, cache <span class="op">=</span> <span class="cn">TRUE</span><span class="op">)</span></span>
+<span><span class="va">fit_a</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/am_many_lm.html">am_many_lm</a></span><span class="op">(</span><span class="va">X_cache_am</span>, <span class="va">Y</span><span class="op">[</span>, <span class="fl">1</span><span class="op">:</span><span class="fl">4</span>, drop <span class="op">=</span> <span class="cn">FALSE</span><span class="op">]</span>, method <span class="op">=</span> <span class="st">"qr"</span>, cache <span class="op">=</span> <span class="cn">TRUE</span><span class="op">)</span></span>
+<span><span class="va">fit_b</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/am_many_lm.html">am_many_lm</a></span><span class="op">(</span><span class="va">X_cache_am</span>, <span class="va">Y</span><span class="op">[</span>, <span class="fl">5</span><span class="op">:</span><span class="fl">8</span>, drop <span class="op">=</span> <span class="cn">FALSE</span><span class="op">]</span>, method <span class="op">=</span> <span class="st">"qr"</span>, cache <span class="op">=</span> <span class="cn">TRUE</span><span class="op">)</span></span>
 <span></span>
 <span><span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span>first_call <span class="op">=</span> <span class="va">fit_a</span><span class="op">$</span><span class="va">cache_reused</span>, second_call <span class="op">=</span> <span class="va">fit_b</span><span class="op">$</span><span class="va">cache_reused</span><span class="op">)</span></span>
 <span><span class="co">#&gt;  first_call second_call </span></span>
@@ -257,14 +258,14 @@ On a machine with an available accelerator backend, the code shape stays
 the same and you only change the constructor metadata:</p>
 <div class="sourceCode" id="cb8"><pre class="downlit sourceCode r">
 <code class="sourceCode R"><span><span class="va">X_fast</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/adgeMatrix.html">adgeMatrix</a></span><span class="op">(</span><span class="va">X</span>, mode <span class="op">=</span> <span class="st">"fast"</span><span class="op">)</span></span>
-<span><span class="va">fit_fast</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/many_lm.html">many_lm</a></span><span class="op">(</span><span class="va">X_fast</span>, <span class="va">Y</span>, method <span class="op">=</span> <span class="st">"qr"</span>, cache <span class="op">=</span> <span class="cn">TRUE</span><span class="op">)</span></span>
+<span><span class="va">fit_fast</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/am_many_lm.html">am_many_lm</a></span><span class="op">(</span><span class="va">X_fast</span>, <span class="va">Y</span>, method <span class="op">=</span> <span class="st">"qr"</span>, cache <span class="op">=</span> <span class="cn">TRUE</span><span class="op">)</span></span>
 <span></span>
 <span><span class="fu"><a href="https://rdrr.io/r/stats/coef.html" class="external-link">coef</a></span><span class="op">(</span><span class="va">fit_fast</span><span class="op">)</span></span></code></pre></div>
 <p>If you are writing library code, the default path is still to wrap
 once at the boundary and keep the rest of the code generic:</p>
 <div class="sourceCode" id="cb9"><pre class="downlit sourceCode r">
 <code class="sourceCode R"><span><span class="va">X_am</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/as_adgeMatrix.html">as_adgeMatrix</a></span><span class="op">(</span><span class="va">X</span>, mode <span class="op">=</span> <span class="st">"fast"</span><span class="op">)</span></span>
-<span><span class="va">fit</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/many_lm.html">many_lm</a></span><span class="op">(</span><span class="va">X_am</span>, <span class="va">Y</span>, method <span class="op">=</span> <span class="st">"qr"</span>, cache <span class="op">=</span> <span class="cn">TRUE</span><span class="op">)</span></span></code></pre></div>
+<span><span class="va">fit</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/am_many_lm.html">am_many_lm</a></span><span class="op">(</span><span class="va">X_am</span>, <span class="va">Y</span>, method <span class="op">=</span> <span class="st">"qr"</span>, cache <span class="op">=</span> <span class="cn">TRUE</span><span class="op">)</span></span></code></pre></div>
 <p>That per-object path does not require session-global setters or a
 hardcoded backend name. <code>amatrix</code> will prefer an available
 fast-capable accelerator automatically and fall back to CPU when none is
@@ -274,7 +275,7 @@ object, use <code><a href="../reference/with_amatrix.html">with_amatrix()</a></c
 <div class="sourceCode" id="cb10"><pre class="downlit sourceCode r">
 <code class="sourceCode R"><span><span class="fu"><a href="../reference/with_amatrix.html">with_amatrix</a></span><span class="op">(</span>policy <span class="op">=</span> <span class="st">"auto"</span>, precision <span class="op">=</span> <span class="st">"fast"</span>, <span class="op">{</span></span>
 <span>  <span class="va">X_am</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/as_adgeMatrix.html">as_adgeMatrix</a></span><span class="op">(</span><span class="va">X</span><span class="op">)</span></span>
-<span>  <span class="va">fit</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/many_lm.html">many_lm</a></span><span class="op">(</span><span class="va">X_am</span>, <span class="va">Y</span>, method <span class="op">=</span> <span class="st">"qr"</span>, cache <span class="op">=</span> <span class="cn">TRUE</span><span class="op">)</span></span>
+<span>  <span class="va">fit</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/am_many_lm.html">am_many_lm</a></span><span class="op">(</span><span class="va">X_am</span>, <span class="va">Y</span>, method <span class="op">=</span> <span class="st">"qr"</span>, cache <span class="op">=</span> <span class="cn">TRUE</span><span class="op">)</span></span>
 <span><span class="op">}</span><span class="op">)</span></span></code></pre></div>
 <p>Use <code><a href="../reference/amatrix_bind_resident.html">amatrix_bind_resident()</a></code> only when you need to
 optimize a particularly hot repeated path.</p>
@@ -283,7 +284,7 @@ optimize a particularly hot repeated path.</p>
 <h2 id="where-next">Where next?<a class="anchor" aria-label="anchor" href="#where-next"></a>
 </h2>
 <p>The next functions to explore are <code><a href="../reference/adgeMatrix.html">adgeMatrix()</a></code>,
-<code><a href="../reference/many_lm.html">many_lm()</a></code>, <code><a href="../reference/amatrix_backend_status.html">amatrix_backend_status()</a></code>, and
+<code><a href="../reference/am_many_lm.html">am_many_lm()</a></code>, <code><a href="../reference/amatrix_backend_status.html">amatrix_backend_status()</a></code>, and
 <code><a href="../reference/amatrix_explain.html">amatrix_explain()</a></code>. If you want to audit a single operation
 more deeply, start with <code><a href="../reference/amatrix_backend_plan.html">amatrix_backend_plan()</a></code> and then
 compare that compact plan to the printed explanation from

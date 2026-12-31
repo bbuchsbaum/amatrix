@@ -37,7 +37,8 @@ new_adgeMatrix_deferred(
 
 - precision:
 
-  Single string; `"strict"` or `"fast"`.
+  Single string; `"strict"` (double precision) or `"fast"` (single
+  precision permitted).
 
 - src_id:
 

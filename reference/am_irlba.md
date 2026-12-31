@@ -58,19 +58,21 @@ am_irlba(
 
   Lanczos implementation to use. `"compat"` preserves the current
   `irlba::irlba()` wrapper behavior. `"block"` routes to
-  [`block_lanczos`](https://bbuchsbaum.github.io/amatrix/reference/block_lanczos.md)
+  [`am_block_lanczos`](https://bbuchsbaum.github.io/amatrix/reference/am_block_lanczos.md)
   for a GEMM-oriented approximation.
 
 - block_size:
 
-  Block size passed to `am_block_lanczos()` when
-  `implementation = "block"`. Defaults to a small MLX-friendly block
-  size derived from the requested rank.
+  Block size passed to
+  [`am_block_lanczos()`](https://bbuchsbaum.github.io/amatrix/reference/am_block_lanczos.md)
+  when `implementation = "block"`. Defaults to a small MLX-friendly
+  block size derived from the requested rank.
 
 - n_steps:
 
-  Number of block Krylov steps passed to `am_block_lanczos()` when
-  `implementation = "block"`.
+  Number of block Krylov steps passed to
+  [`am_block_lanczos()`](https://bbuchsbaum.github.io/amatrix/reference/am_block_lanczos.md)
+  when `implementation = "block"`.
 
 ## Value
 
@@ -80,10 +82,11 @@ Same structure as `irlba::irlba()`: a list with components `d`, `u`,
 ## Details
 
 The hot loop in irlba is two matrix-vector products per Lanczos step:
-`A %*% v` and `w %*% A`. Both route through `am_matmul()` when `A` is an
-`adgeMatrix`, giving GPU acceleration on the dominant cost.
-Orthogonalization, `svd(B)`, and convergence tests remain on CPU where
-they belong (the subspace dimension `work` is always small).
+`A %*% v` and `w %*% A`. Both route through
+[`am_matmul()`](https://bbuchsbaum.github.io/amatrix/reference/am_matmul.md)
+when `A` is an `adgeMatrix`, giving GPU acceleration on the dominant
+cost. Orthogonalization, `svd(B)`, and convergence tests remain on CPU
+where they belong (the subspace dimension `work` is always small).
 
 Do **not** pass `mult=` — it is deprecated in irlba and forces a
 non-standard dispatch path. Pass an `adgeMatrix` instead.
@@ -91,7 +94,7 @@ non-standard dispatch path. Pass an `adgeMatrix` instead.
 ## See also
 
 [`adgeMatrix`](https://bbuchsbaum.github.io/amatrix/reference/adgeMatrix.md),
-[`svd_factor`](https://bbuchsbaum.github.io/amatrix/reference/svd_factor.md)
+[`am_svd_factor`](https://bbuchsbaum.github.io/amatrix/reference/am_svd_factor.md)
 
 ## Examples
 

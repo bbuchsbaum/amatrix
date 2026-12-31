@@ -18,8 +18,8 @@ am_ewise_inplace(h, rhs, op)
 
 - rhs:
 
-  A length-1 numeric scalar, or a `resident_handle` with identical
-  dimensions to `h`.
+  A length-1 numeric scalar, or an active `resident_handle` on the same
+  backend with identical dimensions to `h`.
 
 - op:
 

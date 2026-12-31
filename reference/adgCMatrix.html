@@ -11,7 +11,7 @@ user-facing constructor for sparse amatrix objects."><link href="../albers.css" 
 
     <a class="navbar-brand me-2" href="../index.html">amatrix</a>
 
-    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">0.1.0</small>
+    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">0.2.0</small>
 
 
     <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbar" aria-controls="navbar" aria-expanded="false" aria-label="Toggle navigation">
@@ -24,6 +24,7 @@ user-facing constructor for sparse amatrix objects."><link href="../albers.css" 
 <li class="nav-item dropdown">
   <button class="nav-link dropdown-toggle" type="button" id="dropdown-articles" data-bs-toggle="dropdown" aria-expanded="false" aria-haspopup="true">Articles</button>
   <ul class="dropdown-menu" aria-labelledby="dropdown-articles"><li><a class="dropdown-item" href="../articles/gpu.html">GPU Acceleration: Zero to First Matmul</a></li>
+    <li><a class="dropdown-item" href="../articles/package-authors.html">Using amatrix in Your Own Package</a></li>
     <li><a class="dropdown-item" href="../articles/performance.html">When is amatrix fast?</a></li>
   </ul></li>
 <li class="nav-item"><a class="nav-link" href="../news/index.html">Changelog</a></li>
@@ -71,10 +72,15 @@ user-facing constructor for sparse amatrix objects.</p>
 
 
 <dt id="arg-mode">mode<a class="anchor" aria-label="anchor" href="#arg-mode"></a></dt>
-<dd><p>Single string shortcut passed to
-<code>.amatrix_resolve_mode()</code>. Pass <code>NULL</code> to use the
-individual arguments. <code>mode = "fast"</code> prefers an available
-fast-capable accelerator automatically, with CPU fallback.</p></dd>
+<dd><p>One of <code>"exact"</code>, <code>"fast"</code> or its explicit
+alias <code>"float32"</code>; sets <code>backend</code>, <code>policy</code> and
+<code>precision</code> together (<code>NULL</code> uses the individual arguments).
+<code>"exact"</code> computes in double precision on the CPU.
+<code>"fast"</code> / <code>"float32"</code> <strong>permits single-precision
+(float32) arithmetic</strong>, about 7 significant digits instead of 16, so
+that an available accelerator can be used; results then differ from
+base R at roughly the <code>1e-6</code> relative level. With no accelerator
+available it falls back to the CPU in double precision.</p></dd>
 
 
 <dt id="arg-backend">backend<a class="anchor" aria-label="anchor" href="#arg-backend"></a></dt>
@@ -94,7 +100,8 @@ backend.</p></dd>
 
 
 <dt id="arg-precision">precision<a class="anchor" aria-label="anchor" href="#arg-precision"></a></dt>
-<dd><p>Single string; <code>"strict"</code> or <code>"fast"</code>.</p></dd>
+<dd><p>Single string; <code>"strict"</code> (double precision) or
+<code>"fast"</code> (single precision permitted).</p></dd>
 
 </dl></div>
     <div class="section level2">

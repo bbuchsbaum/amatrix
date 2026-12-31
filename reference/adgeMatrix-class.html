@@ -15,7 +15,7 @@ directly to BLAS."><link href="../albers.css" rel="stylesheet"><script>window.al
 
     <a class="navbar-brand me-2" href="../index.html">amatrix</a>
 
-    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">0.1.0</small>
+    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">0.2.0</small>
 
 
     <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbar" aria-controls="navbar" aria-expanded="false" aria-label="Toggle navigation">
@@ -28,6 +28,7 @@ directly to BLAS."><link href="../albers.css" rel="stylesheet"><script>window.al
 <li class="nav-item dropdown">
   <button class="nav-link dropdown-toggle" type="button" id="dropdown-articles" data-bs-toggle="dropdown" aria-expanded="false" aria-haspopup="true">Articles</button>
   <ul class="dropdown-menu" aria-labelledby="dropdown-articles"><li><a class="dropdown-item" href="../articles/gpu.html">GPU Acceleration: Zero to First Matmul</a></li>
+    <li><a class="dropdown-item" href="../articles/package-authors.html">Using amatrix in Your Own Package</a></li>
     <li><a class="dropdown-item" href="../articles/performance.html">When is amatrix fast?</a></li>
   </ul></li>
 <li class="nav-item"><a class="nav-link" href="../news/index.html">Changelog</a></li>
@@ -57,12 +58,23 @@ directly to BLAS.</p>
 
 
     <div class="section level2">
+    <h2 id="details">Details<a class="anchor" aria-label="anchor" href="#details"></a></h2>
+    <p>For direct Matrix factorizations and structural operations such as
+<code>lu</code>, <code>Schur</code>, <code>forceSymmetric</code> and <code>pack</code>, a device-only
+result or a matrix modified through a shared handle supplies its current
+values to Matrix. Matrix chooses the storage and factor classes. The
+<code>qr</code> and <code>chol</code> methods retain the backend-aware interface.
+Use <code>with_amatrix(keep_classes = TRUE, code = ...)</code> to request the
+installed Matrix classes for those methods as well.</p>
+    </div>
+    <div class="section level2">
     <h2 id="see-also">See also<a class="anchor" aria-label="anchor" href="#see-also"></a></h2>
     <div class="dont-index"><p><code><a href="adgeMatrix.html">adgeMatrix</a></code> for the user-facing constructor,
   <code><a href="adgCMatrix.html">adgCMatrix</a></code> for the sparse counterpart</p></div>
     </div>
 
-  </main></div>
+  </main><aside class="col-md-3"><nav id="toc" aria-label="Table of contents"><h2>On this page</h2>
+    </nav></aside></div>
 
 
     <footer><div class="pkgdown-footer-left">

@@ -11,7 +11,8 @@ new_adgeMatrix(
   preferred_backend = .amatrix_default_preferred_backend(policy, precision),
   policy = amatrix_default_policy(),
   precision = amatrix_default_precision(),
-  src_id = ""
+  src_id = "",
+  automatic = missing(preferred_backend)
 )
 ```
 
@@ -40,6 +41,10 @@ new_adgeMatrix(
 
   String recording the source object identifier. Pass `""` (default) for
   new objects.
+
+- automatic:
+
+  Whether the user left backend selection to amatrix.
 
 ## Value
 

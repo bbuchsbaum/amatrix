@@ -25,7 +25,7 @@
 
     <a class="navbar-brand me-2" href="index.html">amatrix</a>
 
-    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">0.1.0</small>
+    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">0.2.0</small>
 
 
     <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbar" aria-controls="navbar" aria-expanded="false" aria-label="Toggle navigation">
@@ -40,6 +40,7 @@
   <button class="nav-link dropdown-toggle" type="button" id="dropdown-articles" data-bs-toggle="dropdown" aria-expanded="false" aria-haspopup="true">Articles</button>
   <ul class="dropdown-menu" aria-labelledby="dropdown-articles">
 <li><a class="dropdown-item" href="articles/gpu.html">GPU Acceleration: Zero to First Matmul</a></li>
+    <li><a class="dropdown-item" href="articles/package-authors.html">Using amatrix in Your Own Package</a></li>
     <li><a class="dropdown-item" href="articles/performance.html">When is amatrix fast?</a></li>
   </ul>
 </li>
@@ -66,12 +67,12 @@
 <div class="section level2">
 <h2 id="what-problem-does-it-solve">What problem does it solve?<a class="anchor" aria-label="anchor" href="#what-problem-does-it-solve"></a>
 </h2>
-<p>If your workflow already starts with matrices and ends in <code>%*%</code>, <code><a href="https://rdrr.io/r/base/crossprod.html" class="external-link">crossprod()</a></code>, <code><a href="https://rdrr.io/r/base/qr.html" class="external-link">qr()</a></code>, or repeated least-squares fits, <code>amatrix</code> gives you:</p>
+<p>If your workflow already starts with matrices and ends in <code>%*%</code>, <code><a href="reference/matrix-exports.html">crossprod()</a></code>, <code><a href="https://rdrr.io/r/base/qr.html" class="external-link">qr()</a></code>, or repeated least-squares fits, <code>amatrix</code> gives you:</p>
 <ul>
 <li>Matrix-compatible dense and sparse objects</li>
 <li>predictable CPU fallback when no accelerator backend is available</li>
 <li>optional fast backends such as MLX on Apple Silicon</li>
-<li>shared-design workflows such as <code><a href="reference/many_lm.html">many_lm()</a></code>
+<li>shared-design workflows such as <code><a href="reference/am_many_lm.html">am_many_lm()</a></code>
 </li>
 </ul>
 <p>You do not need to adopt a new tensor framework or rewrite the analysis around a separate object model.</p>
@@ -88,7 +89,7 @@
 <span></span>
 <span><span class="co"># Safe default: strict CPU semantics</span></span>
 <span><span class="va">X_am</span> <span class="op">&lt;-</span> <span class="fu"><a href="reference/adgeMatrix.html">adgeMatrix</a></span><span class="op">(</span><span class="va">X</span><span class="op">)</span></span>
-<span><span class="va">fit</span> <span class="op">&lt;-</span> <span class="fu"><a href="reference/many_lm.html">many_lm</a></span><span class="op">(</span><span class="va">X_am</span>, <span class="va">Y</span>, method <span class="op">=</span> <span class="st">"qr"</span>, cache <span class="op">=</span> <span class="cn">TRUE</span>,</span>
+<span><span class="va">fit</span> <span class="op">&lt;-</span> <span class="fu"><a href="reference/am_many_lm.html">am_many_lm</a></span><span class="op">(</span><span class="va">X_am</span>, <span class="va">Y</span>, method <span class="op">=</span> <span class="st">"qr"</span>, cache <span class="op">=</span> <span class="cn">TRUE</span>,</span>
 <span>               include_residuals <span class="op">=</span> <span class="cn">TRUE</span><span class="op">)</span></span>
 <span></span>
 <span><span class="fu"><a href="https://rdrr.io/r/base/dim.html" class="external-link">dim</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/stats/coef.html" class="external-link">coef</a></span><span class="op">(</span><span class="va">fit</span><span class="op">)</span><span class="op">)</span></span>
@@ -96,31 +97,154 @@
 <p>On a machine with an available accelerator backend, the workflow stays the same and only the constructor metadata changes.</p>
 <div class="sourceCode" id="cb2"><pre class="downlit sourceCode r">
 <code class="sourceCode R"><span><span class="va">X_fast</span> <span class="op">&lt;-</span> <span class="fu"><a href="reference/adgeMatrix.html">adgeMatrix</a></span><span class="op">(</span><span class="va">X</span>, mode <span class="op">=</span> <span class="st">"fast"</span><span class="op">)</span></span>
-<span><span class="va">fit_fast</span> <span class="op">&lt;-</span> <span class="fu"><a href="reference/many_lm.html">many_lm</a></span><span class="op">(</span><span class="va">X_fast</span>, <span class="va">Y</span>, method <span class="op">=</span> <span class="st">"qr"</span>, cache <span class="op">=</span> <span class="cn">TRUE</span><span class="op">)</span></span></code></pre></div>
+<span><span class="va">fit_fast</span> <span class="op">&lt;-</span> <span class="fu"><a href="reference/am_many_lm.html">am_many_lm</a></span><span class="op">(</span><span class="va">X_fast</span>, <span class="va">Y</span>, method <span class="op">=</span> <span class="st">"qr"</span>, cache <span class="op">=</span> <span class="cn">TRUE</span><span class="op">)</span></span></code></pre></div>
+</div>
+<div class="section level2">
+<h2 id="using-existing-matrix-code">Using existing Matrix code<a class="anchor" aria-label="anchor" href="#using-existing-matrix-code"></a>
+</h2>
+<p>For common dense and sparse workflows, replace <code><a href="https://codeberg.org/jaganmn/Matrix" class="external-link">library(Matrix)</a></code> with <code><a href="https://bbuchsbaum.github.io/amatrix/">library(amatrix)</a></code>. The package re-exports Matrix’s constructors, helpers, S4 classes and methods, including version-specific names such as <code>expand2</code> when available. Plain constructors preserve the original classes and continue to run Matrix code. Packages can use <code>importClassesFrom(amatrix, dgeMatrix, dgCMatrix)</code> in <code>NAMESPACE</code>. The <a href="planning_docs/quality-tracking.html#38-compatibility-checks">compatibility checks</a> passed with 21 Matrix releases from 1.5-0 through 1.7-8 on Ubuntu, macOS and Windows.</p>
+<div class="sourceCode" id="cb3"><pre class="downlit sourceCode r">
+<code class="sourceCode R"><span><span class="kw"><a href="https://rdrr.io/r/base/library.html" class="external-link">library</a></span><span class="op">(</span><span class="va"><a href="https://bbuchsbaum.github.io/amatrix/">amatrix</a></span><span class="op">)</span></span>
+<span><span class="va">X</span> <span class="op">&lt;-</span> <span class="fu"><a href="reference/matrix-exports.html">sparseMatrix</a></span><span class="op">(</span>i <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="fl">1</span>, <span class="fl">2</span>, <span class="fl">3</span>, <span class="fl">3</span><span class="op">)</span>, j <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="fl">1</span>, <span class="fl">2</span>, <span class="fl">1</span>, <span class="fl">2</span><span class="op">)</span>, x <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="fl">1</span>, <span class="fl">2</span>, <span class="fl">3</span>, <span class="fl">4</span><span class="op">)</span><span class="op">)</span></span>
+<span><span class="va">A</span> <span class="op">&lt;-</span> <span class="fu"><a href="reference/matrix-exports.html">crossprod</a></span><span class="op">(</span><span class="va">X</span><span class="op">)</span> <span class="op">+</span> <span class="fu"><a href="reference/matrix-exports.html">Diagonal</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/nrow.html" class="external-link">ncol</a></span><span class="op">(</span><span class="va">X</span><span class="op">)</span><span class="op">)</span></span>
+<span><span class="fu"><a href="https://rdrr.io/r/base/solve.html" class="external-link">solve</a></span><span class="op">(</span><span class="va">A</span>, <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="fl">1</span>, <span class="fl">2</span><span class="op">)</span><span class="op">)</span></span>
+<span><span class="fu"><a href="https://rdrr.io/r/base/colSums.html" class="external-link">rowSums</a></span><span class="op">(</span><span class="va">X</span>, sparseResult <span class="op">=</span> <span class="cn">TRUE</span><span class="op">)</span></span></code></pre></div>
+<div class="section level3">
+<h3 id="accelerate-a-calculation-and-keep-matrix-classes">Accelerate a calculation and keep Matrix classes<a class="anchor" aria-label="anchor" href="#accelerate-a-calculation-and-keep-matrix-classes"></a>
+</h3>
+<p>Put the calculation, including its loops, in one <code><a href="reference/with_amatrix.html">with_amatrix()</a></code> block. With <code>keep_classes = TRUE</code> the inputs and intermediate results keep their ordinary Matrix classes. The default session precision is strict double. Add <code>precision = "fast"</code> to allow float32 on an available accelerator. The planner chooses a device for each eligible operation, accounting for input size and transfer costs. Small operations usually stay on the CPU. On Apple Silicon with the native MLX and Metal add-ons installed, the same block can use MLX for a large dense product and Metal for a wide sparse product. There is no need to set a backend on either operand. Leaving the block restores the previous session precision.</p>
+<div class="sourceCode" id="cb4"><pre class="downlit sourceCode r">
+<code class="sourceCode R"><span><span class="kw"><a href="https://rdrr.io/r/base/library.html" class="external-link">library</a></span><span class="op">(</span><span class="va"><a href="https://bbuchsbaum.github.io/amatrix/">amatrix</a></span><span class="op">)</span></span>
+<span><span class="va">X</span> <span class="op">&lt;-</span> <span class="fu"><a href="reference/matrix-exports.html">Matrix</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/matrix.html" class="external-link">matrix</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/stats/Normal.html" class="external-link">rnorm</a></span><span class="op">(</span><span class="fl">2048</span> <span class="op">*</span> <span class="fl">2048</span><span class="op">)</span>, <span class="fl">2048</span><span class="op">)</span>, sparse <span class="op">=</span> <span class="cn">FALSE</span><span class="op">)</span></span>
+<span><span class="va">Y</span> <span class="op">&lt;-</span> <span class="fu"><a href="reference/matrix-exports.html">Matrix</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/matrix.html" class="external-link">matrix</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/stats/Normal.html" class="external-link">rnorm</a></span><span class="op">(</span><span class="fl">2048</span> <span class="op">*</span> <span class="fl">1024</span><span class="op">)</span>, <span class="fl">2048</span><span class="op">)</span>, sparse <span class="op">=</span> <span class="cn">FALSE</span><span class="op">)</span></span>
+<span><span class="va">result</span> <span class="op">&lt;-</span> <span class="fu"><a href="reference/with_amatrix.html">with_amatrix</a></span><span class="op">(</span>keep_classes <span class="op">=</span> <span class="cn">TRUE</span>, precision <span class="op">=</span> <span class="st">"fast"</span>, code <span class="op">=</span> <span class="op">{</span></span>
+<span>  <span class="va">P</span> <span class="op">&lt;-</span> <span class="va">X</span> <span class="op"><a href="https://rdrr.io/r/base/matmult.html" class="external-link">%*%</a></span> <span class="va">Y</span></span>
+<span>  <span class="fu"><a href="https://rdrr.io/r/base/stopifnot.html" class="external-link">stopifnot</a></span><span class="op">(</span><span class="fu">is</span><span class="op">(</span><span class="va">P</span>, <span class="st">"dgeMatrix"</span><span class="op">)</span><span class="op">)</span></span>
+<span>  <span class="fu"><a href="https://rdrr.io/r/base/list.html" class="external-link">list</a></span><span class="op">(</span>totals <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/colSums.html" class="external-link">rowSums</a></span><span class="op">(</span><span class="va">P</span><span class="op">)</span>, gram <span class="op">=</span> <span class="fu"><a href="reference/matrix-exports.html">crossprod</a></span><span class="op">(</span><span class="va">P</span><span class="op">)</span><span class="op">)</span></span>
+<span><span class="op">}</span><span class="op">)</span></span></code></pre></div>
+<p>An unread dense result can go straight into another operation on the same GPU. For example, MLX can reuse <code>P</code> for the sums and the cross-product. R still sees an ordinary double vector in <code>P@x</code>. Reading the values, editing the data or changing its shape can require a transfer. Set <code>options(amatrix.defer_host = FALSE)</code> to request eager downloads.</p>
+<p>Unqualified calls inside the block can use accelerated products, arithmetic, sums, means, transposes, diagonal and column extraction, solves and QR helpers. Other classes and arguments use the installed Matrix methods. For example, <code>Matrix::crossprod(P)</code> explicitly requests Matrix’s own generic. Assignments stay local. Functions defined outside the block keep their own lexical scope. A dense solve can cache its factors privately, so code that inspects <code>X@factors</code> can see a difference.</p>
+<p>This also works if you already wrapped an input or saved a factor. Inside a class-preserving block, unqualified <code><a href="https://rdrr.io/r/base/qr.html" class="external-link">qr()</a></code>, <code><a href="reference/matrix-exports.html">lu()</a></code>, <code><a href="https://rdrr.io/r/base/chol.html" class="external-link">chol()</a></code>, <code><a href="reference/matrix-exports.html">Cholesky()</a></code>, <code><a href="reference/matrix-exports.html">BunchKaufman()</a></code> and <code><a href="reference/matrix-exports.html">Schur()</a></code> use the classes returned by your installed Matrix version. For example, the following code uses an existing QR factor and checks the class of a fresh one.</p>
+<div class="sourceCode" id="cb5"><pre class="downlit sourceCode r">
+<code class="sourceCode R"><span><span class="va">A</span> <span class="op">&lt;-</span> <span class="fu"><a href="reference/matrix-exports.html">Matrix</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/matrix.html" class="external-link">matrix</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="fl">4</span>, <span class="fl">1</span>, <span class="fl">2</span>, <span class="fl">3</span><span class="op">)</span>, <span class="fl">2L</span><span class="op">)</span>, sparse <span class="op">=</span> <span class="cn">FALSE</span><span class="op">)</span></span>
+<span><span class="va">x</span> <span class="op">&lt;-</span> <span class="fu"><a href="reference/adgeMatrix.html">adgeMatrix</a></span><span class="op">(</span><span class="va">A</span>, mode <span class="op">=</span> <span class="st">"exact"</span><span class="op">)</span></span>
+<span><span class="va">fit</span> <span class="op">&lt;-</span> <span class="fu"><a href="reference/am_qr.html">am_qr</a></span><span class="op">(</span><span class="va">x</span><span class="op">)</span></span>
+<span><span class="va">out</span> <span class="op">&lt;-</span> <span class="fu"><a href="reference/with_amatrix.html">with_amatrix</a></span><span class="op">(</span>keep_classes <span class="op">=</span> <span class="cn">TRUE</span>, code <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/list.html" class="external-link">list</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/qr.html" class="external-link">qr</a></span><span class="op">(</span><span class="va">x</span><span class="op">)</span>, <span class="fu"><a href="https://rdrr.io/r/base/qraux.html" class="external-link">qr.R</a></span><span class="op">(</span><span class="va">fit</span><span class="op">)</span><span class="op">)</span><span class="op">)</span></span>
+<span><span class="fu"><a href="https://rdrr.io/r/base/stopifnot.html" class="external-link">stopifnot</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/identical.html" class="external-link">identical</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/class.html" class="external-link">class</a></span><span class="op">(</span><span class="va">out</span><span class="op">[[</span><span class="fl">1L</span><span class="op">]</span><span class="op">]</span><span class="op">)</span>, <span class="fu"><a href="https://rdrr.io/r/base/class.html" class="external-link">class</a></span><span class="op">(</span><span class="fu">Matrix</span><span class="fu">::</span><span class="fu"><a href="https://rdrr.io/pkg/Matrix/man/qr-methods.html" class="external-link">qr</a></span><span class="op">(</span><span class="va">A</span><span class="op">)</span><span class="op">)</span><span class="op">)</span>,</span>
+<span>          <span class="fu"><a href="https://rdrr.io/r/base/identical.html" class="external-link">identical</a></span><span class="op">(</span><span class="va">out</span><span class="op">[[</span><span class="fl">2L</span><span class="op">]</span><span class="op">]</span>, <span class="fu">Matrix</span><span class="fu">::</span><span class="fu">qr.R</span><span class="op">(</span><span class="fu">Matrix</span><span class="fu">::</span><span class="fu"><a href="https://rdrr.io/pkg/Matrix/man/qr-methods.html" class="external-link">qr</a></span><span class="op">(</span><span class="va">A</span><span class="op">)</span><span class="op">)</span><span class="op">)</span><span class="op">)</span></span></code></pre></div>
+<p>Use finite entries for packed symmetric matrices. Inside a <code>keep_classes = TRUE</code> block, the default <code><a href="reference/matrix-exports.html">BunchKaufman()</a></code> method rejects non-finite entries before they reach LAPACK. Some builds can crash on a NaN pivot. Calling <code><a href="https://rdrr.io/pkg/Matrix/man/BunchKaufman-methods.html" class="external-link">Matrix::BunchKaufman()</a></code> directly bypasses this check.</p>
+<p>For repeated calls, define the function inside the block once. Its unqualified operators keep using the block’s settings when you call it later. The function accepts ordinary Matrix objects.</p>
+<div class="sourceCode" id="cb6"><pre class="downlit sourceCode r">
+<code class="sourceCode R"><span><span class="va">multiply</span> <span class="op">&lt;-</span> <span class="fu"><a href="reference/with_amatrix.html">with_amatrix</a></span><span class="op">(</span>keep_classes <span class="op">=</span> <span class="cn">TRUE</span>, code <span class="op">=</span> <span class="kw">function</span><span class="op">(</span><span class="va">a</span>, <span class="va">b</span><span class="op">)</span> <span class="va">a</span> <span class="op"><a href="https://rdrr.io/r/base/matmult.html" class="external-link">%*%</a></span> <span class="va">b</span><span class="op">)</span></span>
+<span><span class="va">A</span> <span class="op">&lt;-</span> <span class="fu"><a href="reference/matrix-exports.html">Matrix</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/matrix.html" class="external-link">matrix</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="fl">1</span>, <span class="fl">2</span>, <span class="fl">3</span>, <span class="fl">4</span><span class="op">)</span>, <span class="fl">2L</span><span class="op">)</span>, sparse <span class="op">=</span> <span class="cn">FALSE</span><span class="op">)</span></span>
+<span><span class="fu"><a href="https://rdrr.io/r/base/stopifnot.html" class="external-link">stopifnot</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/identical.html" class="external-link">identical</a></span><span class="op">(</span><span class="fu">multiply</span><span class="op">(</span><span class="va">A</span>, <span class="va">A</span><span class="op">)</span>, <span class="va">A</span> <span class="op"><a href="https://rdrr.io/r/base/matmult.html" class="external-link">%*%</a></span> <span class="va">A</span><span class="op">)</span><span class="op">)</span></span></code></pre></div>
+</div>
+<div class="section level3">
+<h3 id="work-with-amatrix-objects">Work with amatrix objects<a class="anchor" aria-label="anchor" href="#work-with-amatrix-objects"></a>
+</h3>
+<p>Use <code>wrap = TRUE</code> to inspect device residency and retain explicit control over individual objects.</p>
+<div class="sourceCode" id="cb7"><pre class="downlit sourceCode r">
+<code class="sourceCode R"><span><span class="kw"><a href="https://rdrr.io/r/base/library.html" class="external-link">library</a></span><span class="op">(</span><span class="va"><a href="https://bbuchsbaum.github.io/amatrix/">amatrix</a></span><span class="op">)</span></span>
+<span><span class="va">result</span> <span class="op">&lt;-</span> <span class="fu"><a href="reference/with_amatrix.html">with_amatrix</a></span><span class="op">(</span>precision <span class="op">=</span> <span class="st">"fast"</span>, wrap <span class="op">=</span> <span class="cn">TRUE</span>, code <span class="op">=</span> <span class="op">{</span></span>
+<span>  <span class="va">X</span> <span class="op">&lt;-</span> <span class="fu"><a href="reference/matrix-exports.html">Matrix</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/matrix.html" class="external-link">matrix</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/stats/Normal.html" class="external-link">rnorm</a></span><span class="op">(</span><span class="fl">2048</span> <span class="op">*</span> <span class="fl">2048</span><span class="op">)</span>, <span class="fl">2048</span><span class="op">)</span>, sparse <span class="op">=</span> <span class="cn">FALSE</span><span class="op">)</span></span>
+<span>  <span class="fu"><a href="reference/matrix-exports.html">crossprod</a></span><span class="op">(</span><span class="va">X</span><span class="op">)</span></span>
+<span><span class="op">}</span><span class="op">)</span></span>
+<span><span class="fu"><a href="reference/amatrix_residency_info.html">amatrix_residency_info</a></span><span class="op">(</span><span class="va">result</span><span class="op">)</span></span></code></pre></div>
+<p>Inside this block, unqualified calls to <code>Matrix</code>, <code>sparseMatrix</code>, <code>rsparsematrix</code>, <code>bandSparse</code> and <code>bdiag</code> wrap general double dense and compressed-column results. Assignments stay local. Structured matrices and explicit calls such as <code><a href="https://rdrr.io/pkg/Matrix/man/Matrix.html" class="external-link">Matrix::Matrix()</a></code> keep their original classes.</p>
+<p>For existing inputs, give the block their names. It wraps each numeric base matrix, <code>dgeMatrix</code> or <code>dgCMatrix</code> once. The original variables stay unchanged.</p>
+<div class="sourceCode" id="cb8"><pre class="downlit sourceCode r">
+<code class="sourceCode R"><span><span class="va">X</span> <span class="op">&lt;-</span> <span class="fu"><a href="https://rdrr.io/r/base/matrix.html" class="external-link">matrix</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/stats/Normal.html" class="external-link">rnorm</a></span><span class="op">(</span><span class="fl">2048</span> <span class="op">*</span> <span class="fl">2048</span><span class="op">)</span>, <span class="fl">2048</span><span class="op">)</span></span>
+<span><span class="va">Y</span> <span class="op">&lt;-</span> <span class="fu">Matrix</span><span class="fu">::</span><span class="fu"><a href="https://rdrr.io/pkg/Matrix/man/Matrix.html" class="external-link">Matrix</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/matrix.html" class="external-link">matrix</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/stats/Normal.html" class="external-link">rnorm</a></span><span class="op">(</span><span class="fl">2048</span> <span class="op">*</span> <span class="fl">512</span><span class="op">)</span>, <span class="fl">2048</span><span class="op">)</span>, sparse <span class="op">=</span> <span class="cn">FALSE</span><span class="op">)</span></span>
+<span><span class="va">run</span> <span class="op">&lt;-</span> <span class="fu"><a href="reference/with_amatrix.html">with_amatrix</a></span><span class="op">(</span>precision <span class="op">=</span> <span class="st">"fast"</span>, wrap <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"X"</span>, <span class="st">"Y"</span><span class="op">)</span>, code <span class="op">=</span> <span class="op">{</span></span>
+<span>  <span class="va">plan</span> <span class="op">&lt;-</span> <span class="fu"><a href="reference/amatrix_backend_plan.html">amatrix_backend_plan</a></span><span class="op">(</span><span class="va">X</span>, <span class="st">"matmul"</span>, <span class="va">Y</span><span class="op">)</span></span>
+<span>  <span class="fu"><a href="https://rdrr.io/r/base/list.html" class="external-link">list</a></span><span class="op">(</span>backend <span class="op">=</span> <span class="va">plan</span><span class="op">$</span><span class="va">chosen</span>, product <span class="op">=</span> <span class="va">X</span> <span class="op"><a href="https://rdrr.io/r/base/matmult.html" class="external-link">%*%</a></span> <span class="va">Y</span><span class="op">)</span></span>
+<span><span class="op">}</span><span class="op">)</span></span>
+<span><span class="va">run</span><span class="op">$</span><span class="va">backend</span></span>
+<span><span class="fu"><a href="https://rdrr.io/r/base/matrix.html" class="external-link">as.matrix</a></span><span class="op">(</span><span class="va">run</span><span class="op">$</span><span class="va">product</span><span class="op">)</span><span class="op">[</span><span class="fl">1</span><span class="op">:</span><span class="fl">3</span>, <span class="fl">1</span><span class="op">:</span><span class="fl">3</span><span class="op">]</span></span></code></pre></div>
+<p>Previously wrapped objects keep their policy and precision. For a wrapper that outlives the block, use <code>as_adgCMatrix(X)</code> or <code>as_adgeMatrix(X)</code>. Put the block around the whole calculation, including any loops. Local versions of <code>%*%</code>, <code>crossprod</code>, <code>tcrossprod</code>, row and column sums and means save repeated method lookup on eligible inputs. Other arguments and classes go through the original generic. Functions defined outside the block keep their own lexical scope.</p>
+<p>The package still depends on Matrix. See <code><a href="reference/matrix-exports.html">help("matrix-exports")</a></code> for the re-exported functions. A wrapped dense cross-product returns an <code>adgeMatrix</code>, while Matrix can return a symmetric <code>dpoMatrix</code>. A wrapped QR returns an <code>amQR</code>. On CPU, large self-products can use the upper triangle until an operation needs the full matrix. Sparse pairs stay compressed. Use <code><a href="reference/amatrix_materialize_host.html">amatrix_materialize_host()</a></code> to get a regular <code>dgeMatrix</code> or <code>dgCMatrix</code> from a wrapped matrix. The same function returns <code>qr</code> or <code>sparseQR</code> for an <code>amQR</code>, a <code>denseLU</code> for an <code>amLU</code>, and Matrix’s upper triangular factor for an <code>amChol</code>.</p>
+</div>
+<div class="section level3">
+<h3 id="performance-against-matrix">Performance against Matrix<a class="anchor" aria-label="anchor" href="#performance-against-matrix"></a>
+</h3>
+<p>On an Apple M3 Max with R 4.5.1, Matrix 1.7-3 and Apple Accelerate, amatrix won all 28 cases in the <a href="planning_docs/benchmarks/matrix-original-20261229.csv">original benchmark</a> across six fresh processes, with a median speedup of 1.75×. The closest result was a 512 × 512 dense product at 1.004×.</p>
+<p>All six paths also won the original 28 cases in a paired comparison. The table includes 70 additional cases at sizes 1, 2, 4, 8 and 16. Each entry gives wins and median speedup across the 98 cases.</p>
+<table class="table">
+<colgroup>
+<col width="27%">
+<col width="36%">
+<col width="36%">
+</colgroup>
+<thead><tr>
+<th>How the expression ran</th>
+<th align="right">Strict double</th>
+<th align="right">Automatic, float32 allowed</th>
+</tr></thead>
+<tbody>
+<tr>
+<td>Ordinary Matrix classes inside one block</td>
+<td align="right">98/98, 3.19×</td>
+<td align="right">98/98, 2.84×</td>
+</tr>
+<tr>
+<td>Wrapped objects inside one block</td>
+<td align="right">98/98, 2.53×</td>
+<td align="right">98/98, 2.23×</td>
+</tr>
+<tr>
+<td>Wrapped objects using S4 directly</td>
+<td align="right">90/98, 1.71×</td>
+<td align="right">88/98, 1.51×</td>
+</tr>
+</tbody>
+</table>
+<p>Direct S4 tied or lost on some tiny dense row sums and column means. <a href="planning_docs/benchmarks/matrix-hosted-timings-20261229.csv">Hosted CPU checks</a> with Matrix 1.7-8 on Ubuntu, macOS and Windows also found 98/98 wins for both kinds of block. Direct S4 won 90/98 on each system.</p>
+<p>The <a href="planning_docs/benchmarks/matrix-core-20261229.csv">paired measurements</a> use preconstructed objects after first dispatch and exclude block entry. <a href="planning_docs/benchmarks/matrix-blocks-20261229.csv">Including setup</a>, Matrix was faster for a single 4 × 4 product. At eight products inside one class-preserving block, amatrix was 1.41× faster. With the function <a href="planning_docs/benchmarks/matrix-prepared-20261229.csv">defined once</a>, one product took 1.23 µs against 2.99 µs for Matrix.</p>
+<p><a href="planning_docs/benchmarks/matrix-routing-20261229.csv">Automatic routing</a> won 78/78 comparisons that included reading the full result on the host. The CPU handled 26, MLX handled 44 and Metal handled eight. A separate slot-read test won 71/78. Results depend on the machine, BLAS, access pattern and transfer costs.</p>
+<p>To compare preconstructed inputs on your machine, install the package and run <code>Rscript tools/benchmark-matrix-core.R --paired --tiny</code> with the optional <code>bench</code> package installed. Add <code>--keep-classes</code> for the ordinary Matrix block or <code>--scoped</code> for the wrapped block. Add <code>--auto</code> to permit float32. Save the CSV output and run <code>Rscript tools/summarize-matrix-core.R --tiny --require-faster run.csv</code> to flag any case where Matrix ties or wins. See the <a href="planning_docs/quality-tracking.html#36-cpu-comparison-with-matrix">measured timings and limits</a> for the test conditions and the separate GPU comparison.</p>
+</div>
 </div>
 <div class="section level2">
 <h2 id="how-does-backend-selection-work">How does backend selection work?<a class="anchor" aria-label="anchor" href="#how-does-backend-selection-work"></a>
 </h2>
 <p><code>amatrix</code> separates the matrix object from the execution backend. You can inspect what is available and what will be chosen for a specific operation.</p>
-<div class="sourceCode" id="cb3"><pre class="downlit sourceCode r">
+<div class="sourceCode" id="cb9"><pre class="downlit sourceCode r">
 <code class="sourceCode R"><span><span class="fu"><a href="reference/amatrix_backend_status.html">amatrix_backend_status</a></span><span class="op">(</span><span class="op">)</span></span>
 <span><span class="fu"><a href="reference/amatrix_backend_plan.html">amatrix_backend_plan</a></span><span class="op">(</span><span class="va">X_am</span>, <span class="st">"qr"</span><span class="op">)</span></span>
 <span><span class="fu"><a href="reference/amatrix_explain.html">amatrix_explain</a></span><span class="op">(</span><span class="va">X_am</span>, <span class="st">"qr"</span><span class="op">)</span></span></code></pre></div>
 <p>If no accelerator backend is available, the same code still runs on CPU.</p>
-<p>For library code, the default per-object path is to wrap at the boundary with <code>mode = "fast"</code> and then keep the rest of the code generic:</p>
-<div class="sourceCode" id="cb4"><pre class="downlit sourceCode r">
-<code class="sourceCode R"><span><span class="va">X_am</span> <span class="op">&lt;-</span> <span class="fu"><a href="reference/as_adgeMatrix.html">as_adgeMatrix</a></span><span class="op">(</span><span class="va">X</span>, mode <span class="op">=</span> <span class="st">"fast"</span><span class="op">)</span></span>
-<span><span class="va">fit</span> <span class="op">&lt;-</span> <span class="fu"><a href="reference/many_lm.html">many_lm</a></span><span class="op">(</span><span class="va">X_am</span>, <span class="va">Y</span>, method <span class="op">=</span> <span class="st">"qr"</span>, cache <span class="op">=</span> <span class="cn">TRUE</span><span class="op">)</span></span></code></pre></div>
-<p>That asks <code>amatrix</code> to prefer an available fast-capable accelerator automatically and otherwise fall back to CPU. You do not need to hardcode <code>"mlx"</code> or set session-global defaults first.</p>
-<p>If a caller wants to flip defaults for one local block instead of one object, use <code><a href="reference/with_amatrix.html">with_amatrix()</a></code>:</p>
-<div class="sourceCode" id="cb5"><pre class="downlit sourceCode r">
-<code class="sourceCode R"><span><span class="fu"><a href="reference/with_amatrix.html">with_amatrix</a></span><span class="op">(</span>policy <span class="op">=</span> <span class="st">"auto"</span>, precision <span class="op">=</span> <span class="st">"fast"</span>, <span class="op">{</span></span>
-<span>  <span class="va">X_am</span> <span class="op">&lt;-</span> <span class="fu"><a href="reference/as_adgeMatrix.html">as_adgeMatrix</a></span><span class="op">(</span><span class="va">X</span><span class="op">)</span></span>
-<span>  <span class="va">fit</span> <span class="op">&lt;-</span> <span class="fu"><a href="reference/many_lm.html">many_lm</a></span><span class="op">(</span><span class="va">X_am</span>, <span class="va">Y</span>, method <span class="op">=</span> <span class="st">"qr"</span>, cache <span class="op">=</span> <span class="cn">TRUE</span><span class="op">)</span></span>
+<p>Use <code>with_amatrix(precision = "fast", wrap = TRUE, code = {...})</code> for a single calculation or call <code><a href="reference/amatrix_use_gpu.html">amatrix_use_gpu()</a></code> once for new wrapped objects throughout a session. On Apple Silicon with MLX and Metal installed, MLX can run dense products and Metal can handle a sparse operand on either side of <code>%*%</code>, <code><a href="reference/matrix-exports.html">crossprod()</a></code> or <code><a href="reference/matrix-exports.html">tcrossprod()</a></code>. If amatrix selected MLX automatically, it only considers Metal once the sparse input has at least 500,000 stored entries. The dense block needs at least 64 columns after transposition, or 512 rows for a dense left operand. The final choice depends on the dimensions, transfer costs and any local calibration. An explicit backend, a disabled driver or a live device binding takes priority. Call <code><a href="reference/amatrix_backend_plan.html">amatrix_backend_plan()</a></code> on wrapped inputs before the operation, as in the named-input example. Use <code><a href="reference/amatrix_residency_info.html">amatrix_residency_info()</a></code> on the wrapped result to inspect its current device binding.</p>
+<p>MLX and Metal can keep intermediate results on device until R reads the values. <code>options(amatrix.defer_host = FALSE)</code> requests eager downloads. After an in-place write through a resident handle, read the updated object with <code><a href="https://rdrr.io/r/base/matrix.html" class="external-link">as.matrix()</a></code> or <code><a href="reference/amatrix_materialize_host.html">amatrix_materialize_host()</a></code>. A raw slot can still contain the previous host data.</p>
+<p>For dense products and Gram matrices, amatrix uses the optimized BLAS linked to R when it recognizes one. On reference BLAS builds, finite double products with all dimensions at least 32 use a blocked CPU kernel. If R uses an optimized library under a generic filename, set <code>options(amatrix.host_blas = "optimized")</code> to keep using it.</p>
+<p>On Apple Silicon, x86-64 Linux and x86-64 Windows, CPU kernels can reuse up to 64 MiB of idle output storage after garbage collection. Check <code>amatrix_memory_stats()$cpu_workspace</code>, release idle storage with <code><a href="reference/amatrix_gc.html">amatrix_gc()</a></code>, or disable reuse with <code>options(amatrix.cpu_workspace_mb = 0)</code>. On Apple Silicon, arithmetic starts using multiple workers at smaller sizes when the result needs fresh storage.</p>
+<p>The CPU backend can divide larger sparse-by-dense products among up to six workers. It uses system dispatch on macOS and OpenMP when available elsewhere. Set <code>options(amatrix.cpu_threads = 1L)</code> to run amatrix’s CPU kernels serially. This leaves BLAS and GPU settings unchanged. Use <code>Rscript tools/benchmark-matrix-mixed.R</code> to compare both operand orders with Matrix, or add <code>--edges</code> to check narrow and partial groups of columns.</p>
+<p>For library code, set <code>mode = "fast"</code> at the boundary and keep the calculation generic. Here every column of <code>responses</code> has the same design matrix.</p>
+<div class="sourceCode" id="cb10"><pre class="downlit sourceCode r">
+<code class="sourceCode R"><span><span class="va">design</span> <span class="op">&lt;-</span> <span class="fu"><a href="https://rdrr.io/r/base/matrix.html" class="external-link">matrix</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/stats/Normal.html" class="external-link">rnorm</a></span><span class="op">(</span><span class="fl">120</span> <span class="op">*</span> <span class="fl">6</span><span class="op">)</span>, <span class="fl">120</span><span class="op">)</span></span>
+<span><span class="va">responses</span> <span class="op">&lt;-</span> <span class="fu"><a href="https://rdrr.io/r/base/matrix.html" class="external-link">matrix</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/stats/Normal.html" class="external-link">rnorm</a></span><span class="op">(</span><span class="fl">120</span> <span class="op">*</span> <span class="fl">8</span><span class="op">)</span>, <span class="fl">120</span><span class="op">)</span></span>
+<span><span class="va">X_am</span> <span class="op">&lt;-</span> <span class="fu"><a href="reference/as_adgeMatrix.html">as_adgeMatrix</a></span><span class="op">(</span><span class="va">design</span>, mode <span class="op">=</span> <span class="st">"fast"</span><span class="op">)</span></span>
+<span><span class="va">fit</span> <span class="op">&lt;-</span> <span class="fu"><a href="reference/am_many_lm.html">am_many_lm</a></span><span class="op">(</span><span class="va">X_am</span>, <span class="va">responses</span>, method <span class="op">=</span> <span class="st">"qr"</span>, cache <span class="op">=</span> <span class="cn">TRUE</span><span class="op">)</span></span></code></pre></div>
+<p>The equivalent choice for a local block is <code>precision = "fast"</code>.</p>
+<div class="sourceCode" id="cb11"><pre class="downlit sourceCode r">
+<code class="sourceCode R"><span><span class="va">fit</span> <span class="op">&lt;-</span> <span class="fu"><a href="reference/with_amatrix.html">with_amatrix</a></span><span class="op">(</span>policy <span class="op">=</span> <span class="st">"auto"</span>, precision <span class="op">=</span> <span class="st">"fast"</span>, code <span class="op">=</span> <span class="op">{</span></span>
+<span>  <span class="va">X_am</span> <span class="op">&lt;-</span> <span class="fu"><a href="reference/as_adgeMatrix.html">as_adgeMatrix</a></span><span class="op">(</span><span class="va">design</span><span class="op">)</span></span>
+<span>  <span class="fu"><a href="reference/am_many_lm.html">am_many_lm</a></span><span class="op">(</span><span class="va">X_am</span>, <span class="va">responses</span>, method <span class="op">=</span> <span class="st">"qr"</span>, cache <span class="op">=</span> <span class="cn">TRUE</span><span class="op">)</span></span>
 <span><span class="op">}</span><span class="op">)</span></span></code></pre></div>
-<p>Persistent session setters such as <code><a href="reference/amatrix_set_default_policy.html">amatrix_set_default_policy()</a></code> and <code><a href="reference/amatrix_set_default_precision.html">amatrix_set_default_precision()</a></code> are still available for power users who genuinely want session-wide behavior, for example from <code>.Rprofile</code>.</p>
-<p>For especially hot repeated paths, you can still bind resident storage explicitly with <code><a href="reference/amatrix_bind_resident.html">amatrix_bind_resident()</a></code>, but that should be an optimization step rather than the default package-author workflow.</p>
+<p>For explicit control over the lifetime of device buffers, see <code><a href="reference/amatrix_bind_resident.html">amatrix_bind_resident()</a></code>.</p>
 <p>If you maintain a package and want a complete worked example of this adoption path, see <a href="demopkg/amatrix.demo"><code>demopkg/amatrix.demo</code></a> in this repo: logistic regression via IRLS whose hot kernels are <code>amatrix</code> calls — the same function runs on plain matrices (CPU) and on <code>adgeMatrix</code> inputs (GPU), verified against <code><a href="https://rdrr.io/r/stats/glm.html" class="external-link">stats::glm.fit()</a></code> and benchmarked with <code>logit_demo_benchmark()</code>.</p>
+</div>
+<div class="section level2">
+<h2 id="which-hardware-is-supported">Which hardware is supported?<a class="anchor" aria-label="anchor" href="#which-hardware-is-supported"></a>
+</h2>
+<ul>
+<li>
+<strong>CPU</strong> supplies the double-precision reference and is always available.</li>
+<li>
+<strong>Apple Silicon</strong> can use <code>amatrix.mlx</code> automatically for eligible fast-precision operations. Add <code>amatrix.metal</code> for sparse products.</li>
+<li>
+<strong>OpenCL and ArrayFire</strong> require a compatible runtime and backend. Use <code><a href="reference/amatrix_use_gpu.html">amatrix_use_gpu()</a></code> to enable one for the session. The timing data here cover Apple hardware. Other GPU configurations are experimental.</li>
+</ul>
+<p>If you maintain a package, see the <em>Using amatrix in Your Own Package</em> article (<code><a href="articles/package-authors.html">vignette("package-authors", package = "amatrix")</a></code>) for the adoption pattern, imports, precision choices and how to test without a GPU.</p>
 </div>
 <div class="section level2">
 <h2 id="when-is-it-worth-using">When is it worth using?<a class="anchor" aria-label="anchor" href="#when-is-it-worth-using"></a>
@@ -129,6 +253,7 @@
 <li>one design matrix and many response columns</li>
 <li>repeated fits where QR or other factors can be reused</li>
 <li>workflows that need Matrix-compatible objects instead of a separate tensor API</li>
+<li>iterative algorithms that keep their data on the device (the recorded benchmarks show the largest gains there; a single moderate-size dense product is often no faster than a tuned CPU BLAS)</li>
 <li>Apple Silicon systems where MLX can accelerate the hot path</li>
 </ul>
 </div>
@@ -141,69 +266,75 @@
 <li>
 <code>adgeMatrix(x, mode = "exact")</code> pins execution to strict CPU semantics.</li>
 <li>
-<code>adgeMatrix(x, mode = "fast")</code> requests reduced-precision execution and prefers an available fast-capable accelerator automatically, with CPU fallback when none is available.</li>
+<code>adgeMatrix(x, mode = "fast")</code> (also spelled <code>mode = "float32"</code>) permits single precision. A supported GPU can compute in float32. The CPU fallback stays in double precision. Check accuracy on your data before enabling fast precision for a whole analysis.</li>
 </ul>
 </div>
 <div class="section level2">
 <h2 id="backend-tiers">Backend tiers<a class="anchor" aria-label="anchor" href="#backend-tiers"></a>
 </h2>
-<p>amatrix makes explicit support claims per backend. Tier labels track what the quality gates have actually proven on the current release, not aspiration.</p>
 <table class="table">
 <colgroup>
-<col width="11%">
-<col width="20%">
-<col width="67%">
+<col width="33%">
+<col width="33%">
+<col width="33%">
 </colgroup>
 <thead><tr>
 <th>Tier</th>
-<th>Backend(s)</th>
-<th>What it means</th>
+<th>Backend</th>
+<th>Behavior</th>
 </tr></thead>
 <tbody>
 <tr>
-<td><strong>Authoritative</strong></td>
+<td>Authoritative</td>
 <td><code>cpu</code></td>
-<td>Reference of record for correctness. Always available. CPU failures are stop-ship.</td>
+<td>Double-precision reference for the conformance tests.</td>
 </tr>
 <tr>
-<td><strong>Supported</strong></td>
-<td>
-<code>mlx</code> (Apple Silicon)</td>
-<td>Default Apple Silicon fast path when installed and healthy. Conformance-green on dense/model workloads.</td>
+<td>Provisional</td>
+<td><code>mlx</code></td>
+<td>First choice on Apple Silicon for eligible fast work.</td>
 </tr>
 <tr>
-<td><strong>Explicit probe</strong></td>
-<td>
-<code>arrayfire</code>, <code>opencl</code>, <code>metal</code>
-</td>
-<td>Installed and loadable, but enabled only on explicit request — one call: <code><a href="reference/amatrix_use_gpu.html">amatrix_use_gpu()</a></code>. Supported surface is backend-specific and evidence-backed.</td>
+<td>Experimental</td>
+<td><code>metal</code></td>
+<td>Can run eligible sparse products automatically alongside MLX. Call <code>amatrix_use_gpu("metal")</code> to select Metal directly.</td>
 </tr>
 <tr>
-<td><strong>Experimental</strong></td>
-<td>other registered backends</td>
-<td>Limited or local-only coverage. Health probe may route away silently. Not a general beta fast-path claim.</td>
+<td>Provisional</td>
+<td><code>arrayfire</code></td>
+<td>Explicit probe. ArrayFire defaults to its CPU runtime on Apple Silicon.</td>
+</tr>
+<tr>
+<td>Experimental</td>
+<td><code>opencl</code></td>
+<td>Use <code>amatrix_use_gpu("opencl")</code> to request activation. Coverage depends on the device and driver.</td>
+</tr>
+<tr>
+<td>Experimental</td>
+<td>Other registered backends</td>
+<td>Check support and accuracy before use.</td>
 </tr>
 </tbody>
 </table>
-<p>Each tier is backed by the cross-backend conformance suite (<code>devtools::test()</code>) and the benchmark regression gate: a backend earns “Supported” only once it is conformance-green on the dense and model workloads and holds the speed contract against the CPU baseline. At runtime, the tier claim plus the current health state from the first-use canary probe is available via:</p>
-<div class="sourceCode" id="cb6"><pre class="downlit sourceCode r">
-<code class="sourceCode R"><span><span class="fu"><a href="reference/amatrix_backend_status.html">amatrix_backend_status</a></span><span class="op">(</span><span class="op">)</span></span></code></pre></div>
-<p>Optional backends ship as separate packages: <code>amatrix.mlx</code>, <code>amatrix.arrayfire</code>, <code>amatrix.opencl</code>, <code>amatrix.metal</code>. Install only the ones you need — the core package works on pure CPU with no accelerator dependencies.</p>
+<p>Inspect availability and health for the current session with <code><a href="reference/amatrix_backend_status.html">amatrix_backend_status()</a></code>.</p>
 </div>
 <div class="section level2">
 <h2 id="installation">Installation<a class="anchor" aria-label="anchor" href="#installation"></a>
 </h2>
-<p>Core <code>amatrix</code> is CPU-only and has no accelerator dependencies. Install it from the <code>bbuchsbaum</code> R-universe:</p>
-<div class="sourceCode" id="cb7"><pre class="downlit sourceCode r">
+<p>The core package requires R 4.3 or later and Matrix. To use the implementation described here, install from this checkout in a shell with the R build tools available. The last two commands are optional on Apple Silicon and require the prerequisites below.</p>
+<div class="sourceCode" id="cb12"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="cb12-1"><a href="#cb12-1" tabindex="-1"></a><span class="ex">R</span> CMD INSTALL .</span>
+<span id="cb12-2"><a href="#cb12-2" tabindex="-1"></a><span class="ex">R</span> CMD INSTALL backends/amatrix.mlx</span>
+<span id="cb12-3"><a href="#cb12-3" tabindex="-1"></a><span class="ex">R</span> CMD INSTALL backends/amatrix.metal</span></code></pre></div>
+<p>For the packaged version, use the <code>bbuchsbaum</code> R-universe. Its build may differ from this branch. Keep the core and its backends at the same version: amatrix refuses a backend built for another one, and <code><a href="reference/amatrix_gpu_status.html">amatrix_gpu_status()</a></code> prints the command that updates it.</p>
+<div class="sourceCode" id="cb13"><pre class="downlit sourceCode r">
 <code class="sourceCode R"><span><span class="fu"><a href="https://rdrr.io/r/utils/install.packages.html" class="external-link">install.packages</a></span><span class="op">(</span></span>
 <span>  <span class="st">"amatrix"</span>,</span>
 <span>  repos <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"https://bbuchsbaum.r-universe.dev"</span>, <span class="st">"https://cloud.r-project.org"</span><span class="op">)</span></span>
 <span><span class="op">)</span></span></code></pre></div>
-<p>GPU execution comes from optional sister packages — install the one that matches your platform from the same repository:</p>
-<div class="sourceCode" id="cb8"><pre class="downlit sourceCode r">
-<code class="sourceCode R"><span><span class="co"># Apple Silicon GPU via MLX</span></span>
-<span><span class="fu"><a href="https://rdrr.io/r/utils/install.packages.html" class="external-link">install.packages</a></span><span class="op">(</span></span>
-<span>  <span class="st">"amatrix.mlx"</span>,</span>
+<p>GPU execution comes from optional add-ons. On Apple Silicon you can install both the dense and sparse backends.</p>
+<div class="sourceCode" id="cb14"><pre class="downlit sourceCode r">
+<code class="sourceCode R"><span><span class="fu"><a href="https://rdrr.io/r/utils/install.packages.html" class="external-link">install.packages</a></span><span class="op">(</span></span>
+<span>  <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"amatrix.mlx"</span>, <span class="st">"amatrix.metal"</span><span class="op">)</span>,</span>
 <span>  repos <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"https://bbuchsbaum.r-universe.dev"</span>, <span class="st">"https://cloud.r-project.org"</span><span class="op">)</span></span>
 <span><span class="op">)</span></span></code></pre></div>
 <table class="table">
@@ -220,8 +351,8 @@
 <tbody>
 <tr>
 <td align="left"><code>amatrix.mlx</code></td>
-<td align="left">macOS arm64 (Apple Silicon)</td>
-<td align="left">Homebrew <code>mlx-c</code>, or <code>MLX_C_PREFIX</code>; builds a mock bridge without it</td>
+<td align="left">macOS 14+ on Apple Silicon</td>
+<td align="left">None. The package contains MLX (a download of about 40 MB).</td>
 </tr>
 <tr>
 <td align="left"><code>amatrix.metal</code></td>
@@ -236,34 +367,30 @@
 <tr>
 <td align="left"><code>amatrix.opencl</code></td>
 <td align="left">unix with OpenCL + CLBlast</td>
-<td align="left">OpenCL driver and CLBlast; enable with <code><a href="reference/amatrix_use_gpu.html">amatrix_use_gpu()</a></code>
-</td>
+<td align="left">OpenCL driver and CLBlast. Enable with <code><a href="reference/amatrix_use_gpu.html">amatrix_use_gpu()</a></code>.</td>
 </tr>
 </tbody>
 </table>
-<p>Install only the backends you need; the core package works on pure CPU without any of them.</p>
 </div>
 <div class="section level2">
-<h2 id="gpu-in-one-line">GPU in one line<a class="anchor" aria-label="anchor" href="#gpu-in-one-line"></a>
+<h2 id="automatic-gpu-selection">Automatic GPU selection<a class="anchor" aria-label="anchor" href="#automatic-gpu-selection"></a>
 </h2>
-<p>On <strong>Apple Silicon</strong> the GPU is zero-config: install <code>amatrix.mlx</code> and MLX probing is on by default in every launch mode. The first operation that needs the GPU probes it in a disposable child process and routes eligible work to MLX automatically — there is nothing to call.</p>
-<div class="sourceCode" id="cb9"><pre class="downlit sourceCode r">
+<p>On Apple Silicon, install <code>amatrix.mlx</code> with its native library and allow float32 using <code>precision = "fast"</code> inside a block or <code>mode = "fast"</code> on an object. On first use amatrix can probe MLX in a separate process. If MLX is the automatic choice, eligible sparse products can also use an installed <code>amatrix.metal</code> backend. Specifying a backend explicitly prevents this automatic switch.</p>
+<div class="sourceCode" id="cb15"><pre class="downlit sourceCode r">
 <code class="sourceCode R"><span><span class="kw"><a href="https://rdrr.io/r/base/library.html" class="external-link">library</a></span><span class="op">(</span><span class="va"><a href="https://bbuchsbaum.github.io/amatrix/">amatrix</a></span><span class="op">)</span></span>
-<span><span class="co">#&gt; amatrix GPU backends: mlx ready (activates on first use). See amatrix_gpu_status().</span></span>
-<span></span>
 <span><span class="va">X</span> <span class="op">&lt;-</span> <span class="fu"><a href="reference/adgeMatrix.html">adgeMatrix</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/matrix.html" class="external-link">matrix</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/stats/Normal.html" class="external-link">rnorm</a></span><span class="op">(</span><span class="fl">4096</span> <span class="op">*</span> <span class="fl">4096</span><span class="op">)</span>, <span class="fl">4096</span><span class="op">)</span>, mode <span class="op">=</span> <span class="st">"fast"</span><span class="op">)</span></span>
-<span><span class="va">Z</span> <span class="op">&lt;-</span> <span class="va">X</span> <span class="op"><a href="https://rdrr.io/r/base/matmult.html" class="external-link">%*%</a></span> <span class="va">X</span>   <span class="co"># runs on the GPU</span></span></code></pre></div>
-<p><strong>Everywhere else</strong> (OpenCL, ArrayFire, Metal) the backends are opt-in, so turn one on with a single call that enables, health-checks, and adopts the best installed backend:</p>
-<div class="sourceCode" id="cb10"><pre class="downlit sourceCode r">
+<span><span class="va">Z</span> <span class="op">&lt;-</span> <span class="va">X</span> <span class="op"><a href="https://rdrr.io/r/base/matmult.html" class="external-link">%*%</a></span> <span class="va">X</span></span>
+<span><span class="fu"><a href="reference/amatrix_residency_info.html">amatrix_residency_info</a></span><span class="op">(</span><span class="va">Z</span><span class="op">)</span></span></code></pre></div>
+<p>To enable GPU use across the session, call <code><a href="reference/amatrix_use_gpu.html">amatrix_use_gpu()</a></code> once. This also lets you opt into backends such as OpenCL. On success the call sets the session precision to <code>"fast"</code>. Pass a backend name only if you want to set a specific policy.</p>
+<div class="sourceCode" id="cb16"><pre class="downlit sourceCode r">
 <code class="sourceCode R"><span><span class="fu"><a href="reference/amatrix_use_gpu.html">amatrix_use_gpu</a></span><span class="op">(</span><span class="op">)</span></span>
-<span><span class="co">#&gt; amatrix: GPU enabled - opencl backend (float32 'fast' precision, ~1e-4 vs</span></span>
-<span><span class="co">#&gt; float64; 'strict' float64 stays on CPU). amatrix_gpu_status() for details.</span></span></code></pre></div>
-<p>To see why you are (or are not) on the GPU, call <code><a href="reference/amatrix_gpu_status.html">amatrix_gpu_status()</a></code>. GPU work runs in float32 (<code>mode = "fast"</code>, conformance tolerance ~<code>1e-4</code>); strict float64 always stays on the CPU. See the <a href="https://bbuchsbaum.github.io/amatrix/articles/gpu.html">GPU article</a> for the full story.</p>
+<span><span class="fu"><a href="reference/amatrix_gpu_status.html">amatrix_gpu_status</a></span><span class="op">(</span><span class="op">)</span></span></code></pre></div>
+<p>Strict double precision stays on the CPU. Tests compare float32 results at a tolerance of <code>1e-4</code>. Performance and accuracy depend on the workload. See the <a href="https://bbuchsbaum.github.io/amatrix/articles/gpu.html">GPU article</a> for backend setup and the <a href="planning_docs/quality-tracking.html#37-automatic-gpu-routing-and-host-reads">routing checks</a> for device traces and measurements.</p>
 </div>
 <div class="section level2">
 <h2 id="cpu-only--quiet-startup">CPU-only / quiet startup<a class="anchor" aria-label="anchor" href="#cpu-only--quiet-startup"></a>
 </h2>
-<p>The default policy is already CPU-first, and attaching the package does no GPU probing — the one-line note is purely informational, printed only when an optional backend package is installed. If you want it quiet (for example on a shared CPU-only machine, or in scripts and reports), pick the level that suits you:</p>
+<p>The default policy is <code>"auto"</code> and the default precision is <code>"strict"</code>. Attaching the package checks for installed add-ons without probing devices. You can control the startup message and backend discovery.</p>
 <ul>
 <li>
 <strong>Suppress the note for one call:</strong> <code>suppressPackageStartupMessages(library(amatrix))</code> — always works, no config.</li>
@@ -285,7 +412,7 @@
 <li>
 <code><a href="reference/adgeMatrix.html">?adgeMatrix</a></code> for matrix constructors</li>
 <li>
-<code><a href="reference/many_lm.html">?many_lm</a></code> for the flagship shared-design regression path</li>
+<code><a href="reference/am_many_lm.html">?am_many_lm</a></code> for the flagship shared-design regression path</li>
 <li>
 <code><a href="reference/amatrix_backend_status.html">?amatrix_backend_status</a></code> for backend availability and health</li>
 <li>
@@ -332,6 +459,7 @@
 <ul class="list-unstyled">
 <li><a href="https://lifecycle.r-lib.org/articles/stages.html#experimental" class="external-link"><img src="https://img.shields.io/badge/lifecycle-experimental-orange.svg" alt="Lifecycle: experimental"></a></li>
 <li><a href="https://github.com/bbuchsbaum/amatrix/actions/workflows/R-CMD-check.yaml" class="external-link"><img src="https://github.com/bbuchsbaum/amatrix/actions/workflows/R-CMD-check.yaml/badge.svg" alt="R-CMD-check"></a></li>
+<li><a href="https://github.com/bbuchsbaum/amatrix/actions/workflows/matrix-compatibility.yaml" class="external-link"><img src="https://github.com/bbuchsbaum/amatrix/actions/workflows/matrix-compatibility.yaml/badge.svg" alt="Matrix compatibility"></a></li>
 <li><a href="https://bbuchsbaum.r-universe.dev/amatrix" class="external-link"><img src="https://bbuchsbaum.r-universe.dev/badges/amatrix" alt="amatrix status badge"></a></li>
 </ul>
 </div>

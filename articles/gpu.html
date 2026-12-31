@@ -23,7 +23,7 @@
 
     <a class="navbar-brand me-2" href="../index.html">amatrix</a>
 
-    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">0.1.0</small>
+    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">0.2.0</small>
 
 
     <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbar" aria-controls="navbar" aria-expanded="false" aria-label="Toggle navigation">
@@ -38,6 +38,7 @@
   <button class="nav-link dropdown-toggle" type="button" id="dropdown-articles" data-bs-toggle="dropdown" aria-expanded="false" aria-haspopup="true">Articles</button>
   <ul class="dropdown-menu" aria-labelledby="dropdown-articles">
 <li><a class="dropdown-item" href="../articles/gpu.html">GPU Acceleration: Zero to First Matmul</a></li>
+    <li><a class="dropdown-item" href="../articles/package-authors.html">Using amatrix in Your Own Package</a></li>
     <li><a class="dropdown-item" href="../articles/performance.html">When is amatrix fast?</a></li>
   </ul>
 </li>
@@ -72,32 +73,24 @@
     
 <script>document.addEventListener("DOMContentLoaded",function(){document.body.classList.remove("palette-red","palette-lapis","palette-ochre","palette-teal","palette-green","palette-violet","preset-homage","preset-study","preset-structural","preset-adobe","preset-midnight");document.body.classList.add("palette-lapis","preset-homage");});</script><div class="sourceCode" id="cb1"><pre class="downlit sourceCode r">
 <code class="sourceCode R"><span><span class="kw"><a href="https://rdrr.io/r/base/library.html" class="external-link">library</a></span><span class="op">(</span><span class="va"><a href="https://bbuchsbaum.github.io/amatrix/">amatrix</a></span><span class="op">)</span></span></code></pre></div>
-<p>Core <code>amatrix</code> is CPU-first and always works with no
-accelerator dependencies. GPU execution comes from optional sister
-packages that plug in at runtime: <code>amatrix.mlx</code> (Apple
-Silicon via MLX), <code>amatrix.metal</code> (macOS),
-<code>amatrix.arrayfire</code> (ArrayFire), and
-<code>amatrix.opencl</code> (OpenCL + CLBlast). This vignette takes you
-from a fresh install to a matmul running on the GPU, then explains the
-three things that surprise people first: precision, routing, and
-residency.</p>
-<p>Because the GPU path depends on hardware that is not present on every
-machine (and never on CRAN’s build servers), the GPU-specific chunks
-below are shown with <code>eval = FALSE</code> and their console output
-written out inline. Copy them into a session with a backend installed
-and they run as printed.</p>
+<p>The core package works on the CPU. With an accelerator installed, you
+can allow single precision for an expression, an object or the whole
+session. The planner chooses where to run each eligible operation.</p>
+<p>The hardware examples below are for interactive use. Output depends
+on your devices, installed add-ons, driver versions and calibration.</p>
 <div class="section level2">
 <h2 id="how-do-i-install-a-backend">How do I install a backend?<a class="anchor" aria-label="anchor" href="#how-do-i-install-a-backend"></a>
 </h2>
 <p>The backends ship from the <code>bbuchsbaum</code> R-universe.
-Install core <code>amatrix</code> on its own for pure-CPU work, and add
-exactly one accelerator package for your platform.</p>
+Install the core package on its own for CPU work. On Apple Silicon,
+install MLX for dense operations and add Metal for sparse products.</p>
 <div class="sourceCode" id="cb2"><pre class="downlit sourceCode r">
 <code class="sourceCode R"><span><span class="co"># Core package (CPU-only, no accelerator dependencies)</span></span>
 <span><span class="fu"><a href="https://rdrr.io/r/utils/install.packages.html" class="external-link">install.packages</a></span><span class="op">(</span><span class="st">"amatrix"</span>, repos <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"https://bbuchsbaum.r-universe.dev"</span>, <span class="st">"https://cloud.r-project.org"</span><span class="op">)</span><span class="op">)</span></span>
 <span></span>
-<span><span class="co"># Apple Silicon GPU via MLX</span></span>
-<span><span class="fu"><a href="https://rdrr.io/r/utils/install.packages.html" class="external-link">install.packages</a></span><span class="op">(</span><span class="st">"amatrix.mlx"</span>, repos <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"https://bbuchsbaum.r-universe.dev"</span>, <span class="st">"https://cloud.r-project.org"</span><span class="op">)</span><span class="op">)</span></span></code></pre></div>
+<span><span class="co"># Apple Silicon</span></span>
+<span><span class="fu"><a href="https://rdrr.io/r/utils/install.packages.html" class="external-link">install.packages</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"amatrix.mlx"</span>, <span class="st">"amatrix.metal"</span><span class="op">)</span>,</span>
+<span>                 repos <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"https://bbuchsbaum.r-universe.dev"</span>, <span class="st">"https://cloud.r-project.org"</span><span class="op">)</span><span class="op">)</span></span></code></pre></div>
 <p>Pick the backend package that matches your machine:</p>
 <table class="table">
 <colgroup>
@@ -113,9 +106,9 @@ exactly one accelerator package for your platform.</p>
 <tbody>
 <tr class="odd">
 <td align="left"><code>amatrix.mlx</code></td>
-<td align="left">macOS arm64 (Apple Silicon)</td>
-<td align="left">Homebrew <code>mlx-c</code>, or
-<code>MLX_C_PREFIX</code>; builds a mock bridge without it</td>
+<td align="left">macOS 14 or later, Apple Silicon</td>
+<td align="left">None. The package contains MLX (a download of about 40
+MB)</td>
 </tr>
 <tr class="even">
 <td align="left"><code>amatrix.metal</code></td>
@@ -138,225 +131,167 @@ below)</td>
 </table>
 </div>
 <div class="section level2">
-<h2 id="does-it-just-work">Does it just work?<a class="anchor" aria-label="anchor" href="#does-it-just-work"></a>
+<h2 id="how-can-i-accelerate-existing-matrix-code">How can I accelerate existing Matrix code?<a class="anchor" aria-label="anchor" href="#how-can-i-accelerate-existing-matrix-code"></a>
 </h2>
-<p>On Apple Silicon, yes. Install <code>amatrix.mlx</code> and MLX
-probing is on by default in every launch mode – interactive,
-<code>Rscript -e</code>, and <code>Rscript file.R</code>. The first time
-a session needs the GPU, <code>amatrix</code> runs a one-shot probe in a
-disposable child process (so a bad driver crashes the child, never your
-session) and then routes eligible work to MLX automatically. There is
-nothing to call.</p>
-<p>You will see a one-line note when the package attaches, confirming
-what is available:</p>
+<p>By default, computations use double precision on the CPU. On Apple
+Silicon, you can allow float32 for one block. With the native MLX and
+Metal packages installed, the first eligible operation can trigger a
+device check in a separate process. The block below uses ordinary Matrix
+inputs. No backend name or session-wide change is needed.</p>
 <div class="sourceCode" id="cb3"><pre class="downlit sourceCode r">
 <code class="sourceCode R"><span><span class="kw"><a href="https://rdrr.io/r/base/library.html" class="external-link">library</a></span><span class="op">(</span><span class="va"><a href="https://bbuchsbaum.github.io/amatrix/">amatrix</a></span><span class="op">)</span></span>
-<span><span class="co">#&gt; amatrix GPU backends: mlx ready (activates on first use). See amatrix_gpu_status().</span></span></code></pre></div>
-<p>That line is suppressible the usual way with
-<code>suppressPackageStartupMessages(library(amatrix))</code>, and the
-automatic probe can be turned off with
-<code>options(amatrix.auto_probe = FALSE)</code> or the environment
-variable <code>AMATRIX_MLX_PROBE_GPU=0</code>. For a permanently quiet
-attach, set <code>options(amatrix.quiet_startup = TRUE)</code> in your
-<code>.Rprofile</code> (or export <code>AMATRIX_QUIET=1</code>);
-<code>options(amatrix.optional_backends = FALSE)</code> goes further and
-turns the optional GPU backends off entirely, and per-backend
-<code>options(amatrix.disable_mlx = TRUE)</code> drops just one. None of
-this affects correctness — the note is purely informational and
-attaching the package does no GPU probing.</p>
-<p>Everywhere else – OpenCL, ArrayFire, Metal – the backends are opt-in,
-so you turn them on with one call. <code><a href="../reference/amatrix_use_gpu.html">amatrix_use_gpu()</a></code> walks
-the preferred order, enables and health-probes the first installed
-backend, sets the fast-precision default, and prints one confirmation
-line:</p>
+<span><span class="fu"><a href="https://rdrr.io/r/base/Random.html" class="external-link">set.seed</a></span><span class="op">(</span><span class="fl">752336</span><span class="op">)</span></span>
+<span><span class="va">S</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/matrix-exports.html">rsparsematrix</a></span><span class="op">(</span><span class="fl">4096</span>, <span class="fl">4096</span>, nnz <span class="op">=</span> <span class="fl">1000000L</span><span class="op">)</span></span>
+<span><span class="va">X</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/matrix-exports.html">Matrix</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/matrix.html" class="external-link">matrix</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/stats/Normal.html" class="external-link">rnorm</a></span><span class="op">(</span><span class="fl">4096</span> <span class="op">*</span> <span class="fl">128</span><span class="op">)</span>, <span class="fl">4096</span><span class="op">)</span>, sparse <span class="op">=</span> <span class="cn">FALSE</span><span class="op">)</span></span>
+<span><span class="va">A</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/matrix-exports.html">Matrix</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/matrix.html" class="external-link">matrix</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/stats/Normal.html" class="external-link">rnorm</a></span><span class="op">(</span><span class="fl">1536</span><span class="op">^</span><span class="fl">2</span><span class="op">)</span>, <span class="fl">1536</span><span class="op">)</span>, sparse <span class="op">=</span> <span class="cn">FALSE</span><span class="op">)</span></span>
+<span><span class="va">out</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/with_amatrix.html">with_amatrix</a></span><span class="op">(</span>keep_classes <span class="op">=</span> <span class="cn">TRUE</span>, precision <span class="op">=</span> <span class="st">"fast"</span>, code <span class="op">=</span> <span class="op">{</span></span>
+<span>  <span class="fu"><a href="https://rdrr.io/r/base/list.html" class="external-link">list</a></span><span class="op">(</span>sparse <span class="op">=</span> <span class="va">S</span> <span class="op"><a href="https://rdrr.io/r/base/matmult.html" class="external-link">%*%</a></span> <span class="va">X</span>, dense <span class="op">=</span> <span class="va">A</span> <span class="op"><a href="https://rdrr.io/r/base/matmult.html" class="external-link">%*%</a></span> <span class="va">A</span><span class="op">)</span></span>
+<span><span class="op">}</span><span class="op">)</span></span>
+<span><span class="fu"><a href="https://rdrr.io/r/base/stopifnot.html" class="external-link">stopifnot</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/identical.html" class="external-link">identical</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/class.html" class="external-link">class</a></span><span class="op">(</span><span class="va">out</span><span class="op">$</span><span class="va">sparse</span><span class="op">)</span>, <span class="fu"><a href="https://rdrr.io/r/base/class.html" class="external-link">class</a></span><span class="op">(</span><span class="va">X</span><span class="op">)</span><span class="op">)</span>,</span>
+<span>          <span class="fu"><a href="https://rdrr.io/r/base/identical.html" class="external-link">identical</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/class.html" class="external-link">class</a></span><span class="op">(</span><span class="va">out</span><span class="op">$</span><span class="va">dense</span><span class="op">)</span>, <span class="fu"><a href="https://rdrr.io/r/base/class.html" class="external-link">class</a></span><span class="op">(</span><span class="va">A</span><span class="op">)</span><span class="op">)</span><span class="op">)</span></span></code></pre></div>
+<p>When amatrix chooses MLX automatically, it can also select Metal for
+large sparse products with a wide dense operand. On the test M3 Max the
+sparse product used Metal and the dense product used MLX. A smaller
+matrix or an unavailable device can lead to CPU execution. To check both
+drivers in a fresh process from the source directory, run
+<code>Rscript --vanilla -e 'source("tools/benchmark-matrix-routing.R")' --check-auto</code>
+with the MLX and Metal probe variables unset.</p>
+<p>You can define a function once in the block and reuse it with
+ordinary inputs. Its operators retain the chosen precision after the
+block ends.</p>
 <div class="sourceCode" id="cb4"><pre class="downlit sourceCode r">
-<code class="sourceCode R"><span><span class="fu"><a href="../reference/amatrix_use_gpu.html">amatrix_use_gpu</a></span><span class="op">(</span><span class="op">)</span></span>
-<span><span class="co">#&gt; amatrix: GPU enabled - opencl backend (float32 'fast' precision, ~1e-4 vs</span></span>
-<span><span class="co">#&gt; float64; 'strict' float64 stays on CPU). amatrix_gpu_status() for details.</span></span></code></pre></div>
-<p><code><a href="../reference/amatrix_use_gpu.html">amatrix_use_gpu()</a></code> works on Apple Silicon too if you want
-the explicit confirmation line, or pass <code>backend = "mlx"</code> to
-force a specific one. It returns the enabled backend name invisibly, or
-<code>FALSE</code> if none could be brought up.</p>
+<code class="sourceCode R"><span><span class="va">multiply</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/with_amatrix.html">with_amatrix</a></span><span class="op">(</span>keep_classes <span class="op">=</span> <span class="cn">TRUE</span>, precision <span class="op">=</span> <span class="st">"fast"</span>,</span>
+<span>                         code <span class="op">=</span> <span class="kw">function</span><span class="op">(</span><span class="va">x</span>, <span class="va">y</span><span class="op">)</span> <span class="va">x</span> <span class="op"><a href="https://rdrr.io/r/base/matmult.html" class="external-link">%*%</a></span> <span class="va">y</span><span class="op">)</span></span>
+<span><span class="va">P</span> <span class="op">&lt;-</span> <span class="fu">multiply</span><span class="op">(</span><span class="va">S</span>, <span class="va">X</span><span class="op">)</span></span></code></pre></div>
+<p>The result is readable as a Matrix object. A subsequent operation can
+reuse an unread product on the device. Reading its values on the host,
+editing a slot or changing its shape can end that reuse. Set
+<code>options(amatrix.defer_host = FALSE)</code> for eager
+transfers.</p>
+</div>
+<div class="section level2">
+<h2 id="how-do-i-enable-a-backend-for-the-session">How do I enable a backend for the session?<a class="anchor" aria-label="anchor" href="#how-do-i-enable-a-backend-for-the-session"></a>
+</h2>
+<p>Call <code><a href="../reference/amatrix_use_gpu.html">amatrix_use_gpu()</a></code> to try the installed backends in
+order. It returns the first healthy backend name invisibly and sets the
+session precision to <code>"fast"</code> on success. It returns
+<code>FALSE</code> if none can be enabled. You can request a particular
+backend, for example <code>amatrix_use_gpu("opencl")</code>. An explicit
+backend choice prevents automatic switching between MLX and Metal.</p>
+<p>Naming a backend sets a preference. It does not force every operation
+onto the device. MLX still leaves sparse products and solves with few
+right-hand sides to the CPU, because the transfer costs more than the
+GPU saves. <code><a href="../reference/amatrix_explain.html">amatrix_explain()</a></code> shows the choice for a given
+operation.</p>
+<div class="sourceCode" id="cb5"><pre class="downlit sourceCode r">
+<code class="sourceCode R"><span><span class="va">enabled</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/amatrix_use_gpu.html">amatrix_use_gpu</a></span><span class="op">(</span><span class="op">)</span></span>
+<span><span class="fu"><a href="../reference/amatrix_gpu_status.html">amatrix_gpu_status</a></span><span class="op">(</span><span class="op">)</span></span></code></pre></div>
+<p>Attaching the package does not probe the GPU. Suppress the startup
+message with <code>options(amatrix.quiet_startup = TRUE)</code>. To
+disable automatic MLX probing, set
+<code>options(amatrix.auto_probe = FALSE)</code> before first use. To
+disable optional backend discovery, use
+<code>options(amatrix.optional_backends = FALSE)</code>.</p>
 </div>
 <div class="section level2">
 <h2 id="am-i-actually-on-the-gpu">Am I actually on the GPU?<a class="anchor" aria-label="anchor" href="#am-i-actually-on-the-gpu"></a>
 </h2>
-<p>Two functions answer this. <code><a href="../reference/amatrix_gpu_status.html">amatrix_gpu_status()</a></code> is the
-“why am I (not) on the GPU?” table – one row per backend, walking every
-gate between <em>installed</em> and <em>computing on the
-device</em>:</p>
-<div class="sourceCode" id="cb5"><pre class="downlit sourceCode r">
-<code class="sourceCode R"><span><span class="fu"><a href="../reference/amatrix_gpu_status.html">amatrix_gpu_status</a></span><span class="op">(</span><span class="op">)</span></span>
-<span><span class="co">#&gt;     backend       package installed registered available  health</span></span>
-<span><span class="co">#&gt; 1       mlx   amatrix.mlx      TRUE       TRUE      TRUE healthy</span></span>
-<span><span class="co">#&gt; 2     metal amatrix.metal     FALSE      FALSE     FALSE unprobed</span></span>
-<span><span class="co">#&gt; 3 arrayfire amatrix.arr..     FALSE      FALSE     FALSE unprobed</span></span>
-<span><span class="co">#&gt; 4    opencl amatrix.opencl    FALSE      FALSE     FALSE unprobed</span></span>
-<span><span class="co">#&gt;                                       reason</span></span>
-<span><span class="co">#&gt; 1                                       &lt;NA&gt;</span></span>
-<span><span class="co">#&gt; 2              package amatrix.metal not installed</span></span>
-<span><span class="co">#&gt; 3          package amatrix.arrayfire not installed</span></span>
-<span><span class="co">#&gt; 4             package amatrix.opencl not installed</span></span></code></pre></div>
-<p>Read it left to right: a backend has to be <code>installed</code>,
-then <code>registered</code>, then report <code>available</code>, then
-pass a <code>health</code> probe before work lands on it. The
-<code>reason</code> column names the first gate that failed – “package
-not installed”, “opt-in backend; enable with amatrix_use_gpu()”, or a
-driver-specific message from the probe.</p>
-<p>For a single operation, <code><a href="../reference/amatrix_explain.html">amatrix_explain()</a></code> shows the
-actual dispatch decision: which backend was chosen, why every candidate
-was accepted or rejected, and what to do about it.</p>
+<p>Use <code><a href="../reference/amatrix_gpu_status.html">amatrix_gpu_status()</a></code> to check whether each backend
+is installed, registered and available. Read the <code>reason</code>
+column if a device is missing. It also reports a backend that was built
+without its GPU library or for another version of amatrix, with the
+command to update it. Availability alone does not tell you where a
+specific operation ran.</p>
+<p><code><a href="../reference/amatrix_explain.html">amatrix_explain()</a></code> prints a plan for wrapped inputs.
+Supply both operands so the planner can account for shape and reuse.
+<code><a href="../reference/amatrix_backend_plan.html">amatrix_backend_plan()</a></code> returns that information as a list.
+To see which device holds the result, check residency before reading it
+on the host.</p>
 <div class="sourceCode" id="cb6"><pre class="downlit sourceCode r">
-<code class="sourceCode R"><span><span class="va">X</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/adgeMatrix.html">adgeMatrix</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/matrix.html" class="external-link">matrix</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/stats/Normal.html" class="external-link">rnorm</a></span><span class="op">(</span><span class="fl">4096</span> <span class="op">*</span> <span class="fl">4096</span><span class="op">)</span>, <span class="fl">4096</span><span class="op">)</span>, mode <span class="op">=</span> <span class="st">"fast"</span><span class="op">)</span></span>
-<span><span class="fu"><a href="../reference/amatrix_explain.html">amatrix_explain</a></span><span class="op">(</span><span class="va">X</span>, <span class="st">"matmul"</span><span class="op">)</span></span>
-<span><span class="co">#&gt; ── amatrix dispatch: matmul ─────────────────────────────────────────</span></span>
-<span><span class="co">#&gt;   object:    adgeMatrix [4096 × 4096]  precision=fast  preferred=mlx</span></span>
-<span><span class="co">#&gt;   residency: host (not GPU-resident)</span></span>
-<span><span class="co">#&gt;</span></span>
-<span><span class="co">#&gt; ── candidates ───────────────────────────────────────────────────────</span></span>
-<span><span class="co">#&gt;   ► CHOSEN   mlx            reg avail prec cold calib  [cold]</span></span>
-<span><span class="co">#&gt;     ......   cpu            reg avail prec cold calib</span></span>
-<span><span class="co">#&gt;</span></span>
-<span><span class="co">#&gt; ── result ───────────────────────────────────────────────────────────</span></span>
-<span><span class="co">#&gt;   chosen: mlx  via cold path (upload + compute)</span></span>
-<span><span class="co">#&gt; ─────────────────────────────────────────────────────────────────────</span></span></code></pre></div>
-<p>The <code>mode = "fast"</code> on the constructor is what makes the
-object eligible for the GPU at all – more on that next.
-<code><a href="../reference/amatrix_explain.html">amatrix_explain()</a></code> returns the underlying plan invisibly;
-<code>amatrix_backend_plan(X, "matmul")</code> gives you the same
-decision as a plain list if you want to test against it in code.</p>
+<code class="sourceCode R"><span><span class="va">dense_input</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/as_adgeMatrix.html">as_adgeMatrix</a></span><span class="op">(</span><span class="va">A</span>, mode <span class="op">=</span> <span class="st">"fast"</span><span class="op">)</span></span>
+<span><span class="fu"><a href="../reference/amatrix_explain.html">amatrix_explain</a></span><span class="op">(</span><span class="va">dense_input</span>, <span class="st">"matmul"</span>, <span class="va">dense_input</span><span class="op">)</span></span></code></pre></div>
+<div class="sourceCode" id="cb7"><pre class="downlit sourceCode r">
+<code class="sourceCode R"><span><span class="va">route</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/with_amatrix.html">with_amatrix</a></span><span class="op">(</span>wrap <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"S"</span>, <span class="st">"X"</span><span class="op">)</span>, precision <span class="op">=</span> <span class="st">"fast"</span>, code <span class="op">=</span> <span class="op">{</span></span>
+<span>  <span class="va">plan</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/amatrix_backend_plan.html">amatrix_backend_plan</a></span><span class="op">(</span><span class="va">S</span>, <span class="st">"matmul"</span>, <span class="va">X</span><span class="op">)</span></span>
+<span>  <span class="va">product</span> <span class="op">&lt;-</span> <span class="va">S</span> <span class="op"><a href="https://rdrr.io/r/base/matmult.html" class="external-link">%*%</a></span> <span class="va">X</span></span>
+<span>  <span class="fu"><a href="https://rdrr.io/r/base/list.html" class="external-link">list</a></span><span class="op">(</span>planned <span class="op">=</span> <span class="va">plan</span><span class="op">$</span><span class="va">chosen</span>, resident <span class="op">=</span> <span class="fu"><a href="../reference/amatrix_residency_info.html">amatrix_residency_info</a></span><span class="op">(</span><span class="va">product</span><span class="op">)</span><span class="op">)</span></span>
+<span><span class="op">}</span><span class="op">)</span></span>
+<span><span class="va">route</span><span class="op">$</span><span class="va">planned</span></span>
+<span><span class="va">route</span><span class="op">$</span><span class="va">resident</span><span class="op">$</span><span class="va">pinned_backend</span></span></code></pre></div>
 </div>
 <div class="section level2">
-<h2 id="what-does-fast-precision-actually-mean">What does “fast” precision actually mean?<a class="anchor" aria-label="anchor" href="#what-does-fast-precision-actually-mean"></a>
+<h2 id="what-does-fast-precision-mean">What does “fast” precision mean?<a class="anchor" aria-label="anchor" href="#what-does-fast-precision-mean"></a>
 </h2>
-<p>GPU backends in <code>amatrix</code> compute in <strong>float32
-only</strong>. That is the deliberate contract: <code>"fast"</code>
-precision runs on the GPU in single precision, and <code>"strict"</code>
-precision (float64) <strong>always</strong> computes on the CPU
-reference backend, no matter which GPU is enabled. There is no float64
-GPU path to accidentally fall into.</p>
-<p>You opt an object into the GPU-eligible path when you build it:</p>
-<div class="sourceCode" id="cb7"><pre class="downlit sourceCode r">
-<code class="sourceCode R"><span><span class="va">X_fast</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/adgeMatrix.html">adgeMatrix</a></span><span class="op">(</span><span class="va">A</span>, mode <span class="op">=</span> <span class="st">"fast"</span><span class="op">)</span>          <span class="co"># per object</span></span>
-<span><span class="fu"><a href="../reference/amatrix_set_default_precision.html">amatrix_set_default_precision</a></span><span class="op">(</span><span class="st">"fast"</span><span class="op">)</span>            <span class="co"># or session-wide</span></span></code></pre></div>
-<p>The practical consequence is that GPU results match base R to about
-<code>1e-4</code> relative error, not to machine epsilon. This is the
-cross-backend conformance tolerance the package tests against. So this
-is expected and correct:</p>
+<p>Fast precision allows float32 on a GPU. A CPU fallback uses double
+precision. Use <code>mode = "exact"</code> on a wrapped object or
+<code>precision = "strict"</code> in a block for double precision
+throughout. Algorithms and BLAS libraries can differ in the order of
+operations, even in double precision.</p>
+<p>The GPU conformance tests generally use a tolerance of
+<code>1e-4</code>. Check the error on representative data, especially
+for ill-conditioned problems.</p>
 <div class="sourceCode" id="cb8"><pre class="downlit sourceCode r">
 <code class="sourceCode R"><span><span class="va">A</span> <span class="op">&lt;-</span> <span class="fu"><a href="https://rdrr.io/r/base/matrix.html" class="external-link">matrix</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/stats/Normal.html" class="external-link">rnorm</a></span><span class="op">(</span><span class="fl">2048</span> <span class="op">*</span> <span class="fl">2048</span><span class="op">)</span>, <span class="fl">2048</span><span class="op">)</span></span>
-<span><span class="va">gpu</span> <span class="op">&lt;-</span> <span class="fu"><a href="https://rdrr.io/r/base/matrix.html" class="external-link">as.matrix</a></span><span class="op">(</span><span class="fu"><a href="../reference/adgeMatrix.html">adgeMatrix</a></span><span class="op">(</span><span class="va">A</span>, mode <span class="op">=</span> <span class="st">"fast"</span><span class="op">)</span> <span class="op"><a href="https://rdrr.io/r/base/matmult.html" class="external-link">%*%</a></span> <span class="fu"><a href="../reference/adgeMatrix.html">adgeMatrix</a></span><span class="op">(</span><span class="va">A</span>, mode <span class="op">=</span> <span class="st">"fast"</span><span class="op">)</span><span class="op">)</span></span>
-<span><span class="va">cpu</span> <span class="op">&lt;-</span> <span class="va">A</span> <span class="op"><a href="https://rdrr.io/r/base/matmult.html" class="external-link">%*%</a></span> <span class="va">A</span></span>
-<span></span>
-<span><span class="fu"><a href="https://rdrr.io/r/base/Extremes.html" class="external-link">max</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/MathFun.html" class="external-link">abs</a></span><span class="op">(</span><span class="va">gpu</span> <span class="op">-</span> <span class="va">cpu</span><span class="op">)</span><span class="op">)</span> <span class="op">/</span> <span class="fu"><a href="https://rdrr.io/r/base/Extremes.html" class="external-link">max</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/MathFun.html" class="external-link">abs</a></span><span class="op">(</span><span class="va">cpu</span><span class="op">)</span><span class="op">)</span></span>
-<span><span class="co">#&gt; [1] 7.2e-05</span></span>
-<span></span>
-<span><span class="fu"><a href="https://rdrr.io/r/base/Logic.html" class="external-link">isTRUE</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/all.equal.html" class="external-link">all.equal</a></span><span class="op">(</span><span class="va">gpu</span>, <span class="va">cpu</span><span class="op">)</span><span class="op">)</span></span>
-<span><span class="co">#&gt; [1] "Mean relative difference: 3.1e-05"   # float32, as designed</span></span>
-<span></span>
-<span><span class="fu"><a href="https://rdrr.io/r/base/Logic.html" class="external-link">isTRUE</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/all.equal.html" class="external-link">all.equal</a></span><span class="op">(</span><span class="va">gpu</span>, <span class="va">cpu</span>, tolerance <span class="op">=</span> <span class="fl">1e-4</span><span class="op">)</span><span class="op">)</span></span>
-<span><span class="co">#&gt; [1] TRUE</span></span></code></pre></div>
-<p>If you need bit-for-bit agreement with base R, use
-<code>mode = "exact"</code> (or leave precision at the
-<code>"strict"</code> default) and the work stays on the CPU. Reach for
-<code>"fast"</code> when a <code>1e-4</code> tolerance is acceptable for
-the numerics you are doing – which, for most large matmuls,
-factorizations, and iterative solvers, it is.</p>
+<span><span class="va">fast</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/adgeMatrix.html">adgeMatrix</a></span><span class="op">(</span><span class="va">A</span>, mode <span class="op">=</span> <span class="st">"fast"</span><span class="op">)</span></span>
+<span><span class="va">observed</span> <span class="op">&lt;-</span> <span class="fu"><a href="https://rdrr.io/r/base/matrix.html" class="external-link">as.matrix</a></span><span class="op">(</span><span class="va">fast</span> <span class="op"><a href="https://rdrr.io/r/base/matmult.html" class="external-link">%*%</a></span> <span class="va">fast</span><span class="op">)</span></span>
+<span><span class="va">reference</span> <span class="op">&lt;-</span> <span class="va">A</span> <span class="op"><a href="https://rdrr.io/r/base/matmult.html" class="external-link">%*%</a></span> <span class="va">A</span></span>
+<span><span class="fu"><a href="https://rdrr.io/r/base/MathFun.html" class="external-link">sqrt</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/sum.html" class="external-link">sum</a></span><span class="op">(</span><span class="op">(</span><span class="va">observed</span> <span class="op">-</span> <span class="va">reference</span><span class="op">)</span><span class="op">^</span><span class="fl">2</span><span class="op">)</span> <span class="op">/</span> <span class="fu"><a href="https://rdrr.io/r/base/sum.html" class="external-link">sum</a></span><span class="op">(</span><span class="va">reference</span><span class="op">^</span><span class="fl">2</span><span class="op">)</span><span class="op">)</span></span>
+<span><span class="fu"><a href="https://rdrr.io/r/base/Logic.html" class="external-link">isTRUE</a></span><span class="op">(</span><span class="fu"><a href="../reference/matrix-exports.html">all.equal</a></span><span class="op">(</span><span class="va">observed</span>, <span class="va">reference</span>, tolerance <span class="op">=</span> <span class="fl">1e-4</span><span class="op">)</span><span class="op">)</span></span></code></pre></div>
 </div>
 <div class="section level2">
 <h2 id="why-did-my-small-matrix-stay-on-the-cpu">Why did my small matrix stay on the CPU?<a class="anchor" aria-label="anchor" href="#why-did-my-small-matrix-stay-on-the-cpu"></a>
 </h2>
-<p>Because that is faster, and <code>amatrix</code> knows it. Moving
-data to the GPU costs an upload; you only win that cost back when the
-compute is large enough to amortize it. Each backend declares calibrated
-size thresholds (for example, MLX declines <code>crossprod</code> below
-a 2048 leading dimension) and simply refuses the op below them, so small
-matrices route to the tuned CPU BLAS.</p>
-<p>So seeing <code>cpu</code> chosen for a small input is the system
-working, not failing:</p>
+<p>Uploading inputs and downloading results can take longer than
+computing a small product on the CPU. The decision depends on the shape
+of both operands and whether the inputs are already on the GPU. Inspect
+the plan for your machine.</p>
 <div class="sourceCode" id="cb9"><pre class="downlit sourceCode r">
 <code class="sourceCode R"><span><span class="va">small</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/adgeMatrix.html">adgeMatrix</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/matrix.html" class="external-link">matrix</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/stats/Normal.html" class="external-link">rnorm</a></span><span class="op">(</span><span class="fl">64</span> <span class="op">*</span> <span class="fl">64</span><span class="op">)</span>, <span class="fl">64</span><span class="op">)</span>, mode <span class="op">=</span> <span class="st">"fast"</span><span class="op">)</span></span>
-<span><span class="fu"><a href="../reference/amatrix_explain.html">amatrix_explain</a></span><span class="op">(</span><span class="va">small</span>, <span class="st">"crossprod"</span><span class="op">)</span></span>
-<span><span class="co">#&gt; ...</span></span>
-<span><span class="co">#&gt; ── result ───────────────────────────────────────────────────────────</span></span>
-<span><span class="co">#&gt;   chosen: cpu  via cold path (upload + compute)</span></span>
-<span><span class="co">#&gt;</span></span>
-<span><span class="co">#&gt; ── suggestions ──────────────────────────────────────────────────────</span></span>
-<span><span class="co">#&gt; * 'mlx' skipped by calibration: 4,096 elements &lt; threshold 4,194,304.</span></span>
-<span><span class="co">#&gt;   → Use a larger matrix, or re-run amatrix_calibrate() if the</span></span>
-<span><span class="co">#&gt;     threshold seems wrong for your hardware.</span></span>
-<span><span class="co">#&gt; ─────────────────────────────────────────────────────────────────────</span></span></code></pre></div>
-<p><code><a href="../reference/amatrix_explain.html">amatrix_explain()</a></code> spells out the reason (“skipped by
-calibration”) so you never have to guess whether a CPU result means the
-GPU is broken. It isn’t – the input was just too small to be worth it.
-The <code>performance</code> vignette
-(<code><a href="../articles/performance.html">vignette("performance")</a></code>) covers where the crossover lies
-and how to recalibrate for your hardware.</p>
+<span><span class="fu"><a href="../reference/amatrix_explain.html">amatrix_explain</a></span><span class="op">(</span><span class="va">small</span>, <span class="st">"crossprod"</span><span class="op">)</span></span></code></pre></div>
+<p>The performance vignette covers crossover points and local
+calibration. See
+<code><a href="../articles/performance.html">vignette("performance", package = "amatrix")</a></code>.</p>
 </div>
 <div class="section level2">
 <h2 id="what-happens-when-the-gpu-fails">What happens when the GPU fails?<a class="anchor" aria-label="anchor" href="#what-happens-when-the-gpu-fails"></a>
 </h2>
-<p>It falls back to the CPU and keeps going. Every runtime GPU failure
-degrades to the CPU reference path, marks the backend’s health, and
-records an entry you can inspect:</p>
+<p>If a GPU operation falls back to the CPU after a device failure,
+check the fallback log. A planned CPU operation on a small input does
+not count as a fallback. Use <code><a href="../reference/amatrix_fallback_log_reset.html">amatrix_fallback_log_reset()</a></code>
+before a fresh run to make its results easier to identify.</p>
 <div class="sourceCode" id="cb10"><pre class="downlit sourceCode r">
 <code class="sourceCode R"><span><span class="fu"><a href="../reference/amatrix_fallback_log.html">amatrix_fallback_log</a></span><span class="op">(</span><span class="op">)</span></span>
-<span><span class="co">#&gt;             timestamp     op from_backend to_backend                     reason</span></span>
-<span><span class="co">#&gt; 1 2026-07-01 10:14:22 matmul          mlx        cpu   kernel launch failed: ...</span></span></code></pre></div>
-<p>A non-empty fallback log means a backend claimed an op it could not
-actually execute – worth reporting, but your results are still correct
-because the CPU produced them. Clear it with
-<code><a href="../reference/amatrix_fallback_log_reset.html">amatrix_fallback_log_reset()</a></code> when you want to isolate a
-fresh run.</p>
-<p>A more severe failure – a crash during the first-use probe – is
-contained in the child process and disables that backend for the rest of
-the session with an actionable reason. You will see it in
-<code><a href="../reference/amatrix_gpu_status.html">amatrix_gpu_status()</a></code>:</p>
-<div class="sourceCode" id="cb11"><pre class="downlit sourceCode r">
-<code class="sourceCode R"><span><span class="fu"><a href="../reference/amatrix_gpu_status.html">amatrix_gpu_status</a></span><span class="op">(</span><span class="op">)</span><span class="op">[</span>, <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"backend"</span>, <span class="st">"available"</span>, <span class="st">"health"</span>, <span class="st">"reason"</span><span class="op">)</span><span class="op">]</span></span>
-<span><span class="co">#&gt;   backend available   health                              reason</span></span>
-<span><span class="co">#&gt; 1     mlx     FALSE unhealthy  isolated GPU probe crashed; disabled for session</span></span></code></pre></div>
-<p>The troubleshooting loop is always the same: read the
-<code>reason</code> column. It routes you to the fix – install the
-package, call <code><a href="../reference/amatrix_use_gpu.html">amatrix_use_gpu()</a></code>, set the probe env var, use
-a bigger matrix, or file the driver crash.</p>
+<span><span class="fu"><a href="../reference/amatrix_gpu_status.html">amatrix_gpu_status</a></span><span class="op">(</span><span class="op">)</span><span class="op">[</span>, <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"backend"</span>, <span class="st">"available"</span>, <span class="st">"health"</span>, <span class="st">"reason"</span><span class="op">)</span><span class="op">]</span></span></code></pre></div>
+<p>For backends with an isolated first-use probe, a crash in the child
+process disables that backend for the session. Inspect the reported
+reason before retrying.</p>
 </div>
 <div class="section level2">
-<h2 id="the-one-sharp-edge-resident-handles-alias-the-gpu-buffer">The one sharp edge: resident handles alias the GPU buffer<a class="anchor" aria-label="anchor" href="#the-one-sharp-edge-resident-handles-alias-the-gpu-buffer"></a>
+<h2 id="when-do-objects-share-a-device-buffer">When do objects share a device buffer?<a class="anchor" aria-label="anchor" href="#when-do-objects-share-a-device-buffer"></a>
 </h2>
-<p>Ordinary <code>amatrix</code> objects are copy-on-write safe, exactly
-like base R matrices. Assigning and then modifying a copy never touches
-the original:</p>
-<div class="sourceCode" id="cb12"><pre class="downlit sourceCode r">
-<code class="sourceCode R"><span><span class="va">Y</span> <span class="op">&lt;-</span> <span class="va">X</span></span>
+<p>Ordinary R assignment followed by replacement preserves the
+original.</p>
+<div class="sourceCode" id="cb11"><pre class="downlit sourceCode r">
+<code class="sourceCode R"><span><span class="va">before</span> <span class="op">&lt;-</span> <span class="va">X</span><span class="op">[</span><span class="fl">1</span>, <span class="fl">1</span><span class="op">]</span></span>
+<span><span class="va">Y</span> <span class="op">&lt;-</span> <span class="va">X</span></span>
 <span><span class="va">Y</span><span class="op">[</span><span class="fl">1</span>, <span class="fl">1</span><span class="op">]</span> <span class="op">&lt;-</span> <span class="fl">999</span></span>
-<span><span class="va">X</span><span class="op">[</span><span class="fl">1</span>, <span class="fl">1</span><span class="op">]</span>        <span class="co"># unchanged</span></span>
-<span><span class="co">#&gt; [1] 0.418</span></span></code></pre></div>
-<p><code><a href="../reference/resident_handle.html">resident_handle()</a></code> is the deliberate exception. It is a
-mutable wrapper used by iterative algorithms to avoid per-step object
-allocation, and its in-place operators (<code><a href="../reference/am_sweep_inplace.html">am_sweep_inplace()</a></code>,
-<code><a href="../reference/am_ewise_inplace.html">am_ewise_inplace()</a></code>) mutate the device buffer directly. When
-you build a handle from a source that is <strong>already
-GPU-resident</strong>, the handle <em>reuses that same buffer</em>
-rather than re-uploading – so an in-place op through the handle also
-mutates the source object and any aliases pointing at that buffer:</p>
-<div class="sourceCode" id="cb13"><pre class="downlit sourceCode r">
+<span><span class="fu"><a href="https://rdrr.io/r/base/stopifnot.html" class="external-link">stopifnot</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/identical.html" class="external-link">identical</a></span><span class="op">(</span><span class="va">X</span><span class="op">[</span><span class="fl">1</span>, <span class="fl">1</span><span class="op">]</span>, <span class="va">before</span><span class="op">)</span><span class="op">)</span></span></code></pre></div>
+<p>A <code><a href="../reference/resident_handle.html">resident_handle()</a></code> is mutable. When its source is
+already resident on the chosen backend, the handle reuses the same
+buffer. An in-place write then changes the values seen through that
+source and its aliases. This example requires MLX.</p>
+<div class="sourceCode" id="cb12"><pre class="downlit sourceCode r">
 <code class="sourceCode R"><span><span class="va">X</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/adgeMatrix.html">adgeMatrix</a></span><span class="op">(</span><span class="va">A</span>, mode <span class="op">=</span> <span class="st">"fast"</span><span class="op">)</span></span>
-<span><span class="va">X</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/amatrix_bind_resident.html">amatrix_bind_resident</a></span><span class="op">(</span><span class="va">X</span>, <span class="st">"mlx"</span><span class="op">)</span>   <span class="co"># X now owns a resident buffer</span></span>
+<span><span class="va">X</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/amatrix_bind_resident.html">amatrix_bind_resident</a></span><span class="op">(</span><span class="va">X</span>, <span class="st">"mlx"</span><span class="op">)</span></span>
 <span></span>
-<span><span class="va">h</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/resident_handle.html">resident_handle</a></span><span class="op">(</span><span class="va">X</span><span class="op">)</span>                <span class="co"># reuses X's buffer -- shared, not copied</span></span>
+<span><span class="va">h</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/resident_handle.html">resident_handle</a></span><span class="op">(</span><span class="va">X</span>, backend <span class="op">=</span> <span class="st">"mlx"</span><span class="op">)</span></span>
 <span><span class="fu"><a href="../reference/am_ewise_inplace.html">am_ewise_inplace</a></span><span class="op">(</span><span class="va">h</span>, <span class="fl">2</span>, <span class="st">"*"</span><span class="op">)</span>            <span class="co"># doubles the buffer in place</span></span>
 <span></span>
-<span><span class="co"># X sees the change too -- reference semantics, by design</span></span>
-<span><span class="fu"><a href="https://rdrr.io/r/base/matrix.html" class="external-link">as.matrix</a></span><span class="op">(</span><span class="va">X</span><span class="op">)</span><span class="op">[</span><span class="fl">1</span>, <span class="fl">1</span><span class="op">]</span> <span class="op">==</span> <span class="fl">2</span> <span class="op">*</span> <span class="va">A</span><span class="op">[</span><span class="fl">1</span>, <span class="fl">1</span><span class="op">]</span></span>
+<span><span class="fu"><a href="https://rdrr.io/r/base/Logic.html" class="external-link">isTRUE</a></span><span class="op">(</span><span class="fu"><a href="../reference/matrix-exports.html">all.equal</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/matrix.html" class="external-link">as.matrix</a></span><span class="op">(</span><span class="va">X</span><span class="op">)</span><span class="op">[</span><span class="fl">1</span>, <span class="fl">1</span><span class="op">]</span>, <span class="fl">2</span> <span class="op">*</span> <span class="va">A</span><span class="op">[</span><span class="fl">1</span>, <span class="fl">1</span><span class="op">]</span>, tolerance <span class="op">=</span> <span class="fl">1e-4</span><span class="op">)</span><span class="op">)</span></span>
 <span><span class="co">#&gt; [1] TRUE</span></span></code></pre></div>
-<p>This is intentional: sharing the buffer is the whole point of a
-resident handle on a hot path. If you want an independent copy to
-mutate, build the handle from a <strong>non-resident</strong> source (a
-plain matrix, or an <code>adgeMatrix</code> that has not been bound
-resident), in which case <code><a href="../reference/resident_handle.html">resident_handle()</a></code> uploads a fresh
-buffer that it owns exclusively. When in doubt, keep in-place handle
-work off of objects you still intend to read.</p>
+<p>For an independent copy, create a handle from a plain matrix with
+<code>resident_handle(A, backend = "mlx")</code>. That call uploads a
+fresh buffer owned by the handle.</p>
 </div>
 <div class="section level2">
 <h2 id="where-next">Where next?<a class="anchor" aria-label="anchor" href="#where-next"></a>
@@ -364,7 +299,7 @@ work off of objects you still intend to read.</p>
 <ul>
 <li>
 <code><a href="../articles/amatrix.html">vignette("amatrix")</a></code> – the getting-started workflow
-(<code><a href="../reference/adgeMatrix.html">adgeMatrix()</a></code>, <code><a href="../reference/many_lm.html">many_lm()</a></code>)</li>
+(<code><a href="../reference/adgeMatrix.html">adgeMatrix()</a></code>, <code><a href="../reference/am_many_lm.html">am_many_lm()</a></code>)</li>
 <li>
 <code><a href="../articles/performance.html">vignette("performance")</a></code> – when the GPU actually wins,
 and how to calibrate</li>

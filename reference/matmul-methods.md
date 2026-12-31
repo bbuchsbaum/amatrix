@@ -42,8 +42,8 @@ x %*% y
 
 ## Value
 
-An `adgeMatrix` (or `numeric` vector when `y` is a vector and `x` is
-`adgeMatrix`), with the same backend metadata as `x`.
+A matrix with backend metadata. Vector operands follow Matrix promotion
+rules and retain two-dimensional results.
 
 ## Examples
 

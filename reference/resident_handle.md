@@ -34,8 +34,8 @@ A `resident_handle` environment with fields `backend_name`,
 ## See also
 
 [`am_sweep_inplace`](https://bbuchsbaum.github.io/amatrix/reference/am_sweep_inplace.md),
-[`rh_rowSums`](https://bbuchsbaum.github.io/amatrix/reference/rh_rowSums.md),
-[`rh_colSums`](https://bbuchsbaum.github.io/amatrix/reference/rh_colSums.md)
+[`am_rh_rowSums`](https://bbuchsbaum.github.io/amatrix/reference/am_rh_rowSums.md),
+[`am_rh_colSums`](https://bbuchsbaum.github.io/amatrix/reference/am_rh_colSums.md)
 
 ## Examples
 

@@ -11,6 +11,18 @@ solve(a, b, ...)
 
 # S4 method for class 'adgeMatrix,ANY'
 solve(a, b, ...)
+
+# S4 method for class 'adgeMatrix,numeric'
+solve(a, b, ...)
+
+# S4 method for class 'adgeMatrix,logical'
+solve(a, b, ...)
+
+# S4 method for class 'adgeMatrix,matrix'
+solve(a, b, ...)
+
+# S4 method for class 'adgeMatrix,Matrix'
+solve(a, b, ...)
 ```
 
 ## Arguments
@@ -29,8 +41,9 @@ solve(a, b, ...)
 
 ## Value
 
-An `adgeMatrix` (or numeric vector when `b` is a plain vector)
-containing the solution.
+An `adgeMatrix` containing the solution. For vector right-hand sides,
+Matrix 1.6 and later return a numeric vector and Matrix 1.5 returns a
+one-column matrix. The wrapper follows that choice.
 
 ## Examples
 
@@ -39,8 +52,8 @@ A <- adgeMatrix(crossprod(matrix(rnorm(9), 3, 3)) + 3 * diag(3))
 solve(A)
 #> An amatrix dense matrix [cpu|policy=auto|precision=strict]
 #> 3 x 3 Matrix of class "adgeMatrix"
-#>             [,1]       [,2]        [,3]
-#> [1,] 0.123079993 0.11272522 0.004131685
-#> [2,] 0.112725223 0.25083214 0.056496807
-#> [3,] 0.004131685 0.05649681 0.122336181
+#>            [,1]       [,2]       [,3]
+#> [1,] 0.24662083 0.01196571 0.01145778
+#> [2,] 0.01196571 0.26298872 0.04714001
+#> [3,] 0.01145778 0.04714001 0.24616162
 ```
