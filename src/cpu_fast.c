@@ -1582,7 +1582,8 @@ static SEXP installed_factor(SEXP state, SEXP tables, SEXP x, SEXP op, SEXP name
                 UNPROTECT(1);
                 return fast;
             }
-            method = PROTECT(fast);
+            method = fast;
+            PROTECT(method);
         }
     }
     int usable = matrix_method(tables, method) != R_NilValue;
