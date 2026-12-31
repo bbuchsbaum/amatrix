@@ -206,16 +206,78 @@ amatrix_calibration_info()$thresholds
 
 ### Keeping results on the device
 
-By default each result is copied back to R as soon as it is computed. For a
-chain of operations that is wasted work: only the final result needs to come
-back.
+With MLX and Metal, a result stays on the device until R needs its values. In
+a chain of operations, only the final result has to come back.
 
 ```{r eval = FALSE}
-options(amatrix.defer_host = TRUE)   # results stay on the device
 Z <- X %*% B                          # no download
 W <- crossprod(Z)                     # no upload, no download
 as.matrix(W)                          # one download, here
 ```
+
+Reading the values, editing the data or changing the shape ends the reuse. Set
+`options(amatrix.defer_host = FALSE)` to copy every result back at once.
+
+## How does amatrix compare with Matrix on the CPU?
+
+These comparisons ran on an Apple M3 Max with R 4.5.1, Matrix 1.7-3 and Apple
+Accelerate, on 29 December 2026. They cover 14 operations on dense and sparse
+matrices at seven sizes from 1 to 512, which makes 98 cases. Each entry gives
+the cases where `amatrix` was faster and the median speedup.
+
+| How the code ran | Double precision | Single precision allowed |
+|---|---:|---:|
+| Matrix classes inside a block (`keep_classes = TRUE`) | 98/98, 3.19x | 98/98, 2.84x |
+| Wrapped objects inside a block (`wrap = TRUE`) | 98/98, 2.53x | 98/98, 2.23x |
+| Wrapped objects without a block | 90/98, 1.71x | 88/98, 1.51x |
+
+Keep these limits in mind:
+
+- **The gain depends on the operation.** In a separate run, a 512 x 512 dense
+  product was level with Matrix (1.004x). Both use the same BLAS there.
+- **Without a block, tiny row sums and column means can be slower** than in
+  Matrix. All the cases it didn't win were of this kind, at sizes up to 16.
+- **The timings leave out entering the block.** With it included, Matrix was
+  faster for one 4 x 4 product, and `amatrix` was 1.41x faster for eight.
+  A function defined once in a block avoids that cost: one product took
+  1.23 microseconds, against 2.99 for Matrix.
+
+On GitHub's Ubuntu, macOS and Windows runners with Matrix 1.7-8, both kinds of
+block also won all 98 cases in double precision. Wrapped objects without a
+block won 90 on each. One loss there was large: scaling a 512 x 512 matrix
+on macOS ran at 0.825x.
+
+With MLX and Metal available and single precision allowed, `amatrix` was faster than Matrix in all 78
+comparisons that read the full result back into R. The planner left 26 of
+those on the CPU.
+
+The [method and full results](https://github.com/bbuchsbaum/amatrix/blob/main/planning_docs/quality-tracking.md#36-cpu-comparison-with-matrix)
+are in the source repository. To repeat the comparison, install the `bench`
+package and run this from a source checkout:
+
+```sh
+Rscript tools/benchmark-matrix-core.R --paired --tiny --keep-classes > run.csv
+Rscript tools/summarize-matrix-core.R --tiny --require-faster run.csv
+```
+
+Replace `--keep-classes` with `--scoped` for wrapped objects in a block, or
+leave it out for wrapped objects without one. Add `--auto` to allow single
+precision. The second command reports any case where Matrix ties or wins.
+
+## Which CPU settings can I change?
+
+- **BLAS.** `amatrix` uses the optimized BLAS linked to R when it recognizes
+  one. With the reference BLAS, it uses its own faster kernel for finite
+  products where every dimension is at least 32. If your optimized BLAS has a
+  generic file name, set `options(amatrix.host_blas = "optimized")`.
+- **Threads.** Large operations can use several threads: up to six for
+  sparse-by-dense products, and fewer for most others. Set
+  `options(amatrix.cpu_threads = 1L)` to use one. This doesn't change the
+  threads used by BLAS or the GPU.
+- **Memory.** On Apple Silicon, and on x86-64 Linux and Windows, `amatrix`
+  keeps up to 64 MiB of freed memory for reuse.
+  `amatrix_memory_stats()$cpu_workspace` shows how much, `amatrix_gc()`
+  releases it, and `options(amatrix.cpu_workspace_mb = 0)` turns it off.
 
 ## When the CPU wins (and you should let it)
 
@@ -245,7 +307,7 @@ The plan shows which backends were considered, which were rejected and
 why, and which one was chosen. The human-readable equivalent:
 
 ```{r eval = FALSE}
-amatrix_explain(x %*% diag(1000))
+amatrix_explain(x, "matmul", y = diag(1000))
 ```
 
 ## Residency and fallback telemetry

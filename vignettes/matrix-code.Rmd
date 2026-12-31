@@ -1,0 +1,196 @@
+---
+title: "Speeding Up Existing Matrix Code"
+output:
+  rmarkdown::html_vignette:
+    toc: yes
+    toc_depth: 2
+    css: albers.css
+    includes:
+      in_header: albers-header.html
+params:
+  family: teal
+  preset: homage
+resource_files:
+  - albers.css
+  - albers.js
+  - albers-header.html
+vignette: >
+  %\VignetteIndexEntry{Speeding Up Existing Matrix Code}
+  %\VignetteEngine{knitr::rmarkdown}
+  %\VignetteEncoding{UTF-8}
+---
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(
+  collapse = TRUE,
+  comment = "#>",
+  message = FALSE,
+  warning = FALSE
+)
+```
+
+```{r albers-classes, echo=FALSE, results='asis'}
+cat(sprintf(
+  paste0(
+    '<script>document.addEventListener("DOMContentLoaded",function(){',
+    'document.body.classList.remove("palette-red","palette-lapis","palette-ochre","palette-teal","palette-green","palette-violet","preset-homage","preset-study","preset-structural","preset-adobe","preset-midnight");',
+    'document.body.classList.add("palette-%s","preset-%s");',
+    '});</script>'
+  ),
+  params$family,
+  params$preset
+))
+```
+
+Much R code already uses the Matrix package. This article shows how to speed
+it up with `amatrix` while changing as little of it as possible.
+
+```{r load-amatrix}
+library(amatrix)
+```
+
+## Can I replace library(Matrix)?
+
+For common dense and sparse work, yes. `library(amatrix)` re-exports the
+constructors, helpers, S4 classes and methods of the Matrix version you have
+installed. Used on their own, they still run Matrix's code and return
+Matrix's classes.
+
+```{r drop-in}
+X <- sparseMatrix(i = c(1, 2, 3, 3), j = c(1, 2, 1, 2), x = c(1, 2, 3, 4))
+A <- crossprod(X) + Diagonal(ncol(X))
+solve(A, c(1, 2))
+```
+
+A package can import the classes the same way, with
+`importClassesFrom(amatrix, dgeMatrix, dgCMatrix)` in `NAMESPACE`.
+See `help("matrix-exports")` for the full list.
+
+The compatibility checks passed with 21 Matrix releases, from 1.5-0 to 1.7-8,
+on Ubuntu, macOS and Windows. The
+[test notes](https://github.com/bbuchsbaum/amatrix/blob/main/planning_docs/quality-tracking.md#38-compatibility-checks)
+list the combinations.
+
+## How do I speed up a calculation?
+
+Put the whole calculation, including its loops, in one `with_amatrix()` block.
+With `keep_classes = TRUE`, inputs and intermediate results keep their
+ordinary Matrix classes.
+
+```{r block}
+set.seed(1)
+X <- Matrix(matrix(rnorm(200 * 20), 200), sparse = FALSE)
+Y <- Matrix(matrix(rnorm(200 * 10), 200), sparse = FALSE)
+
+result <- with_amatrix(keep_classes = TRUE, code = {
+  P <- crossprod(X, Y)
+  list(class = class(P)[1], totals = rowSums(P), gram = crossprod(P))
+})
+result$class
+```
+
+```{r block-checks, include = FALSE}
+ref <- Matrix::crossprod(X, Y)
+stopifnot(identical(result$class, "dgeMatrix"))
+stopifnot(isTRUE(all.equal(result$totals, Matrix::rowSums(ref))))
+stopifnot(isTRUE(all.equal(as.matrix(result$gram), as.matrix(Matrix::crossprod(ref)))))
+```
+
+The block computes in double precision by default. Add `precision = "fast"` to
+allow single precision on a GPU. `vignette("gpu", package = "amatrix")` covers
+that choice.
+
+Some rules to know:
+
+- **Variables stay in the block.** Return what you want to keep, as above.
+- **Only calls written in the block are affected.** A function defined
+  elsewhere keeps using the operators from the place it was defined.
+- **`Matrix::crossprod(P)` always means Matrix's own version.** So does any
+  other call with the `Matrix::` prefix.
+- **Anything `amatrix` has no fast version for** goes to the Matrix method.
+- **Solves keep their factors privately.** Code that inspects `X@factors`
+  after a dense solve can see a difference.
+
+## What if I call the same function many times?
+
+Entering a block takes a few microseconds, which matters for tiny matrices.
+Define the function inside the block once, then call it wherever you like. It
+keeps the settings of the block.
+
+```{r prepared}
+multiply <- with_amatrix(keep_classes = TRUE, code = function(a, b) a %*% b)
+
+A <- Matrix(matrix(c(1, 2, 3, 4), 2), sparse = FALSE)
+identical(multiply(A, A), A %*% A)
+```
+
+## Do factorizations keep their Matrix classes?
+
+Inside the block, `qr()`, `lu()`, `chol()`, `Cholesky()`, `BunchKaufman()` and
+`Schur()` return the classes of your installed Matrix version. This also works
+for a matrix you already wrapped, or for a factor you saved earlier.
+
+```{r factors}
+A <- Matrix(matrix(c(4, 1, 2, 3), 2), sparse = FALSE)
+x <- adgeMatrix(A, mode = "exact")
+saved <- am_qr(x)
+
+out <- with_amatrix(keep_classes = TRUE, code = list(qr(x), qr.R(saved)))
+identical(class(out[[1]]), class(Matrix::qr(A)))
+identical(out[[2]], Matrix::qr.R(Matrix::qr(A)))
+```
+
+`BunchKaufman()` on a packed symmetric matrix needs finite entries. Some LAPACK
+builds crash on a `NaN` pivot, so the block checks first and stops with an
+error. `Matrix::BunchKaufman()` skips that check.
+
+## When should I use amatrix objects instead?
+
+Wrap your matrices when you want to see or control where each one lives, or
+when you want to reuse a factorization across calls. Give the block the names
+of its inputs. The originals stay as they are.
+
+```{r wrap-named}
+X <- matrix(rnorm(200 * 20), 200)
+Y <- Matrix(matrix(rnorm(20 * 5), 20), sparse = FALSE)
+
+run <- with_amatrix(wrap = c("X", "Y"), code = {
+  plan <- amatrix_backend_plan(X, "matmul", Y)
+  list(backend = plan$chosen, product = X %*% Y)
+})
+run$backend
+class(run$product)[1]
+class(Y)[1]
+```
+
+Each named base matrix, `dgeMatrix` or `dgCMatrix` is wrapped once. Matrices
+that are already wrapped keep their settings.
+
+With `wrap = TRUE`, the block also wraps new matrices made by `Matrix()`,
+`sparseMatrix()`, `rsparsematrix()`, `bandSparse()` and `bdiag()`. Structured
+results, such as triangular or diagonal ones, keep their Matrix class. To wrap
+a matrix outside a block, use `as_adgeMatrix()` or `as_adgCMatrix()`.
+
+Wrapped objects return `amatrix` classes, which can differ from Matrix's. For
+example, a dense cross-product is an `adgeMatrix`, where Matrix can return a
+symmetric `dpoMatrix`.
+
+`amatrix_materialize_host()` converts back to ordinary R and Matrix objects:
+
+| From | To |
+|:--|:--|
+| `adgeMatrix` | `dgeMatrix` |
+| `adgCMatrix` | `dgCMatrix` |
+| `amQR` | `qr` or `sparseQR` |
+| `amLU` | `denseLU` |
+| `amChol` | Matrix's upper triangular factor |
+
+```{r materialize}
+class(amatrix_materialize_host(run$product))[1]
+```
+
+## Where next?
+
+- `vignette("gpu", package = "amatrix")`: run large calculations on a GPU
+- `vignette("performance", package = "amatrix")`: benchmarks against Matrix
+- `?with_amatrix`: every option of the block

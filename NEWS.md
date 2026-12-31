@@ -1,5 +1,7 @@
 # amatrix 0.2.0
 
+* New article, `vignette("matrix-code")`, on speeding up code that already uses
+  the Matrix package.
 * The core refuses a GPU backend package built for another version and uses the
   CPU instead. Mismatched versions could previously return wrong values without
   an error. Reinstall the backends together with the core.
