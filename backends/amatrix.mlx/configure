@@ -69,6 +69,15 @@ build_bundle() {
   tar -xzf "${work}/${mlxc_file}" -C "${work}" || return 1
 
   source_dir="${work}/mlx-c-${mlxc_version}"
+  # Until a caller installs its own handler, mlx-c prints an error and ends the
+  # process, which here is R. Return the error status to the bridge instead.
+  error_source="${source_dir}/mlx/c/error.cpp"
+  sed -e '/^  printf("MLX error: /d' -e '/^  exit(-1);$/d' "${error_source}" > "${work}/error.cpp" || return 1
+  if grep -qE '^ *(printf|exit)\(' "${work}/error.cpp"; then
+    echo "configure: the default error handler of mlx-c has changed" >&2
+    return 1
+  fi
+  mv "${work}/error.cpp" "${error_source}" || return 1
   : "${R_HOME:=$(R RHOME)}"
   cxx="$("${R_HOME}/bin/R" CMD config CXX17) $("${R_HOME}/bin/R" CMD config CXX17STD)"
   echo "configure: compiling mlx-c ${mlxc_version} for MLX ${mlx_version}"
@@ -76,7 +85,7 @@ build_bundle() {
   for f in "${source_dir}"/mlx/c/*.cpp; do
     case "$f" in */object.cpp) ;; *) echo "$f" ;; esac
   done | CXX_COMMAND="${cxx}" xargs -P 2 -I '{}' sh -c '
-    ${CXX_COMMAND} -O2 -fPIC -w -I"$1" -I"$2" -c "$3" -o "$4/$(basename "$3" .cpp).o" || exit 255
+    ${CXX_COMMAND} -O2 -DNDEBUG -fPIC -w -I"$1" -I"$2" -c "$3" -o "$4/$(basename "$3" .cpp).o" || exit 255
   ' sh "${source_dir}" "${work}/mlx/mlx/include" '{}' "${work}/obj" || return 1
   ar -rcs "${work}/libmlxc.a" "${work}"/obj/*.o || return 1
 
@@ -84,6 +93,7 @@ build_bundle() {
   mv "${work}/mlx/mlx/lib/libmlx.dylib" "${work}/mlx/mlx/lib/mlx.metallib" "${lib_dir}/" || return 1
   cp "${source_dir}/LICENSE" inst/mlx/LICENSE-mlx-c || return 1
   cp "${work}/mlx/mlx_metal-${mlx_version}.dist-info/licenses/LICENSE" inst/mlx/LICENSE-mlx || return 1
+  rm -rf "${work}/mlx" "${work}/obj" "${work}/${mlx_file}" "${work}/${mlxc_file}"
 }
 
 if [ "$native" = no ]; then

@@ -70,6 +70,12 @@ Temporarily overrides the session-default dispatch policy and/or
 precision mode for the duration of \code{code}, then restores the
 previous values on exit, even when \code{code} errors.
 }
+\details{
+With \code{wrap} or \code{keep_classes}, \code{code} is evaluated
+  as in \code{\link{with}}: \code{return()} ends the block and not the
+  function that contains it, and \code{break} and \code{next} cannot refer to
+  a loop outside the block.
+}
 \examples{
 with_amatrix(policy = "auto", precision = "fast", {
   adgeMatrix(matrix(1:4, nrow = 2))

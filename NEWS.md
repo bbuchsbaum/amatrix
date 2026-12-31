@@ -5,6 +5,10 @@
   an error. Reinstall the backends together with the core.
 * `amatrix_gpu_status()` reports a backend that was built without its GPU
   library, and prints the command that replaces it.
+* `norm()` of a plain numeric vector no longer overflows or underflows for very
+  large or small values.
+* A session keeps its direct GPU paths when the environment variable that
+  records the device check is cleared after the first check.
 
 # amatrix 0.1.0
 

@@ -226,13 +226,26 @@
 # checks are deterministic (and safe: a failed verdict hard-blocks
 # in-process device init via <probe_env>=0).
 .amatrix_contained_gpu_probe <- function(name, spec) {
+  probe_env <- spec$probe_env %||% NA_character_
+  bridge <- spec$available_bridge %||% NA_character_
+  set_probe_env <- function(value) {
+    env_args <- list(value)
+    names(env_args) <- probe_env
+    do.call(Sys.setenv, env_args)
+  }
+
   cached <- get0(name, envir = .amatrix_contained_probe_cache, inherits = FALSE)
   if (!is.null(cached)) {
+    # Drivers read the verdict from the flag. Export it again if the flag was
+    # cleared, for example when withr::with_envvar() ended after the first
+    # probe. Without it the driver stays undecided for the whole session and
+    # the direct resident paths are skipped. Keep an explicit "0" or "1".
+    if (!is.na(probe_env) && !nzchar(Sys.getenv(probe_env))) {
+      set_probe_env(if (isTRUE(cached)) "1" else "0")
+    }
     return(cached)
   }
 
-  probe_env <- spec$probe_env %||% NA_character_
-  bridge <- spec$available_bridge %||% NA_character_
   if (is.na(probe_env) || is.na(bridge)) {
     return(TRUE)
   }
@@ -264,12 +277,6 @@
   }
   out <- .amatrix_probe_process(expr, native = native)
   status <- attr(out, "status") %||% 0L
-
-  set_probe_env <- function(value) {
-    env_args <- list(value)
-    names(env_args) <- probe_env
-    do.call(Sys.setenv, env_args)
-  }
 
   verdict <- FALSE
   if (identical(status, 0L) && any(grepl("AMATRIX-PROBE-OK", out, fixed = TRUE))) {

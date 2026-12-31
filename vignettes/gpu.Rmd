@@ -128,6 +128,11 @@ enabled. You can request a particular backend, for example
 `amatrix_use_gpu("opencl")`. An explicit backend choice prevents automatic
 switching between MLX and Metal.
 
+Naming a backend sets a preference. It does not force every operation
+onto the device. MLX still leaves sparse products and solves with few
+right-hand sides to the CPU, because the transfer costs more than the
+GPU saves. `amatrix_explain()` shows the choice for a given operation.
+
 ```{r use-gpu, eval = FALSE}
 enabled <- amatrix_use_gpu()
 amatrix_gpu_status()

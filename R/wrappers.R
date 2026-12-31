@@ -3517,8 +3517,10 @@ am_kernel_matrix <- function(X, Y = NULL,
 #   "M"     - max absolute entry
 #   "2"     - spectral norm (largest singular value), computed exactly
 #
-# For numeric vector inputs (which base::norm rejects), "2"/"F"/"E" return the
-# Euclidean norm (the default), "O"/"1" return sum(|x|), "I"/"M" max(|x|).
+# For numeric vector inputs, "2"/"F"/"E" return the Euclidean norm (the
+# default), "O"/"1" return sum(|x|), "I"/"M" max(|x|). base::norm accepts only
+# type "2" there. These methods are visible to every caller of Matrix::norm,
+# so that type must keep returning what base::norm returns.
 #
 # norm() is an S4 generic that dispatches on (x, type), and S4 ignores default
 # values in method definitions, so each class needs an explicit
@@ -3543,13 +3545,10 @@ am_kernel_matrix <- function(X, Y = NULL,
 }
 
 .amatrix_vector_norm <- function(x, type) {
-  switch(.norm_type(type),
-    "2" = ,
-    "F" = sqrt(sum(x^2)),
-    "O" = sum(abs(x)),
-    "I" = ,
-    "M" = max(abs(x))
-  )
+  type <- .norm_type(type)
+  if (type == "2") return(base::norm(x, "2"))
+  # LAPACK scales the sum of squares, so large and tiny values are safe.
+  base::norm(matrix(as.double(x), ncol = 1L), type)
 }
 
 #' @noRd

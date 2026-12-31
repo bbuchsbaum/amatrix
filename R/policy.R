@@ -322,6 +322,11 @@ amatrix_set_default_precision <- function(precision) {
 #'   Assignments are local to the block. Functions defined elsewhere
 #'   keep their own lexical scope.
 #'
+#' @details With \code{wrap} or \code{keep_classes}, \code{code} is evaluated
+#'   as in \code{\link{with}}: \code{return()} ends the block and not the
+#'   function that contains it, and \code{break} and \code{next} cannot refer to
+#'   a loop outside the block.
+#'
 #' @return The result of evaluating \code{code}.
 #'
 #' @examples

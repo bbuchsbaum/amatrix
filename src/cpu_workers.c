@@ -1,11 +1,11 @@
-#include "cpu_fast.h"
-#include <stdlib.h>
-
+/* The R headers define macros such as match, which omp.h uses as a word. */
 #if defined(__APPLE__)
 # include <dispatch/dispatch.h>
 #elif defined(_OPENMP)
 # include <omp.h>
 #endif
+#include "cpu_fast.h"
+#include <stdlib.h>
 #ifndef _WIN32
 # include <unistd.h>
 static pid_t owner;
