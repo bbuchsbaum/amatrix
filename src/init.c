@@ -106,4 +106,5 @@ void R_init_amatrix(DllInfo *dll) {
   am_host_matrix_init(dll);
   R_registerRoutines(dll, NULL, call_methods, NULL, NULL);
   R_useDynamicSymbols(dll, FALSE);
+  R_forceSymbols(dll, TRUE);
 }

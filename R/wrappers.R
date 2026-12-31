@@ -2512,7 +2512,7 @@ rowsum.adgCMatrix <- function(x, group, reorder = TRUE, na.rm = FALSE, ...) {
   # Map each row to 1-based group index
   labels <- match(group, ugrp)
 
-  result <- .Call("am_sparse_segment_sum_c", PACKAGE = "amatrix",
+  result <- .Call(am_sparse_segment_sum_c,
                   as.double(host@x), as.integer(host@p), as.integer(host@i),
                   as.integer(host@Dim), as.integer(labels), as.integer(K))
   rownames(result) <- as.character(ugrp)
