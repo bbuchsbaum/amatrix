@@ -159,13 +159,16 @@ static SEXP csc_product(SEXP state, SEXP x, const am_view *left, const am_view *
     int *rows = small_i;
     double *values = small_x;
     SEXP is = R_NilValue, xs = R_NilValue;
+    PROTECT_INDEX is_slot, xs_slot;
+    PROTECT_WITH_INDEX(is, &is_slot);
+    PROTECT_WITH_INDEX(xs, &xs_slot);
     if (dense) {
-        xs = PROTECT(am_cpu_alloc(state, size));
+        REPROTECT(xs = am_cpu_alloc(state, size), xs_slot);
         acc = REAL(xs);
         memset(acc, 0, (size_t)size * sizeof(double));
     } else if (capacity > 256) {
-        is = PROTECT(Rf_allocVector(INTSXP, nnz));
-        xs = PROTECT(Rf_allocVector(REALSXP, nnz));
+        REPROTECT(is = Rf_allocVector(INTSXP, nnz), is_slot);
+        REPROTECT(xs = Rf_allocVector(REALSXP, nnz), xs_slot);
         rows = INTEGER(is);
         values = REAL(xs);
     }
@@ -205,8 +208,8 @@ static SEXP csc_product(SEXP state, SEXP x, const am_view *left, const am_view *
         p[j+1] = used;
     }
     if (!dense && capacity <= 256) {
-        is = PROTECT(Rf_allocVector(INTSXP, used));
-        xs = PROTECT(Rf_allocVector(REALSXP, used));
+        REPROTECT(is = Rf_allocVector(INTSXP, used), is_slot);
+        REPROTECT(xs = Rf_allocVector(REALSXP, used), xs_slot);
         if (used) {
             memcpy(INTEGER(is), rows, (size_t) used * sizeof(int));
             memcpy(REAL(xs), values, (size_t) used * sizeof(double));
@@ -214,7 +217,7 @@ static SEXP csc_product(SEXP state, SEXP x, const am_view *left, const am_view *
     }
     SEXP ans = upper ? am_matrix_result(state, xs, dim, names, is, ps, 1, R_NilValue)
                      : am_cpu_wrap(state, x, xs, dim, names, is, ps);
-    UNPROTECT(dense ? 2 : 3);
+    UNPROTECT(3);
     return ans;
 }
 
