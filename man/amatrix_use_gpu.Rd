@@ -4,7 +4,7 @@
 \alias{amatrix_use_gpu}
 \title{Enable GPU acceleration for this session}
 \usage{
-amatrix_use_gpu(backend = NULL, quiet = FALSE)
+amatrix_use_gpu(backend = NULL, quiet = FALSE, precision = NULL)
 }
 \arguments{
 \item{backend}{Optional backend name (\code{"mlx"}, \code{"metal"},
@@ -16,6 +16,9 @@ probes Metal in isolation. Naming a backend disables this selection.}
 
 \item{quiet}{Logical; suppress the status messages. Default
 \code{FALSE}.}
+
+\item{precision}{Optional session precision, \code{"strict"} or
+\code{"fast"}. Default \code{NULL} keeps the current precision.}
 }
 \value{
 Invisibly, the name of the enabled backend, or \code{FALSE}
@@ -35,12 +38,9 @@ GPU backends compute in float32 (\code{"fast"} precision, conformance
 tolerance ~1e-4); \code{"strict"} float64 work always stays on the
 CPU reference backend regardless of this setting.
 
-Side effect: on success this sets the session default precision to
-\code{"fast"} (and, when \code{backend} is given explicitly, the
-session default policy to that backend) so subsequent matrices route
-to the GPU without per-object arguments. Undo with
-\code{amatrix_set_default_precision("strict")} /
-\code{amatrix_set_default_policy("auto")}.
+Activation preserves session precision unless explicitly requested.
+Naming a backend sets the session policy on success. Use
+\code{amatrix_set_default_policy("auto")} to restore automatic routing.
 
 ArrayFire can also run on its own CPU runtime, which is its default on
 Apple Silicon. That runtime is not accepted as a GPU: it is skipped, the

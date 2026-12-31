@@ -11,7 +11,7 @@ amatrix_has_accelerator()
 }
 \description{
 Reports whether at least one registered non-CPU backend says it is
-available and has not been marked unhealthy.
+available, confirms GPU hardware and has not been marked unhealthy.
 }
 \examples{
 amatrix_has_accelerator()
@@ -19,5 +19,5 @@ amatrix_has_accelerator()
 }
 \seealso{
 \code{\link{amatrix_skip_if_no_accelerator}},
-\code{\link{amatrix_gpu_status}}
+  \code{\link{amatrix_gpu_status}}
 }

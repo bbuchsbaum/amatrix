@@ -42,6 +42,11 @@ test_that("amatrix_use_gpu refuses ArrayFire's CPU runtime and keeps the session
     "msg <- character();",
     "res <- withCallingHandlers(amatrix_use_gpu('arrayfire'), message=function(m) {",
     "msg <<- c(msg, conditionMessage(m)); invokeRestart('muffleMessage') });",
+    "if (ns$amatrix_arrayfire_bridge_info()$engine=='mock-c-bridge') {",
+    "stopifnot(isFALSE(res), !any(grepl('GPU enabled', msg)),",
+    "is.na(Sys.getenv('AMATRIX_ARRAYFIRE_PROBE_GPU',unset=NA)),",
+    "amatrix_default_precision()=='strict', amatrix_default_policy()=='auto');",
+    "cat('refused-ok'); quit(save='no') };",
     "s <- amatrix_gpu_status(); s <- s[s$backend=='arrayfire',];",
     "stopifnot(identical(res, FALSE), !any(grepl('GPU enabled', msg)),",
     "any(grepl('CPU runtime', msg)), grepl('CPU runtime', s$reason), !s$available,",
@@ -51,7 +56,7 @@ test_that("amatrix_use_gpu refuses ArrayFire's CPU runtime and keeps the session
     # An explicit opt-in still works, and the status still says what it is.
     "stopifnot(ns$amatrix_arrayfire_enable_probe(), isFALSE(amatrix_use_gpu('arrayfire', quiet=TRUE)));",
     "s <- amatrix_gpu_status(); s <- s[s$backend=='arrayfire',];",
-    "stopifnot(s$available, grepl('CPU runtime', s$reason),",
+    "stopifnot(s$available, !s$gpu, grepl('CPU runtime', s$reason),",
     "Sys.getenv('AMATRIX_ARRAYFIRE_PROBE_GPU')=='1'); cat('refused-ok')"
   )
   out <- suppressWarnings(system2(
@@ -59,5 +64,6 @@ test_that("amatrix_use_gpu refuses ArrayFire's CPU runtime and keeps the session
     stdout = TRUE, stderr = TRUE, timeout = 90
   ))
   skip_if(any(grepl("not-loadable", out, fixed = TRUE)), "ArrayFire cannot load here")
+  expect_null(attr(out, "status"), info = paste(out, collapse = " "))
   expect_true(any(grepl("refused-ok", out, fixed = TRUE)), info = paste(utils::tail(out, 4L), collapse = " "))
 })

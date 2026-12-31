@@ -8,7 +8,7 @@
 suppressPackageStartupMessages(library(amatrix))
 suppressPackageStartupMessages(library(amatrix.mlx))
 stopifnot(requireNamespace("bench", quietly = TRUE), amatrix_mlx_is_available())
-amatrix_use_gpu(quiet = TRUE)
+amatrix_use_gpu(quiet = TRUE, precision = "fast")
 amatrix_fallback_log_reset()
 rounds <- as.integer(Sys.getenv("AMATRIX_BENCH_ROUNDS", "11"))
 remove <- !"--propagate" %in% commandArgs(trailingOnly = TRUE)

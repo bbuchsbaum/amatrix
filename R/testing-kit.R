@@ -7,7 +7,7 @@
 #' Is an accelerator backend usable in this session?
 #'
 #' Reports whether at least one registered non-CPU backend says it is
-#' available and has not been marked unhealthy.
+#' available, confirms GPU hardware and has not been marked unhealthy.
 #'
 #' @return \code{TRUE} or \code{FALSE}.
 #'
@@ -24,7 +24,7 @@ amatrix_has_accelerator <- function() {
     if (is.null(backend)) next
     available <- isTRUE(tryCatch(backend$available(), error = function(e) FALSE))
     health <- tryCatch(.amatrix_backend_health_get(name)$status, error = function(e) NULL)
-    if (available && !identical(health, "unhealthy")) {
+    if (available && !identical(health, "unhealthy") && .amatrix_gpu_device(name, backend)) {
       return(TRUE)
     }
   }

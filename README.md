@@ -243,7 +243,7 @@ amatrix_explain(X_am, "qr")
 If no accelerator backend is available, the same code still runs on CPU.
 
 Use `with_amatrix(precision = "fast", wrap = TRUE, code = {...})` for a
-single calculation or call `amatrix_use_gpu()` once for new wrapped
+single calculation or call `amatrix_use_gpu(precision = "fast")` once for new wrapped
 objects throughout a session. On Apple Silicon with MLX and Metal installed,
 MLX can run dense products and Metal can handle a sparse operand on either
 side of `%*%`, `crossprod()` or `tcrossprod()`. If amatrix selected MLX
@@ -406,15 +406,17 @@ Z <- X %*% X
 amatrix_residency_info(Z)
 ```
 
-To enable GPU use across the session, call `amatrix_use_gpu()` once.
-This also lets you opt into backends such as OpenCL. On success the
-call sets the session precision to `"fast"`. Pass a backend name only
-if you want to set a specific policy.
+Call `amatrix_use_gpu()` once to enable an installed GPU backend. This
+preserves session precision. To allow float32 for subsequent work, opt in
+explicitly. A named backend sets the session policy on success.
 
 ```r
-amatrix_use_gpu()
+amatrix_use_gpu(precision = "fast")
 amatrix_gpu_status()
 ```
+
+The `gpu` column identifies a confirmed GPU. An available runtime can
+also be CPU-only, as with ArrayFire on Apple Silicon.
 
 Strict double precision stays on the CPU. Tests compare float32 results
 at a tolerance of `1e-4`. Performance and accuracy depend on the workload.

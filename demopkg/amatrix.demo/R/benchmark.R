@@ -56,7 +56,7 @@ logit_demo_benchmark <- function(n = 20000L, p = 400L, reps = 3L, seed = 1L) {
   amatrix::amatrix_use_gpu(quiet = TRUE)
 
   status <- amatrix::amatrix_gpu_status()
-  avail  <- status[status$available & status$backend != "cpu", , drop = FALSE]
+  avail  <- status[status$gpu & status$health != "unhealthy", , drop = FALSE]
   if (nrow(avail) == 0L) {
     cat("\n  No GPU backend available -- CPU only.",
         "Install one (e.g. amatrix.mlx on Apple Silicon) and rerun.\n")

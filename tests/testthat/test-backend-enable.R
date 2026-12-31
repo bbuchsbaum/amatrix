@@ -10,7 +10,7 @@ test_that("amatrix_gpu_status returns one diagnosable row per GPU backend", {
   expect_s3_class(st, "data.frame")
   expect_setequal(
     colnames(st),
-    c("backend", "package", "installed", "registered", "available",
+    c("backend", "package", "installed", "registered", "available", "gpu",
       "health", "reason")
   )
   expect_setequal(st$backend, c("mlx", "metal", "arrayfire", "opencl"))
@@ -38,12 +38,17 @@ test_that("amatrix_use_gpu is quiet when asked and returns name or FALSE", {
     else Sys.setenv(AMATRIX_MLX_PROBE_GPU = old_env)
   }, add = TRUE)
 
+  expect_error(amatrix_use_gpu(precision = "invalid"), "precision")
   expect_silent(res <- amatrix_use_gpu(quiet = TRUE))
+  expect_identical(amatrix_default_precision(), old_precision)
   expect_true(identical(res, FALSE) || (is.character(res) && nzchar(res)))
   if (is.character(res)) {
     st <- amatrix_gpu_status()
     row <- st[st$backend == res, ]
     expect_true(row$registered)
+    expect_true(row$gpu)
+    expect_identical(amatrix_use_gpu(res, TRUE, precision = "fast"), res)
+    expect_identical(amatrix_default_precision(), "fast")
     expect_identical(row$health, "healthy")
   }
 })

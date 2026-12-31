@@ -25,6 +25,7 @@
   if (is.null(backend) || !.amatrix_backend_health_eligible(name)) return(FALSE)
   tryCatch({
     if (!isTRUE(backend$available())) return(FALSE)
+    if (name %in% c("arrayfire", "opencl") && !.amatrix_gpu_device(name, backend)) return(FALSE)
     modes <- backend$precision_modes()
     identical(modes, "fast") || "fast" %in% modes
   }, error = function(e) FALSE)

@@ -3089,9 +3089,16 @@ SEXP amatrix_opencl_set_clblast_path_bridge(SEXP path) {
  * amatrix_install_clblast() when OpenCL is present but CLBlast is not. */
 SEXP amatrix_opencl_availability_reason_bridge(void) {
   static const char *names[] = {
-    "opencl_loaded", "clblast_loaded", "opencl_reason", "clblast_reason"
+    "opencl_loaded", "clblast_loaded", "opencl_reason", "clblast_reason", "is_gpu"
   };
-  SEXP out = PROTECT(amatrix_opencl_named_list(4, names));
+  SEXP out = PROTECT(amatrix_opencl_named_list(5, names));
+  int gpu = 0;
+#ifdef HAVE_OPENCL
+  cl_device_type type = 0;
+  gpu = g_device && clGetDeviceInfo(g_device, CL_DEVICE_TYPE, sizeof(type), &type, NULL) == CL_SUCCESS &&
+        (type & CL_DEVICE_TYPE_GPU);
+#endif
+  SET_VECTOR_ELT(out, 4, ScalarLogical(gpu));
   SET_VECTOR_ELT(out, 0, ScalarLogical(amatrix_cl_opencl_loaded()));
   SET_VECTOR_ELT(out, 1, ScalarLogical(amatrix_cl_clblast_loaded()));
   SET_VECTOR_ELT(out, 2, Rf_mkString(amatrix_cl_opencl_reason()));

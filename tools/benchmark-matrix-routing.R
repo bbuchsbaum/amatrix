@@ -1,7 +1,7 @@
 # Run in a fresh R process with an installed amatrix:
 # Rscript --vanilla -e 'source("tools/benchmark-matrix-routing.R")'
 # Add --check-auto to verify MLX and Metal in a clean Apple Silicon session
-# without amatrix_use_gpu(). It checks both drivers and exits before timing.
+# without amatrix_use_gpu(precision = "fast"). It checks both drivers and exits before timing.
 # Add --cold-widths to benchmark automatic selection around the MLX upload
 # boundary. Repeat with AMATRIX_ROUTE_AS_MATRIX=1 for full host conversion.
 # Compare normal Matrix syntax with a single session-level GPU opt-in.
@@ -201,7 +201,7 @@ benchmark_routing <- function() {
   if (!requireNamespace("bench", quietly = TRUE)) stop("Install bench to run this script")
   message(R.version.string, " / ", R.version$platform, " / Matrix ",
           packageDescription("Matrix")$Version, " / BLAS ", extSoftVersion()[["BLAS"]])
-  enabled <- amatrix_use_gpu()
+  enabled <- amatrix_use_gpu(precision = "fast")
   if (identical(enabled, FALSE)) message("Measuring CPU fallback only")
   if ("--cold-widths" %in% commandArgs(trailingOnly = TRUE)) {
     # Compare installations in separate processes using the same inputs.

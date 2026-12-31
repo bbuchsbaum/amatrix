@@ -60,16 +60,39 @@
 # runtime cannot be picked up later by automatic "fast" dispatch. A probe
 # the user had already enabled is left alone.
 .amatrix_arrayfire_restore_probe <- function(ns, probe_env, enable_option) {
+  options(amatrix.enable_arrayfire = enable_option)
   if (identical(probe_env, "1")) return(invisible())
   if (is.na(probe_env)) {
     Sys.unsetenv("AMATRIX_ARRAYFIRE_PROBE_GPU")
   } else {
     Sys.setenv(AMATRIX_ARRAYFIRE_PROBE_GPU = probe_env)
   }
-  options(amatrix.enable_arrayfire = enable_option)
   clear <- get0(".amatrix_arrayfire_probe_cache_clear", envir = ns, inherits = FALSE)
   if (is.function(clear)) clear()
   invisible()
+}
+
+# A backend may be usable for CPU computation without a GPU. Avoid
+# treating availability overrides or a passing CPU canary as hardware.
+.amatrix_gpu_device <- function(name, backend) {
+  if (identical(name, "cpu")) return(FALSE)
+  tryCatch({
+    if (is.function(backend$is_gpu)) return(isTRUE(backend$is_gpu()))
+    pkg <- paste0("amatrix.", name)
+    if (!isNamespaceLoaded(pkg)) return(FALSE)
+    ns <- asNamespace(pkg)
+    switch(name,
+      arrayfire = identical(ns$amatrix_arrayfire_active_backend(), 2L),
+      opencl = {
+        if (!isTRUE(ns$amatrix_opencl_native_available())) return(FALSE)
+        info <- ns$amatrix_opencl_availability_reason()
+        # Older drivers only permit CPU devices with this test switch.
+        isTRUE(info$is_gpu %||% (Sys.getenv("AMATRIX_OPENCL_ALLOW_CPU_DEVICE") != "1"))
+      },
+      mlx = isTRUE(ns$amatrix_mlx_native_available()),
+      metal = isTRUE(ns$amatrix_metal_native_available()),
+      FALSE)
+  }, error = function(e) FALSE)
 }
 
 .amatrix_gpu_install_hint <- function() {
@@ -98,12 +121,9 @@
 #' tolerance ~1e-4); \code{"strict"} float64 work always stays on the
 #' CPU reference backend regardless of this setting.
 #'
-#' Side effect: on success this sets the session default precision to
-#' \code{"fast"} (and, when \code{backend} is given explicitly, the
-#' session default policy to that backend) so subsequent matrices route
-#' to the GPU without per-object arguments. Undo with
-#' \code{amatrix_set_default_precision("strict")} /
-#' \code{amatrix_set_default_policy("auto")}.
+#' Activation preserves session precision unless explicitly requested.
+#' Naming a backend sets the session policy on success. Use
+#' \code{amatrix_set_default_policy("auto")} to restore automatic routing.
 #'
 #' ArrayFire can also run on its own CPU runtime, which is its default on
 #' Apple Silicon. That runtime is not accepted as a GPU: it is skipped, the
@@ -119,6 +139,9 @@
 #' @param quiet Logical; suppress the status messages. Default
 #'   \code{FALSE}.
 #'
+#' @param precision Optional session precision, \code{"strict"} or
+#'   \code{"fast"}. Default \code{NULL} keeps the current precision.
+#'
 #' @return Invisibly, the name of the enabled backend, or \code{FALSE}
 #'   if no GPU backend could be enabled.
 #'
@@ -130,7 +153,9 @@
 #'   \code{\link{amatrix_backend_status}},
 #'   \code{\link{amatrix_set_default_precision}}
 #' @export
-amatrix_use_gpu <- function(backend = NULL, quiet = FALSE) {
+amatrix_use_gpu <- function(backend = NULL, quiet = FALSE, precision = NULL) {
+  if (!is.null(precision) && !identical(precision, "fast") && !identical(precision, "strict"))
+    stop("precision must be NULL, 'strict' or 'fast'", call. = FALSE)
   .amatrix_state$backend_pkg_missing <- NULL
   specs <- .amatrix_optional_backend_specs()
   order <- intersect(.amatrix_auto_fast_backend_order(), names(specs))
@@ -145,6 +170,10 @@ amatrix_use_gpu <- function(backend = NULL, quiet = FALSE) {
   for (name in order) {
     spec <- specs[[name]]
 
+    if (!.amatrix_optional_backends_enabled() || !.amatrix_optional_backend_enabled(spec)) {
+      failures[name] <- "disabled by option"
+      next
+    }
     if (!nzchar(system.file(package = spec$package))) {
       failures[name] <- sprintf("package %s not installed", spec$package)
       next
@@ -177,36 +206,35 @@ amatrix_use_gpu <- function(backend = NULL, quiet = FALSE) {
       tryCatch(enable_fun(), error = function(e) NULL)
     }
 
-    if (!isTRUE(.amatrix_try_register_optional_backend(name))) {
-      health <- .amatrix_backend_health_get(name)
-      failures[name] <- health$reason %||% "registration failed"
+    registered <- isTRUE(.amatrix_try_register_optional_backend(name))
+    driver <- if (registered) .amatrix_get_backend(name)
+    if (!registered || !.amatrix_backend_available_safe(driver) ||
+        !.amatrix_gpu_device(name, driver)) {
+      reason <- if (name == "arrayfire" && .amatrix_arrayfire_on_cpu(ns))
+        .amatrix_arrayfire_cpu_reason else "no confirmed GPU device"
+      if (name == "arrayfire")
+        .amatrix_arrayfire_restore_probe(ns, old_probe, old_enable)
+      failures[name] <- reason
+      .amatrix_backend_health_mark(name, "unprobed", reason)
       next
     }
-
-    # Refuse before the session defaults change: float32 is only worth
-    # accepting in exchange for a GPU.
-    if (identical(name, "arrayfire") && .amatrix_arrayfire_on_cpu(ns)) {
-      .amatrix_arrayfire_restore_probe(ns, old_probe, old_enable)
-      failures[name] <- .amatrix_arrayfire_cpu_reason
-      .amatrix_backend_health_mark(name, "unprobed", failures[[name]])
-      next
-    }
-
     health <- amatrix_backend_health_probe(name)
     if (!identical(health$status, "healthy")) {
+      if (name == "arrayfire")
+        .amatrix_arrayfire_restore_probe(ns, old_probe, old_enable)
       failures[name] <- health$reason %||% "health probe failed"
       next
     }
 
-    amatrix_set_default_precision("fast")
+    if (!is.null(precision)) amatrix_set_default_precision(precision)
     if (!is.null(backend)) {
       amatrix_set_default_policy(backend)
     }
 
-    say(sprintf(
-      "amatrix: GPU enabled - %s backend (float32 'fast' precision, ~1e-4 vs float64; 'strict' float64 stays on CPU). amatrix_gpu_status() for details.",
-      name
-    ))
+    say("amatrix: GPU enabled - ", name, " backend. ",
+        if (amatrix_default_precision() == "strict")
+          "Strict precision stays on CPU. Use precision = 'fast' to allow float32."
+        else "Fast precision permits float32 on eligible operations.")
     if (identical(name, "opencl")) {
       clblast_hint <- .amatrix_opencl_clblast_hint()
       if (!is.na(clblast_hint)) {
@@ -241,7 +269,7 @@ amatrix_use_gpu <- function(backend = NULL, quiet = FALSE) {
 #' reason when something is off.
 #'
 #' @return A data frame with columns \code{backend}, \code{package},
-#'   \code{installed}, \code{registered}, \code{available},
+#'   \code{installed}, \code{registered}, \code{available} (usable runtime), \code{gpu} (confirmed GPU),
 #'   \code{health}, and \code{reason}.
 #'
 #' @examples
@@ -263,6 +291,7 @@ amatrix_gpu_status <- function() {
       backend <- tryCatch(.amatrix_get_backend(name), error = function(e) NULL)
       available <- isTRUE(tryCatch(backend$available(), error = function(e) FALSE))
     }
+    gpu <- available && .amatrix_gpu_device(name, backend)
     health <- .amatrix_backend_health_get(name)
     reason <- health$reason %||% NA_character_
     if (is.na(reason) && installed && !registered) {
@@ -285,6 +314,7 @@ amatrix_gpu_status <- function() {
     if (!installed) {
       reason <- sprintf("package %s not installed", spec$package)
     }
+    if (available && !gpu) reason <- "no confirmed GPU device"
     if (identical(name, "arrayfire") && available &&
         isNamespaceLoaded(spec$package) &&
         .amatrix_arrayfire_on_cpu(asNamespace(spec$package))) {
@@ -302,6 +332,7 @@ amatrix_gpu_status <- function() {
       installed = installed,
       registered = registered,
       available = available,
+      gpu = gpu,
       health = health$status %||% "unprobed",
       reason = reason,
       stringsAsFactors = FALSE
