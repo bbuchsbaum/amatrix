@@ -157,8 +157,8 @@ Call `amatrix_use_gpu()` to try the installed backends in order. It
 returns the first healthy backend name invisibly and sets the session
 precision to `"fast"` on success. This affects `with_amatrix()` blocks and
 matrices you wrap afterwards, but not plain Matrix code. Call
-`amatrix_set_default_precision("strict")` to undo it. It returns `FALSE` if none can be
-enabled. You can request a particular backend, for example
+`amatrix_set_default_precision("strict")` to undo it. If no backend can be
+enabled, `amatrix_use_gpu()` returns `FALSE`. You can request a particular backend, for example
 `amatrix_use_gpu("opencl")`. An explicit backend choice prevents automatic
 switching between MLX and Metal.
 
