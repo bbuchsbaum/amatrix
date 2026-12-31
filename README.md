@@ -119,7 +119,12 @@ iterative algorithms that can keep their data on the GPU.
 **Little or no gain:** a single dense product or factorization when R already
 uses an optimized BLAS such as Accelerate, OpenBLAS or MKL.
 
-On an Apple M3 Max, `amatrix` was faster than Matrix in all 98 benchmark cases
+**Slower on one common setup:** Apple Silicon with R 4.5, its default BLAS and
+CRAN's Matrix 1.7-8. That build of Matrix uses Apple's Accelerate by itself, and
+`amatrix` uses the BLAS that R is set to. Large dense products on the CPU then
+take about 10 times as long as in Matrix.
+
+On an Apple M3 Max with R set to use Accelerate, `amatrix` was faster than Matrix in all 98 benchmark cases
 inside a `with_amatrix()` block, with a median speedup of 3.2× on the CPU. At
 512 × 512, the gain ranged from 1.1× for a dense product to 10× for a dense
 matrix times a sparse one. Those timings leave out the few microseconds it takes to

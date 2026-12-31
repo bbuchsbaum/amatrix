@@ -243,6 +243,12 @@ Keep these limits in mind:
   A function defined once in a block avoids that cost: one product took
   1.23 microseconds, against 2.99 for Matrix.
 
+- **Matrix can use a faster BLAS than R does.** CRAN's Apple Silicon build of
+  Matrix 1.7-8 for R 4.5 calls Accelerate directly, while R uses its slower
+  reference BLAS by default. In that setup a 1024 x 1024 product took 56 ms with
+  `amatrix` and 5 ms with Matrix. With R set to use Accelerate, both took about
+  5 ms. `extSoftVersion()[["BLAS"]]` shows which BLAS R uses.
+
 On GitHub's Ubuntu, macOS and Windows runners with Matrix 1.7-8, both kinds of
 block also won all 98 cases in double precision. Wrapped objects without a
 block won 90 on each. One loss there was large: scaling a 512 x 512 matrix
