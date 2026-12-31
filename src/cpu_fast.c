@@ -542,7 +542,8 @@ static int supported_cpu(SEXP state, SEXP registry, SEXP obj, SEXP op, SEXP y,
     return cpu;
 }
 
-/* The registry is unchanged. The caller protects it and the generation. */
+/* The registered CPU is the built-in one. The caller protects the registry
+ * and the generation. */
 static int unbound_cpu(SEXP state, SEXP registry, SEXP generation, SEXP obj, SEXP op, SEXP y,
                        const am_view *a) {
     /* Even a copy of an object can have a live binding under its id. */
@@ -653,7 +654,8 @@ static int matrix_view(SEXP obj, am_view *v) {
            from_matrix(cls) && matrix_slots(obj, v, sparse);
 }
 
-/* The preference and policy of the scope select the CPU. */
+/* The preference and policy of the scope select the CPU. A wide sparse
+ * product may select a second driver, so leave it to the planner. */
 static int route_cpu(SEXP state, SEXP registry, SEXP preferred, SEXP policy,
                      SEXP x, SEXP y, SEXP op, const am_view *a) {
     if (string_value(preferred) == name_cpu) return 1;
@@ -673,8 +675,7 @@ static int route_cpu(SEXP state, SEXP registry, SEXP preferred, SEXP policy,
 }
 
 /* A scope has one preference, just like the inputs in a wrapped block.
- * Return to R for the full planner if an accelerator can participate.
- * In particular a wide sparse product may select a second driver. */
+ * Return to R for the full planner if an accelerator can participate. */
 static int matrix_cpu(SEXP state, SEXP route, SEXP x, SEXP y, SEXP op, const am_view *a) {
     SEXP registry = PROTECT(binding(state, s_backends));
     int cpu = original_cpu(state, registry) && TYPEOF(route) == VECSXP && XLENGTH(route) == 3 &&
@@ -2701,7 +2702,7 @@ static inline R_xlen_t result_limit(int key) {
 }
 
 /* Store what a later read has to find unchanged. Return 0 if the backend
- * does not allow reuse. */
+ * does not allow reuse, or if an eager copy is no longer current. */
 static int margin_rules(SEXP state, SEXP x, SEXP env, SEXP rec, int eager) {
     am_view a;
     SEXP registry = PROTECT(binding(state, s_backends));

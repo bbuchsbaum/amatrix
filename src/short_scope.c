@@ -399,14 +399,15 @@ static SEXP short_template(am_scope *s, int keep) {
     if (!plain_setting(precision) || !plain_setting(policy)) return R_NilValue;
     SEXP key = STRING_ELT(policy, 0), name;
     int fast = STRING_ELT(precision, 0) != s_strict;
-    if (!fast) {
-        name = key == PRINTNAME(s_auto) ? s_auto : Rf_installTrChar(key);
-    } else {
-        if (STRING_ELT(precision, 0) != s_fast ||
-            (key != PRINTNAME(s_cpu) && key != PRINTNAME(s_auto))) return R_NilValue;
-        name = key == PRINTNAME(s_cpu) ? s_cpu_fast : s_auto_fast;
-    }
+    if (fast && (STRING_ELT(precision, 0) != s_fast ||
+                 (key != PRINTNAME(s_cpu) && key != PRINTNAME(s_auto)))) return R_NilValue;
     SEXP cache = PROTECT(scope_binding(s->state, s_scopes));
+    if (TYPEOF(cache) != ENVSXP) {
+        UNPROTECT(1);
+        return R_NilValue;
+    }
+    if (fast) name = key == PRINTNAME(s_cpu) ? s_cpu_fast : s_auto_fast;
+    else name = key == PRINTNAME(s_auto) ? s_auto : Rf_installTrChar(key);
     SEXP tmpl = scope_binding(cache, name);
     UNPROTECT(1);
     if (fast && name == s_auto_fast) {
