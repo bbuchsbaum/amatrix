@@ -1,3 +1,8 @@
+# amatrix.arrayfire 0.2.0
+
+* Requires `amatrix` 0.2.0 and declares the driver interface it implements, so
+  that the core can refuse a backend built for another version.
+
 # amatrix.arrayfire 0.1.0
 
 * First tagged release of the ArrayFire backend for `amatrix`.

@@ -39,5 +39,5 @@ backend$calls$crossprod
 }
 \seealso{
 \code{\link{amatrix_test_backend}},
-\code{\link{amatrix_skip_if_no_accelerator}}
+  \code{\link{amatrix_skip_if_no_accelerator}}
 }

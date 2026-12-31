@@ -1,3 +1,11 @@
+# amatrix 0.2.0
+
+* The core refuses a GPU backend package built for another version and uses the
+  CPU instead. Mismatched versions could previously return wrong values without
+  an error. Reinstall the backends together with the core.
+* `amatrix_gpu_status()` reports a backend that was built without its GPU
+  library, and prints the command that replaces it.
+
 # amatrix 0.1.0
 
 Initial public release.

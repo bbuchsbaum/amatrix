@@ -43,15 +43,17 @@
 }
 
 .amatrix_gpu_install_hint <- function() {
-  repos_hint <- 'install.packages("amatrix.<backend>", repos = c("https://bbuchsbaum.r-universe.dev", "https://cloud.r-project.org"))'
-  backend_hint <- if (identical(Sys.info()[["sysname"]], "Darwin") &&
-                      identical(Sys.info()[["machine"]], "arm64")) {
-    "amatrix.mlx (Apple Silicon GPU via MLX)"
+  mac <- identical(Sys.info()[["sysname"]], "Darwin") &&
+    identical(Sys.info()[["machine"]], "arm64")
+  if (mac) {
+    package <- "amatrix.mlx"
+    backend_hint <- "amatrix.mlx (Apple Silicon GPU via MLX)"
   } else {
-    "amatrix.opencl (portable OpenCL) or amatrix.arrayfire (ArrayFire)"
+    package <- "amatrix.opencl"
+    backend_hint <- "amatrix.opencl (portable OpenCL) or amatrix.arrayfire (ArrayFire)"
   }
   sprintf("no GPU backend packages installed; install %s, e.g. %s",
-          backend_hint, repos_hint)
+          backend_hint, .amatrix_backend_install_call(package))
 }
 
 #' Enable GPU acceleration for this session
@@ -106,6 +108,11 @@ amatrix_use_gpu <- function(backend = NULL, quiet = FALSE) {
 
   say <- function(...) if (!isTRUE(quiet)) message(...)
   failures <- character()
+  failure_reason <- function(name, spec, default) {
+    mock <- .amatrix_backend_mock_reason(name, spec)
+    if (!is.na(mock)) return(mock)
+    .amatrix_backend_health_get(name)$reason %||% default
+  }
 
   for (name in order) {
     spec <- specs[[name]]
@@ -125,13 +132,19 @@ amatrix_use_gpu <- function(backend = NULL, quiet = FALSE) {
       next
     }
 
+    mismatch <- .amatrix_backend_contract_problem(spec$package, ns)
+    if (!is.na(mismatch)) {
+      .amatrix_backend_health_mark(name, "unhealthy", mismatch)
+      failures[name] <- mismatch
+      next
+    }
+
     # Explicit user consent: activate the backend's probe (sets its
     # AMATRIX_*_PROBE_GPU env), routed through containment for backends
     # that declare it.
     if (isTRUE(spec$contained_probe) &&
         !isTRUE(.amatrix_contained_gpu_probe(name, spec))) {
-      health <- .amatrix_backend_health_get(name)
-      failures[name] <- health$reason %||% "isolated GPU probe failed"
+      failures[name] <- failure_reason(name, spec, "isolated GPU probe failed")
       next
     }
     wrapper <- .amatrix_backend_enable_wrappers[[name]]
@@ -141,14 +154,13 @@ amatrix_use_gpu <- function(backend = NULL, quiet = FALSE) {
     }
 
     if (!isTRUE(.amatrix_try_register_optional_backend(name))) {
-      health <- .amatrix_backend_health_get(name)
-      failures[name] <- health$reason %||% "registration failed"
+      failures[name] <- failure_reason(name, spec, "registration failed")
       next
     }
 
     health <- amatrix_backend_health_probe(name)
     if (!identical(health$status, "healthy")) {
-      failures[name] <- health$reason %||% "health probe failed"
+      failures[name] <- failure_reason(name, spec, "health probe failed")
       next
     }
 
@@ -192,7 +204,12 @@ amatrix_use_gpu <- function(backend = NULL, quiet = FALSE) {
 #' One row per known GPU backend with the state of every gate between
 #' "installed" and "computing on the GPU": package installed, backend
 #' registered, device available, health, and the registry's recorded
-#' reason when something is off.
+#' reason when something is off. The reason says so when a backend package
+#' was built without its GPU library, or for another version of
+#' \pkg{amatrix}, and gives the command that replaces it.
+#'
+#' If \pkg{amatrix.mlx} is installed, this call loads it and checks the
+#' device in a separate process, unless that was already done or is disabled.
 #'
 #' @return A data frame with columns \code{backend}, \code{package},
 #'   \code{installed}, \code{registered}, \code{available},
@@ -211,6 +228,10 @@ amatrix_gpu_status <- function() {
   rows <- lapply(order, function(name) {
     spec <- specs[[name]]
     installed <- nzchar(system.file(package = spec$package))
+    # The first eligible operation would load MLX and check the device in a
+    # child process. Do so now, so that a mock build, a version mismatch or
+    # a missing device is reported.
+    if (installed && isTRUE(spec$auto_probe)) .amatrix_try_register_optional_backend(name)
     registered <- exists(name, envir = .amatrix_state$backends, inherits = FALSE)
     available <- FALSE
     if (registered) {
@@ -235,6 +256,10 @@ amatrix_gpu_status <- function() {
       } else {
         "registered but device unavailable; see amatrix_backend_status()"
       }
+    }
+    if (installed && registered && !available) {
+      mock <- .amatrix_backend_mock_reason(name, spec)
+      if (!is.na(mock)) reason <- mock
     }
     if (!installed) {
       reason <- sprintf("package %s not installed", spec$package)

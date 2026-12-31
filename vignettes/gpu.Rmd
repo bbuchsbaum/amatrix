@@ -71,7 +71,7 @@ Pick the backend package that matches your machine:
 
 | Backend package     | Platform                         | System prerequisite                                                        |
 |:--------------------|:---------------------------------|:---------------------------------------------------------------------------|
-| `amatrix.mlx`       | macOS arm64 (Apple Silicon)      | Homebrew `mlx-c`, or `MLX_C_PREFIX`; builds a mock bridge without it        |
+| `amatrix.mlx`       | macOS 14 or later, Apple Silicon | None. The package contains MLX (a download of about 40 MB)                  |
 | `amatrix.metal`     | macOS                            | Xcode Command Line Tools                                                    |
 | `amatrix.arrayfire` | any OS with ArrayFire >= 3.8     | ArrayFire runtime (on arm64 macOS it pins to the CPU runtime by default)    |
 | `amatrix.opencl`    | unix with OpenCL + CLBlast       | OpenCL driver and CLBlast; GPU probe is env-gated (see below)               |
@@ -143,7 +143,8 @@ To disable optional backend discovery, use
 
 Use `amatrix_gpu_status()` to check whether each backend is installed,
 registered and available. Read the `reason` column if a device is
-missing. Availability alone does not tell you where a specific operation
+missing. It also reports a backend that was built without its GPU
+library or for another version of amatrix, with the command to update it. Availability alone does not tell you where a specific operation
 ran.
 
 `amatrix_explain()` prints a plan for wrapped inputs. Supply both

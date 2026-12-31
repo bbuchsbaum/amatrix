@@ -182,7 +182,8 @@ jobs:
 
   # ---------------------------------------------------------------------------
   # Backend sub-package checks: R CMD build + check for each backends/* package
-  # on its target OS, WITHOUT the native GPU library present. This enforces the
+  # on its target OS. Except for amatrix.mlx on macOS, which brings its own MLX,
+  # no native GPU library is present. This enforces the
   # graceful-degradation contract (mock bridge / available = FALSE) that the
   # R-universe source builders exercise, and proves the Windows build path for
   # amatrix.opencl / amatrix.arrayfire. Runners have no GPU: native execution
@@ -219,6 +220,23 @@ jobs:
         run: |
           install.packages(c("Matrix", "jsonlite", "testthat", "callr"))
           install.packages(".", repos = NULL, type = "source")
+
+      # R-universe deletes Homebrew before it builds, so a backend that relies
+      # on it is published as a mock without any error. Build the same way.
+      - name: The Apple Silicon build contains MLX
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          R_BIN="$(dirname "$(command -v R)")"
+          PATH="$R_BIN:/usr/bin:/bin:/usr/sbin:/sbin" R CMD INSTALL --preclean backends/amatrix.mlx
+          Rscript -e 'i <- amatrix.mlx::amatrix_mlx_bridge_info(); str(i[1:4]); stopifnot(identical(i$engine, "mlx-c"))'
+          so="$(Rscript -e 'cat(system.file("libs/amatrix.mlx.so", package = "amatrix.mlx"))')"
+          otool -L "$so"
+          if otool -L "$so" | grep -qE '/opt/homebrew|/usr/local'; then
+            echo "::error::amatrix.mlx links to a library outside the package"; exit 1
+          fi
+          R CMD REMOVE amatrix.mlx
 
       - name: Build and check backend packages
         shell: bash

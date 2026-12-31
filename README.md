@@ -364,7 +364,9 @@ R CMD INSTALL backends/amatrix.metal
 ```
 
 For the packaged version, use the `bbuchsbaum` R-universe. Its build
-may differ from this branch.
+may differ from this branch. Keep the core and its backends at the same
+version: amatrix refuses a backend built for another one, and
+`amatrix_gpu_status()` prints the command that updates it.
 
 ```r
 install.packages(
@@ -385,7 +387,7 @@ install.packages(
 
 | Backend package     | Platform                     | System prerequisite                                                       |
 |:--------------------|:-----------------------------|:-------------------------------------------------------------------------|
-| `amatrix.mlx`       | macOS arm64 (Apple Silicon)  | Homebrew `mlx-c` or `MLX_C_PREFIX`. Without it the build uses a mock bridge.      |
+| `amatrix.mlx`       | macOS 14+ on Apple Silicon   | None. The package contains MLX (a download of about 40 MB).               |
 | `amatrix.metal`     | macOS                        | Xcode Command Line Tools                                                  |
 | `amatrix.arrayfire` | any OS with ArrayFire >= 3.8 | ArrayFire runtime (on arm64 macOS it pins to the CPU runtime by default)  |
 | `amatrix.opencl`    | unix with OpenCL + CLBlast   | OpenCL driver and CLBlast. Enable with `amatrix_use_gpu()`.                |

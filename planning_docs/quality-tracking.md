@@ -955,6 +955,10 @@ table as a test failure.
 
 ## 7. Stop-Ship Rules
 
+A release of the core package needs one green nightly on the commit being
+released. Seven consecutive green nightlies are required only to call a GPU
+backend "supported" (§8), because the core ships with none of them.
+
 The release gate (Track 2) blocks shipping if any of the following are true.
 These are hard rules, not guidelines. Overriding requires a written, signed-off
 justification recorded in `cran-comments.md`.

@@ -1,0 +1,94 @@
+# A backend package built for another version of the core must be refused.
+# Before this check, old drivers loaded normally and returned wrong values.
+
+fake_backend_namespace <- function(package, version, contract = NULL) {
+  ns <- new.env(parent = baseenv())
+  info <- new.env(parent = baseenv())
+  info$spec <- c(name = package, version = version)
+  assign(".__NAMESPACE__.", info, envir = ns)
+  if (!is.null(contract)) assign(".amatrix_backend_contract", contract, envir = ns)
+  ns
+}
+
+test_that("a matching backend package passes the contract check", {
+  current <- amatrix:::.amatrix_backend_contract
+  ns <- fake_backend_namespace("amatrix.mlx", "0.2.0", current)
+  expect_identical(amatrix:::.amatrix_backend_contract_problem("amatrix.mlx", ns), NA_character_)
+})
+
+test_that("an old or undeclared contract names the backend package to reinstall", {
+  current <- amatrix:::.amatrix_backend_contract
+  for (contract in list(NULL, current - 1L)) {
+    ns <- fake_backend_namespace("amatrix.mlx", "0.1.0", contract)
+    problem <- amatrix:::.amatrix_backend_contract_problem("amatrix.mlx", ns)
+    expect_match(problem, "amatrix.mlx 0.1.0 does not match amatrix", fixed = TRUE)
+    expect_match(problem, 'install.packages("amatrix.mlx"', fixed = TRUE)
+  }
+})
+
+test_that("a newer backend asks for a newer core", {
+  ns <- fake_backend_namespace("amatrix.mlx", "9.0.0", amatrix:::.amatrix_backend_contract + 1L)
+  expect_match(
+    amatrix:::.amatrix_backend_contract_problem("amatrix.mlx", ns),
+    'install.packages("amatrix",', fixed = TRUE
+  )
+})
+
+test_that("registering a mismatched backend warns and leaves the registry unchanged", {
+  state <- amatrix:::.amatrix_state
+  before <- get0("mlx", envir = state$backends, inherits = FALSE)
+  health <- state$backend_health[["mlx"]]
+  on.exit(state$backend_health[["mlx"]] <- health, add = TRUE)
+
+  local_mocked_bindings(
+    .amatrix_backend_source_package = function(name, backend) "amatrix.mlx",
+    .amatrix_backend_contract_problem = function(package, ns) "amatrix.mlx is out of date",
+    .package = "amatrix"
+  )
+  driver <- amatrix:::.amatrix_get_backend("cpu")
+  expect_warning(
+    amatrix_register_backend("mlx", driver, overwrite = TRUE),
+    class = "amatrix_backend_mismatch"
+  )
+  expect_identical(get0("mlx", envir = state$backends, inherits = FALSE), before)
+  expect_identical(amatrix:::.amatrix_backend_health_get("mlx")$reason, "amatrix.mlx is out of date")
+})
+
+test_that("drivers that do not come from a backend package are not checked", {
+  driver <- amatrix:::.amatrix_get_backend("cpu")
+  expect_null(amatrix:::.amatrix_backend_source_package("mlx", driver))
+  expect_null(amatrix:::.amatrix_backend_source_package("my_driver", driver))
+})
+
+test_that("status explains a build without GPU support", {
+  for (name in names(amatrix:::.amatrix_optional_backend_specs())) {
+    # "stats" stands in for a loaded package that has no bridge_info().
+    expect_identical(
+      amatrix:::.amatrix_backend_mock_reason(name, list(package = "stats")), NA_character_
+    )
+  }
+  skip_if_not_installed("amatrix.mlx")
+  loadNamespace("amatrix.mlx")
+  reason <- amatrix:::.amatrix_backend_mock_reason("mlx")
+  info <- amatrix.mlx::amatrix_mlx_bridge_info()
+  if (identical(info$engine, "mock-c-bridge")) {
+    expect_match(reason, "built without its GPU library", fixed = TRUE)
+    status <- amatrix_gpu_status()
+    expect_identical(status$reason[status$backend == "mlx"], reason)
+  } else {
+    expect_identical(reason, NA_character_)
+  }
+})
+
+test_that("the core and every backend package in the source tree declare one contract", {
+  root <- .amatrix_source_tree_dir()
+  skip_if(is.null(root), "source tree not reachable (installed-pkg context)")
+  files <- Sys.glob(file.path(root, "backends", "amatrix.*", "R", "contract.R"))
+  skip_if(length(files) == 0L, "backend sources not present")
+  expect_length(files, 4L)
+  for (file in files) {
+    env <- new.env()
+    sys.source(file, envir = env)
+    expect_identical(env$.amatrix_backend_contract, amatrix:::.amatrix_backend_contract, info = file)
+  }
+})

@@ -19,5 +19,5 @@ amatrix_has_accelerator()
 }
 \seealso{
 \code{\link{amatrix_skip_if_no_accelerator}},
-\code{\link{amatrix_gpu_status}}
+  \code{\link{amatrix_gpu_status}}
 }

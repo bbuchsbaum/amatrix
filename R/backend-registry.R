@@ -43,6 +43,76 @@
   )
 }
 
+# The driver interface shared by the core and its backend packages. Raise it
+# here and in each backend's R/contract.R whenever a method is added that the
+# core relies on, or when the meaning of an existing one changes. An older
+# driver can otherwise return wrong values without any error.
+.amatrix_backend_contract <- 2L
+
+.amatrix_backend_install_call <- function(packages) {
+  packages <- paste0('"', packages, '"', collapse = ", ")
+  if (grepl(",", packages, fixed = TRUE)) packages <- sprintf("c(%s)", packages)
+  sprintf(
+    'install.packages(%s, repos = c("https://bbuchsbaum.r-universe.dev", "https://cloud.r-project.org"))',
+    packages
+  )
+}
+
+# NA when a backend package matches this core, otherwise the reason it cannot
+# be used. Packages built before the contract existed do not declare one.
+.amatrix_backend_contract_problem <- function(package, ns = asNamespace(package)) {
+  found <- get0(".amatrix_backend_contract", envir = ns, inherits = FALSE)
+  if (identical(as.integer(found), .amatrix_backend_contract)) {
+    return(NA_character_)
+  }
+  # A newer driver means that the core is the package to update.
+  stale <- if (length(found) == 1L && found > .amatrix_backend_contract) {
+    "amatrix"
+  } else {
+    package
+  }
+  sprintf(
+    "%s %s does not match amatrix %s, so it is not used. Update it with %s and restart R",
+    package, getNamespaceVersion(ns), getNamespaceVersion("amatrix"),
+    .amatrix_backend_install_call(stale)
+  )
+}
+
+# Check only drivers defined by one of the backend packages. Other code may
+# register its own implementation, under any name.
+.amatrix_backend_source_package <- function(name, backend) {
+  package <- .amatrix_optional_backend_specs()[[name]]$package
+  if (is.null(package) || !isNamespaceLoaded(package)) return(NULL)
+  home <- environment(backend$capabilities)
+  if (is.null(home) || !identical(topenv(home), asNamespace(package))) return(NULL)
+  package
+}
+
+# NA unless the package was compiled without its GPU library. Ask only after
+# the backend was found to be unavailable: this query may itself probe.
+.amatrix_backend_mock_reason <- function(name, spec = .amatrix_optional_backend_specs()[[name]]) {
+  if (!isNamespaceLoaded(spec$package)) return(NA_character_)
+  info <- tryCatch(
+    get(sprintf("amatrix_%s_bridge_info", name), envir = asNamespace(spec$package))(),
+    error = function(e) NULL
+  )
+  engine <- info$engine
+  if (!is.character(engine) || length(engine) != 1L || !startsWith(engine, "mock")) {
+    return(NA_character_)
+  }
+  fix <- switch(name,
+    mlx = if (identical(Sys.info()[["sysname"]], "Darwin") && grepl("^aarch64|^arm64", R.version$arch)) {
+      paste("Reinstall it with", .amatrix_backend_install_call(spec$package), "and restart R")
+    } else {
+      "MLX needs an Apple Silicon Mac and an Apple Silicon build of R"
+    },
+    metal = "Metal needs macOS",
+    opencl = "Install the OpenCL headers and loader, then reinstall the package from source",
+    arrayfire = "Install ArrayFire, then reinstall the package from source"
+  )
+  sprintf("%s was built without its GPU library and cannot use a GPU. %s", spec$package, fix)
+}
+
 .amatrix_optional_backend_probe_policy <- function(name, spec = NULL) {
   stopifnot(is.character(name), length(name) == 1L, nzchar(name))
 
@@ -307,6 +377,12 @@
     return(FALSE)
   }
 
+  mismatch <- .amatrix_backend_contract_problem(spec$package, ns)
+  if (!is.na(mismatch)) {
+    .amatrix_backend_health_mark(name, "unhealthy", mismatch)
+    return(FALSE)
+  }
+
   .amatrix_activate_optional_backend_probe(name, ns, spec)
 
   register_backend <- get0(spec$register_fun, envir = ns, inherits = FALSE)
@@ -490,6 +566,16 @@ amatrix_register_backend <- function(name, backend, overwrite = FALSE) {
       "backend$precision_modes() must be a subset of: %s",
       paste(.amatrix_valid_precisions, collapse = ", ")
     ))
+  }
+
+  source_package <- .amatrix_backend_source_package(name, backend)
+  if (!is.null(source_package)) {
+    mismatch <- .amatrix_backend_contract_problem(source_package)
+    if (!is.na(mismatch)) {
+      .amatrix_backend_health_mark(name, "unhealthy", mismatch)
+      warning(warningCondition(mismatch, class = "amatrix_backend_mismatch", call = NULL))
+      return(invisible(name))
+    }
   }
 
   exists_already <- exists(name, envir = .amatrix_state$backends, inherits = FALSE)

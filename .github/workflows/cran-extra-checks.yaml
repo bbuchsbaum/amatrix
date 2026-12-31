@@ -1,0 +1,65 @@
+# The additional checks CRAN runs on packages with compiled code, in the R-hub
+# containers that mirror its machines: address and undefined-behaviour
+# sanitizers, valgrind, rchk (missing PROTECT calls) and Intel MKL (a different
+# BLAS and LAPACK). R CMD check on ordinary platforms finds none of these.
+name: CRAN extra checks
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main, master]
+    paths:
+      - '.github/workflows/cran-extra-checks.yaml'
+      - 'DESCRIPTION'
+      - 'src/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cran-extra-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    outputs:
+      containers: ${{ steps.rhub-setup.outputs.containers }}
+    steps:
+      - uses: r-hub/actions/setup@v1
+        id: rhub-setup
+        with:
+          config: clang-asan,gcc-asan,valgrind,rchk,mkl
+
+  check:
+    needs: setup
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    name: ${{ matrix.config.label }}
+    strategy:
+      fail-fast: false
+      matrix:
+        config: ${{ fromJson(needs.setup.outputs.containers) }}
+    container:
+      image: ${{ matrix.config.container }}
+    env:
+      _R_CHECK_FORCE_SUGGESTS_: "false"
+    steps:
+      - uses: r-hub/actions/checkout@v1
+      - uses: r-hub/actions/platform-info@v1
+        with:
+          job-config: ${{ matrix.config.job-config }}
+      # The GPU backends are not on CRAN and need hardware these runners lack.
+      - name: Leave the optional GPU backends out of the dependencies
+        run: |
+          cp DESCRIPTION /tmp/DESCRIPTION
+          sed -i -e '/^    amatrix\.[a-z]*,\{0,1\}$/d' -e 's/^    withr,$/    withr/' DESCRIPTION
+          cat DESCRIPTION
+      - uses: r-hub/actions/setup-deps@v1
+        with:
+          job-config: ${{ matrix.config.job-config }}
+      - name: Restore DESCRIPTION
+        run: cp /tmp/DESCRIPTION DESCRIPTION
+      - uses: r-hub/actions/run-check@v1
+        with:
+          job-config: ${{ matrix.config.job-config }}

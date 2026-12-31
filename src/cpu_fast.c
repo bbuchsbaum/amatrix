@@ -635,13 +635,10 @@ static void serial_assign(SEXP x, R_xlen_t i, SEXP v) {
 }
 
 static void *serial_pointer(SEXP x, Rboolean write) {
-    SEXP value = serial_value(x);
-    if (!write) return (void *) DATAPTR_RO(value);
-#if R_VERSION >= R_Version(4, 6, 0)
-    return DATAPTR_RW(value);
-#else
-    return DATAPTR(value);
-#endif
+    /* The value is always an ordinary string vector owned by this object,
+     * so its read pointer is also its storage. R has no writable string
+     * pointer in its API before 4.6. */
+    return (void *) STRING_PTR_RO(serial_value(x));
 }
 
 static const void *serial_peek(SEXP x) {

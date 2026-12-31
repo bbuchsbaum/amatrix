@@ -37,7 +37,8 @@ backend.}
 \code{"mlx"}, \code{"metal"}, \code{"arrayfire"},
 \code{"opencl"}.}
 
-\item{precision}{Single string; \code{"strict"} or \code{"fast"}.}
+\item{precision}{Single string; \code{"strict"} (double precision) or
+\code{"fast"} (single precision permitted).}
 }
 \value{
 An \code{adgCMatrix} with the data from \code{x} and the

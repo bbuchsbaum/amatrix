@@ -23,7 +23,8 @@ new_adgeMatrix_deferred(
 
 \item{policy}{Single string; backend dispatch policy.}
 
-\item{precision}{Single string; \code{"strict"} or \code{"fast"}.}
+\item{precision}{Single string; \code{"strict"} (double precision) or
+\code{"fast"} (single precision permitted).}
 
 \item{src_id}{String recording the source object identifier.}
 }
