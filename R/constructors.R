@@ -3,7 +3,7 @@
   if (is.complex(x)) {
     stop("complex matrices are not supported", call. = FALSE)
   }
-  storage.mode(x) <- "double"
+  if (!is.double(x)) storage.mode(x) <- "double"
   if (is.null(dn)) {
     dn <- vector("list", 2L)
   }
@@ -36,12 +36,13 @@
   # directly would leak that sentinel, which is indistinguishable from genuine
   # user NaN. Route through materialization (flag-gated, never value-sniffed) so
   # the @x read below sees authoritative data.
-  if (inherits(x, "adgeMatrix") && isTRUE(x@finalizer_env$host_deferred)) {
+  if (inherits(x, "adgeMatrix") && .amatrix_host_slot_stale(x)) {
     x <- amatrix_materialize_dense(x)
   }
   out <- x@x
   dim(out) <- as.integer(x@Dim)
-  dimnames(out) <- x@Dimnames
+  # Matrix omits dimnames for two unlabelled NULL margins.
+  if (!identical(x@Dimnames, list(NULL, NULL))) dimnames(out) <- x@Dimnames
   storage.mode(out) <- "double"
   out
 }
@@ -65,34 +66,18 @@
   if (is.null(dimnames)) {
     dimnames <- vector("list", 2L)
   }
-  object_id <- .amatrix_next_object_id()
-  x_data <- as.double(data)
+  # A base matrix needs an attribute-free @x. Keep ordinary double
+  # storage alive without copying it or retaining unrelated attributes.
+  x_data <- if (length(data) >= 2048L && is.matrix(data) && !is.object(data) &&
+                length(attributes(data)) == 1L + !is.null(base::dimnames(data))) {
+    .Call(am_host_vector, data)
+  } else as.double(data)
   dim <- as.integer(dim)
+  obj <- .Call(am_adopt_checked, .amatrix_state, x_data, dim, dimnames, factors,
+               NULL, NULL, preferred_backend, policy, precision, src_id)
+  if (!is.null(obj)) return(obj)
 
-  # Fast path. new() + validObject() walks the whole Matrix class hierarchy and
-  # costs ~1 ms, which dominated every small operation (each result is a new
-  # object). When the slot values are already known to be well formed, copy a
-  # cached prototype and set the slots directly. Anything unusual falls
-  # through to new(), which validates and reports errors exactly as before.
-  if (.amatrix_dense_slots_wellformed(x_data, dim, dimnames, factors,
-                                      preferred_backend, policy, precision, src_id)) {
-    obj <- .amatrix_state$dense_prototype
-    if (is.null(obj)) {
-      obj <- new("adgeMatrix")
-      .amatrix_state$dense_prototype <- obj
-    }
-    attr(obj, "x") <- x_data
-    attr(obj, "Dim") <- dim
-    attr(obj, "Dimnames") <- dimnames
-    attr(obj, "preferred_backend") <- preferred_backend
-    attr(obj, "policy") <- policy
-    attr(obj, "precision") <- precision
-    attr(obj, "object_id") <- object_id
-    attr(obj, "src_id") <- src_id
-    attr(obj, "finalizer_env") <- .amatrix_make_finalizer_env(object_id)
-    return(obj)
-  }
-
+  object_id <- .amatrix_next_object_id()
   new(
     "adgeMatrix",
     x = x_data,
@@ -108,22 +93,24 @@
   )
 }
 
-# TRUE when the proposed adgeMatrix slot values satisfy everything
-# validObject() would check, so the validated constructor can be skipped.
-.amatrix_dense_slots_wellformed <- function(x, dim, dimnames, factors,
-                                            preferred_backend, policy, precision, src_id) {
-  scalar_string <- function(v) is.character(v) && length(v) == 1L && !is.na(v)
-  if (!is.double(x) || length(dim) != 2L || anyNA(dim) || any(dim < 0L)) return(FALSE)
-  if (length(x) != as.double(dim[1L]) * as.double(dim[2L])) return(FALSE)
-  if (!is.list(dimnames) || length(dimnames) != 2L || !is.null(names(dimnames))) return(FALSE)
-  for (k in 1:2) {
-    dn <- dimnames[[k]]
-    if (!is.null(dn) && !(is.character(dn) && length(dn) == dim[k])) return(FALSE)
+# Adopt a trusted Matrix kernel result with an assigned identity.
+.amatrix_adopt_dense <- function(x_data, dim, dimnames, preferred_backend,
+                                 policy, precision, object_id, src_id) {
+  obj <- .amatrix_state$dense_prototype
+  if (is.null(obj)) {
+    obj <- new("adgeMatrix")
+    .amatrix_state$dense_prototype <- obj
   }
-  if (!is.list(factors) || length(factors) != 0L) return(FALSE)
-  scalar_string(preferred_backend) && scalar_string(src_id) &&
-    scalar_string(policy) && policy %in% .amatrix_valid_policies &&
-    scalar_string(precision) && precision %in% .amatrix_valid_precisions
+  attr(obj, "x") <- x_data
+  attr(obj, "Dim") <- dim
+  attr(obj, "Dimnames") <- dimnames
+  attr(obj, "preferred_backend") <- preferred_backend
+  attr(obj, "policy") <- policy
+  attr(obj, "precision") <- precision
+  attr(obj, "object_id") <- object_id
+  attr(obj, "src_id") <- src_id
+  attr(obj, "finalizer_env") <- .amatrix_make_finalizer_env(object_id)
+  obj
 }
 
 .amatrix_new_dense_logical <- function(
@@ -182,6 +169,30 @@
   stop("x must be a base matrix or lgeMatrix")
 }
 
+# Adopt validated dgCMatrix slots with a fresh identity and finalizer.
+.amatrix_adopt_sparse <- function(value, preferred_backend, policy, precision) {
+  obj <- .amatrix_state$sparse_prototype
+  if (is.null(obj)) {
+    obj <- new("adgCMatrix")
+    .amatrix_state$sparse_prototype <- obj
+  }
+  id <- .amatrix_next_object_id()
+  attr(obj, "i") <- value@i
+  attr(obj, "p") <- value@p
+  attr(obj, "x") <- value@x
+  attr(obj, "Dim") <- value@Dim
+  attr(obj, "Dimnames") <- value@Dimnames
+  attr(obj, "factors") <- value@factors
+  attr(obj, "preferred_backend") <- preferred_backend
+  attr(obj, "policy") <- policy
+  attr(obj, "precision") <- precision
+  attr(obj, "object_id") <- id
+  attr(obj, "finalizer_env") <- .amatrix_make_finalizer_env(id)
+  obj
+}
+
+.amatrix_dgC_class <- structure("dgCMatrix", package = "Matrix")
+
 .amatrix_sparse_base <- function(x) {
   if (is.matrix(x) && is.complex(x)) {
     stop("complex matrices are not supported", call. = FALSE)
@@ -230,6 +241,29 @@
   stop("x must be a base matrix or lgCMatrix")
 }
 
+# Only for an authoritative host slot. Resolve device writes before entry.
+.amatrix_from_dge <- function(x, preferred_backend, policy, precision, src_id = "") {
+  # A plain numeric slot is already flat. Use the same checked
+  # constructor directly, retaining the general S4 path for factors
+  # or unusual storage.
+  data <- x@x
+  if (is.null(attributes(data))) {
+    obj <- .Call(am_adopt_checked, .amatrix_state, data, x@Dim, x@Dimnames, x@factors,
+                 NULL, NULL, preferred_backend, policy, precision, src_id)
+    if (!is.null(obj)) return(obj)
+  }
+  .amatrix_new_dense(
+    data = data,
+    dim = x@Dim,
+    dimnames = x@Dimnames,
+    factors = x@factors,
+    preferred_backend = preferred_backend,
+    policy = policy,
+    precision = precision,
+    src_id = src_id
+  )
+}
+
 #' Construct an adgeMatrix from a matrix or dgeMatrix
 #'
 #' Wraps a base R matrix or \code{Matrix::dgeMatrix} in an
@@ -245,6 +279,7 @@
 #'   \code{"fast"}. Defaults to \code{amatrix_default_precision()}.
 #' @param src_id String recording the source object identifier.
 #'   Pass \code{""} (default) for new objects.
+#' @param automatic Whether the user left backend selection to amatrix.
 #'
 #' @return An \code{adgeMatrix} object with the same data as \code{x}.
 #'
@@ -254,23 +289,18 @@ new_adgeMatrix <- function(
   preferred_backend = .amatrix_default_preferred_backend(policy, precision),
   policy = amatrix_default_policy(),
   precision = amatrix_default_precision(),
-  src_id = ""
+  src_id = "",
+  automatic = missing(preferred_backend)
 ) {
   if (inherits(x, "dgeMatrix")) {
-    return(.amatrix_new_dense(
-      data = x@x,
-      dim = x@Dim,
-      dimnames = x@Dimnames,
-      factors = x@factors,
-      preferred_backend = preferred_backend,
-      policy = policy,
-      precision = precision,
-      src_id = src_id
-    ))
-  }
-
-  if (is.matrix(x)) {
-    return(.amatrix_new_dense(
+    # A fresh identity does not inherit the source's device binding. Take
+    # a snapshot first if @x predates a write or is only a placeholder.
+    if (inherits(x, "adgeMatrix") && .amatrix_host_slot_stale(x)) {
+      x <- amatrix_materialize_dense(x)
+    }
+    obj <- .amatrix_from_dge(x, preferred_backend, policy, precision, src_id)
+  } else if (is.matrix(x)) {
+    obj <- .amatrix_new_dense(
       data = x,
       dim = dim(x),
       dimnames = base::dimnames(x),
@@ -279,20 +309,28 @@ new_adgeMatrix <- function(
       policy = policy,
       precision = precision,
       src_id = src_id
-    ))
+    )
+  } else {
+    base <- .amatrix_dense_base(x)
+    obj <- .amatrix_new_dense(
+      data = base@x,
+      dim = base@Dim,
+      dimnames = base@Dimnames,
+      factors = base@factors,
+      preferred_backend = preferred_backend,
+      policy = policy,
+      precision = precision,
+      src_id = src_id
+    )
   }
-
-  base <- .amatrix_dense_base(x)
-  .amatrix_new_dense(
-    data = base@x,
-    dim = base@Dim,
-    dimnames = base@Dimnames,
-    factors = base@factors,
-    preferred_backend = preferred_backend,
-    policy = policy,
-    precision = precision,
-    src_id = src_id
-  )
+  # A later plain CSC operand may need to inherit this preference.
+  # Explicit MLX selection must never turn into implicit Metal selection.
+  if (identical(preferred_backend, "mlx") && automatic &&
+      identical(policy, "auto") && identical(precision, "fast")) {
+    env <- obj@finalizer_env
+    env$auto_spmm <- TRUE
+  }
+  obj
 }
 
 #' Construct a deferred adgeMatrix with GPU-only storage
@@ -313,7 +351,8 @@ new_adgeMatrix <- function(
 #'   \code{list(NULL, NULL)}.
 #' @param preferred_backend Single string naming the preferred backend.
 #' @param policy Single string; backend dispatch policy.
-#' @param precision Single string; \code{"strict"} or \code{"fast"}.
+#' @param precision Single string; \code{"strict"} (double precision) or
+#'   \code{"fast"} (single precision permitted).
 #' @param src_id String recording the source object identifier.
 #'
 #' @return An \code{adgeMatrix} with \code{finalizer_env$host_deferred}
@@ -328,25 +367,18 @@ new_adgeMatrix_deferred <- function(
   precision = amatrix_default_precision(),
   src_id = ""
 ) {
-  n <- as.integer(dim[1L]) * as.integer(dim[2L])
-  object_id <- .amatrix_next_object_id()
-  fenv <- .amatrix_make_finalizer_env(object_id)
+  dim <- as.integer(dim)
+  if (length(dim) != 2L || anyNA(dim) || any(dim < 0L)) {
+    stop("invalid deferred dimensions", call. = FALSE)
+  }
+  n <- as.double(dim[1L]) * dim[2L]
+  obj <- .amatrix_new_dense(.Call(am_deferred_placeholder, n), dim, dimnames,
+                             preferred_backend = preferred_backend,
+                             policy = policy, precision = precision, src_id = src_id)
+  fenv <- obj@finalizer_env
   fenv$host_deferred <- TRUE
   fenv$host_x <- NULL
-
-  new(
-    "adgeMatrix",
-    x = rep(NaN, n),
-    Dim = as.integer(dim),
-    Dimnames = if (is.null(dimnames)) list(NULL, NULL) else dimnames,
-    factors = list(),
-    preferred_backend = preferred_backend,
-    policy = policy,
-    precision = precision,
-    object_id = object_id,
-    src_id = src_id,
-    finalizer_env = fenv
-  )
+  obj
 }
 
 #' Construct an adgCMatrix from a sparse or dense matrix
@@ -359,7 +391,9 @@ new_adgeMatrix_deferred <- function(
 #' @param preferred_backend Single string; the preferred compute
 #'   backend. Defaults to \code{"cpu"}.
 #' @param policy Single string; backend dispatch policy.
-#' @param precision Single string; \code{"strict"} or \code{"fast"}.
+#' @param precision Single string; \code{"strict"} (double precision) or
+#'   \code{"fast"} (single precision permitted).
+#' @param automatic Whether the user left backend selection to amatrix.
 #'
 #' @return An \code{adgCMatrix} object.
 #'
@@ -368,24 +402,36 @@ new_adgCMatrix <- function(
   x,
   preferred_backend = .amatrix_default_preferred_backend(policy, precision),
   policy = amatrix_default_policy(),
-  precision = amatrix_default_precision()
+  precision = amatrix_default_precision(),
+  automatic = missing(preferred_backend)
 ) {
   base <- .amatrix_sparse_base(x)
-  object_id <- .amatrix_next_object_id()
-  new(
-    "adgCMatrix",
-    i = base@i,
-    p = base@p,
-    Dim = base@Dim,
-    Dimnames = base@Dimnames,
-    x = base@x,
-    factors = base@factors,
-    preferred_backend = preferred_backend,
-    policy = policy,
-    precision = precision,
-    object_id = object_id,
-    finalizer_env = .amatrix_make_finalizer_env(object_id)
-  )
+  # Verify column pointers and sorted row indices before borrowing slots.
+  # Leave unusual storage and metadata to the normal S4 constructor.
+  obj <- NULL
+  if (identical(class(base), .amatrix_dgC_class)) {
+    obj <- .Call(am_adopt_checked, .amatrix_state, base@x, base@Dim, base@Dimnames,
+                 base@factors, base@i, base@p, preferred_backend, policy, precision, "")
+    if (is.null(obj)) methods::validObject(base)
+  }
+  if (is.null(obj)) {
+    object_id <- .amatrix_next_object_id()
+    obj <- new("adgCMatrix", i = base@i, p = base@p, Dim = base@Dim,
+               Dimnames = base@Dimnames, x = base@x, factors = base@factors,
+               preferred_backend = preferred_backend, policy = policy,
+               precision = precision, object_id = object_id,
+               finalizer_env = .amatrix_make_finalizer_env(object_id))
+  }
+  # Preserve the difference between a default preference and an explicit
+  # request for MLX. Never reinterpret the latter as permission to switch.
+  limits <- .amatrix_state$auto_spmm
+  if (!is.null(limits) && length(obj@x) >= limits[["nnz"]] && automatic &&
+      identical(preferred_backend, "mlx") && identical(policy, "auto") &&
+      identical(precision, "fast")) {
+    env <- obj@finalizer_env
+    env$auto_spmm <- TRUE
+  }
+  obj
 }
 
 #' Construct an adlgeMatrix from a matrix or lgeMatrix
@@ -473,13 +519,15 @@ new_adlgCMatrix <- function(
 #'
 #' @param x A base R \code{matrix}, \code{dgeMatrix}, or any
 #'   \code{denseMatrix} coercible to \code{dgeMatrix}.
-#' @param mode Single string shortcut accepted by
-#'   \code{.amatrix_resolve_mode()}; used to set \code{backend},
-#'   \code{policy}, and \code{precision} together. Pass \code{NULL}
-#'   to use the individual arguments instead. In particular,
-#'   \code{mode = "fast"} requests reduced precision and prefers an
-#'   available fast-capable accelerator automatically, with CPU
-#'   fallback when none is available.
+#' @param mode One of \code{"exact"}, \code{"fast"} or its explicit
+#'   alias \code{"float32"}; sets \code{backend}, \code{policy} and
+#'   \code{precision} together (\code{NULL} uses the individual arguments).
+#'   \code{"exact"} computes in double precision on the CPU.
+#'   \code{"fast"} / \code{"float32"} \strong{permits single-precision
+#'   (float32) arithmetic}, about 7 significant digits instead of 16, so
+#'   that an available accelerator can be used; results then differ from
+#'   base R at roughly the \code{1e-6} relative level. With no accelerator
+#'   available it falls back to the CPU in double precision.
 #' @param backend Alias for \code{preferred_backend}; ignored when
 #'   \code{preferred_backend} is non-\code{NULL}.
 #' @param preferred_backend Single string naming the preferred compute
@@ -510,7 +558,8 @@ adgeMatrix <- function(
 ) {
   params <- .amatrix_resolve_mode(mode, backend, preferred_backend, policy, precision)
   new_adgeMatrix(x, preferred_backend = params$preferred_backend,
-                 policy = params$policy, precision = params$precision)
+                 policy = params$policy, precision = params$precision,
+                 automatic = is.null(backend) && is.null(preferred_backend))
 }
 
 #' Create a backend-aware sparse matrix
@@ -521,10 +570,15 @@ adgeMatrix <- function(
 #'
 #' @param x A \code{dgCMatrix}, other \code{sparseMatrix}, or base R
 #'   \code{matrix}.
-#' @param mode Single string shortcut passed to
-#'   \code{.amatrix_resolve_mode()}. Pass \code{NULL} to use the
-#'   individual arguments. \code{mode = "fast"} prefers an available
-#'   fast-capable accelerator automatically, with CPU fallback.
+#' @param mode One of \code{"exact"}, \code{"fast"} or its explicit
+#'   alias \code{"float32"}; sets \code{backend}, \code{policy} and
+#'   \code{precision} together (\code{NULL} uses the individual arguments).
+#'   \code{"exact"} computes in double precision on the CPU.
+#'   \code{"fast"} / \code{"float32"} \strong{permits single-precision
+#'   (float32) arithmetic}, about 7 significant digits instead of 16, so
+#'   that an available accelerator can be used; results then differ from
+#'   base R at roughly the \code{1e-6} relative level. With no accelerator
+#'   available it falls back to the CPU in double precision.
 #' @param backend Alias for \code{preferred_backend}; ignored when
 #'   \code{preferred_backend} is non-\code{NULL}.
 #' @param preferred_backend Single string naming the preferred compute
@@ -532,7 +586,8 @@ adgeMatrix <- function(
 #' @param policy Single string; one of \code{"auto"}, \code{"cpu"},
 #'   \code{"mlx"}, \code{"metal"}, \code{"arrayfire"},
 #'   \code{"opencl"}.
-#' @param precision Single string; \code{"strict"} or \code{"fast"}.
+#' @param precision Single string; \code{"strict"} (double precision) or
+#'   \code{"fast"} (single precision permitted).
 #'
 #' @return An \code{adgCMatrix} with the data from \code{x} and the
 #'   requested backend metadata.
@@ -553,7 +608,8 @@ adgCMatrix <- function(
 ) {
   params <- .amatrix_resolve_mode(mode, backend, preferred_backend, policy, precision)
   new_adgCMatrix(x, preferred_backend = params$preferred_backend,
-                 policy = params$policy, precision = params$precision)
+                 policy = params$policy, precision = params$precision,
+                 automatic = is.null(backend) && is.null(preferred_backend))
 }
 
 #' Coerce an object to adgeMatrix
@@ -569,7 +625,8 @@ adgCMatrix <- function(
 #' @param backend Alias for \code{preferred_backend}.
 #' @param preferred_backend Single string; preferred compute backend.
 #' @param policy Single string dispatch policy.
-#' @param precision Single string; \code{"strict"} or \code{"fast"}.
+#' @param precision Single string; \code{"strict"} (double precision) or
+#'   \code{"fast"} (single precision permitted).
 #'
 #' @return An \code{adgeMatrix}.
 #'
@@ -593,7 +650,8 @@ as_adgeMatrix <- function(
   }
   params <- .amatrix_resolve_mode(mode, backend, preferred_backend, policy, precision)
   new_adgeMatrix(x, preferred_backend = params$preferred_backend,
-                 policy = params$policy, precision = params$precision)
+                 policy = params$policy, precision = params$precision,
+                 automatic = is.null(backend) && is.null(preferred_backend))
 }
 
 #' Coerce an object to adgCMatrix
@@ -607,7 +665,8 @@ as_adgeMatrix <- function(
 #' @param backend Alias for \code{preferred_backend}.
 #' @param preferred_backend Single string; preferred compute backend.
 #' @param policy Single string dispatch policy.
-#' @param precision Single string; \code{"strict"} or \code{"fast"}.
+#' @param precision Single string; \code{"strict"} (double precision) or
+#'   \code{"fast"} (single precision permitted).
 #'
 #' @return An \code{adgCMatrix}.
 #'
@@ -628,13 +687,16 @@ as_adgCMatrix <- function(
 ) {
   params <- .amatrix_resolve_mode(mode, backend, preferred_backend, policy, precision)
   new_adgCMatrix(x, preferred_backend = params$preferred_backend,
-                 policy = params$policy, precision = params$precision)
+                 policy = params$policy, precision = params$precision,
+                 automatic = is.null(backend) && is.null(preferred_backend))
 }
 
 # Internal constructor for zero-copy transpose views.
 # Always creates a new object_id distinct from the source so caches and
 # the residency registry remain independent.
 .new_aTransposeView <- function(source) {
+  view <- .Call(am_transpose_view, .amatrix_state, source)
+  if (!is.null(view)) return(view)
   oid <- .amatrix_next_object_id()
   dn <- source@Dimnames
   new(
@@ -720,13 +782,12 @@ setAs("lgCMatrix", "adlgCMatrix", function(from) {
   )
 })
 setAs("adgeMatrix", "dgeMatrix", function(from) {
-  # Materialize authoritative host data first. A deferred adgeMatrix stores a
-  # rep(NaN, n) sentinel in @x, so reading from@x directly would silently return
-  # that sentinel (indistinguishable from genuine user NaN) instead of the real
-  # data. For dead-deferred objects this raises the standard non-serializable
-  # error rather than leaking NaN.
-  host <- amatrix_materialize_dense(from)
-  out <- new("dgeMatrix", x = host@x, Dim = host@Dim, Dimnames = host@Dimnames, factors = host@factors)
+  out <- .Call(am_cpu_materialize, .amatrix_state, from, TRUE)
+  if (is.null(out)) {
+    # Deferred or modified device data must be resolved before reading @x.
+    host <- amatrix_materialize_dense(from)
+    out <- new("dgeMatrix", x = host@x, Dim = host@Dim, Dimnames = host@Dimnames, factors = host@factors)
+  }
   attr(out, "amatrix_metadata") <- .amatrix_extract_metadata(from)
   out
 })
@@ -736,7 +797,10 @@ setAs("adlgeMatrix", "lgeMatrix", function(from) {
   out
 })
 setAs("adgCMatrix", "dgCMatrix", function(from) {
-  out <- new("dgCMatrix", i = from@i, p = from@p, Dim = from@Dim, Dimnames = from@Dimnames, x = from@x, factors = from@factors)
+  out <- .Call(am_cpu_materialize, .amatrix_state, from, TRUE)
+  if (is.null(out)) {
+    out <- new("dgCMatrix", i = from@i, p = from@p, Dim = from@Dim, Dimnames = from@Dimnames, x = from@x, factors = from@factors)
+  }
   attr(out, "amatrix_metadata") <- .amatrix_extract_metadata(from)
   out
 })

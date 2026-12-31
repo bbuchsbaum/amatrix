@@ -20,6 +20,7 @@
       probe_env = "AMATRIX_MLX_PROBE_GPU",
       enable_probe_fun = "amatrix_mlx_enable_gpu_probe",
       available_bridge = "amatrix_mlx_native_available_bridge",
+      native_probe = TRUE,
       auto_probe = TRUE,
       contained_probe = TRUE
     ),
@@ -40,6 +41,82 @@
       disable_option = "amatrix.disable_arrayfire"
     )
   )
+}
+
+# The driver interface shared by the core and its backend packages. Raise it
+# here and in each backend's R/contract.R whenever a method is added that the
+# core relies on, or when the meaning of an existing one changes. An older
+# driver can otherwise return wrong values without any error.
+.amatrix_backend_contract <- 2L
+
+.amatrix_backend_install_call <- function(packages) {
+  packages <- paste0('"', packages, '"', collapse = ", ")
+  if (grepl(",", packages, fixed = TRUE)) packages <- sprintf("c(%s)", packages)
+  sprintf(
+    'install.packages(%s, repos = c("https://bbuchsbaum.r-universe.dev", "https://cloud.r-project.org"))',
+    packages
+  )
+}
+
+# NA when a backend package matches this core, otherwise the reason it cannot
+# be used. Packages built before the contract existed do not declare one.
+.amatrix_backend_contract_problem <- function(package, ns = asNamespace(package)) {
+  found <- get0(".amatrix_backend_contract", envir = ns, inherits = FALSE)
+  if (identical(as.integer(found), .amatrix_backend_contract)) {
+    return(NA_character_)
+  }
+  # A newer driver means that the core is the package to update.
+  stale <- if (length(found) == 1L && found > .amatrix_backend_contract) {
+    "amatrix"
+  } else {
+    package
+  }
+  sprintf(
+    "%s %s does not match amatrix %s, so it is not used. Update it with %s and restart R",
+    package, getNamespaceVersion(ns), getNamespaceVersion("amatrix"),
+    .amatrix_backend_install_call(stale)
+  )
+}
+
+# For code that calls a backend package directly and not through the registry.
+.amatrix_backend_package_usable <- function(package) {
+  requireNamespace(package, quietly = TRUE) &&
+    is.na(.amatrix_backend_contract_problem(package))
+}
+
+# Check only drivers defined by one of the backend packages. Other code may
+# register its own implementation, under any name.
+.amatrix_backend_source_package <- function(name, backend) {
+  package <- .amatrix_optional_backend_specs()[[name]]$package
+  if (is.null(package) || !isNamespaceLoaded(package)) return(NULL)
+  home <- environment(backend$capabilities)
+  if (is.null(home) || !identical(topenv(home), asNamespace(package))) return(NULL)
+  package
+}
+
+# NA unless the package was compiled without its GPU library. Ask only after
+# the backend was found to be unavailable: this query may itself probe.
+.amatrix_backend_mock_reason <- function(name, spec = .amatrix_optional_backend_specs()[[name]]) {
+  if (!isNamespaceLoaded(spec$package)) return(NA_character_)
+  info <- tryCatch(
+    get(sprintf("amatrix_%s_bridge_info", name), envir = asNamespace(spec$package))(),
+    error = function(e) NULL
+  )
+  engine <- info$engine
+  if (!is.character(engine) || length(engine) != 1L || !startsWith(engine, "mock")) {
+    return(NA_character_)
+  }
+  fix <- switch(name,
+    mlx = if (identical(Sys.info()[["sysname"]], "Darwin") && grepl("^aarch64|^arm64", R.version$arch)) {
+      paste("Reinstall it with", .amatrix_backend_install_call(spec$package), "and restart R")
+    } else {
+      "MLX needs an Apple Silicon Mac and an Apple Silicon build of R"
+    },
+    metal = "Metal needs macOS",
+    opencl = "Install the OpenCL headers and loader, then reinstall the package from source",
+    arrayfire = "Install ArrayFire, then reinstall the package from source"
+  )
+  sprintf("%s was built without its GPU library and cannot use a GPU. %s", spec$package, fix)
 }
 
 .amatrix_optional_backend_probe_policy <- function(name, spec = NULL) {
@@ -101,38 +178,8 @@
 
 .amatrix_contained_probe_cache <- new.env(parent = emptyenv())
 
-# Run a backend's first GPU probe of the session in a disposable child
-# process. A Metal/driver crash then kills the child, not the user's
-# session; the backend is marked unavailable with an actionable reason
-# and everything proceeds on CPU. The verdict is cached per session and
-# exported to the probe env var so subsequent in-process availability
-# checks are deterministic (and safe: a failed verdict hard-blocks
-# in-process device init via <probe_env>=0).
-.amatrix_contained_gpu_probe <- function(name, spec) {
-  cached <- get0(name, envir = .amatrix_contained_probe_cache, inherits = FALSE)
-  if (!is.null(cached)) {
-    return(cached)
-  }
-
-  probe_env <- spec$probe_env %||% NA_character_
-  bridge <- spec$available_bridge %||% NA_character_
-  if (is.na(probe_env) || is.na(bridge)) {
-    return(TRUE)
-  }
-
-  # An explicit user opt-in skips containment: trust the user.
-  if (identical(Sys.getenv(probe_env, unset = ""), "1")) {
-    assign(name, TRUE, envir = .amatrix_contained_probe_cache)
-    return(TRUE)
-  }
-
-  # probe_expr is a test hook: a spec can supply the child-process
-  # expression directly (e.g. one that crashes) to exercise the
-  # containment paths without real GPU state.
-  expr <- spec$probe_expr %||% sprintf(
-    'Sys.setenv(%s = "1"); ok <- tryCatch({ loadNamespace("%s"); isTRUE(.Call("%s", PACKAGE = "%s")) }, error = function(e) FALSE); cat(if (ok) "AMATRIX-PROBE-OK" else "AMATRIX-PROBE-NO")',
-    probe_env, spec$package, bridge, spec$package
-  )
+# Keep the same installed packages, but skip startup profiles in the child.
+.amatrix_probe_process <- function(expr, native = FALSE) {
   rscript <- file.path(R.home("bin"), "Rscript")
   # Set R_LIBS in the parent rather than via system2(env = ...): on Windows,
   # system2 pastes env strings into the command line as literal arguments
@@ -143,21 +190,99 @@
   on.exit({
     if (is.na(old_rlibs)) Sys.unsetenv("R_LIBS") else Sys.setenv(R_LIBS = old_rlibs)
   }, add = TRUE)
-  out <- tryCatch(
+  tryCatch(
     suppressWarnings(system2(
       rscript,
-      c("--no-save", "--no-restore", "-e", shQuote(expr)),
+      c("--vanilla", if (native) "--default-packages=NULL", "-e", shQuote(expr)),
       stdout = TRUE, stderr = TRUE, timeout = 60
     )),
     error = function(e) structure(character(), status = -1L)
   )
-  status <- attr(out, "status") %||% 0L
+}
 
+# ArrayFire can enumerate OpenCL devices while the dynamic loader resolves
+# libaf, before the package's C++ exception handlers are active. Check the
+# installed package once without enabling its optional GPU probe. Do not
+# load it in this process if the child failed, even for an explicit request.
+.amatrix_arrayfire_loadable <- function() {
+  if (isNamespaceLoaded("amatrix.arrayfire")) return(TRUE)
+  cache <- .amatrix_contained_probe_cache
+  if (!is.null(cache$arrayfire_load)) return(cache$arrayfire_load)
+  if (!nzchar(system.file(package = "amatrix.arrayfire"))) return(FALSE)
+  out <- .amatrix_probe_process(
+    'loadNamespace("amatrix.arrayfire"); cat("AMATRIX-LOAD-OK")'
+  )
+  ok <- is.null(attr(out, "status")) && any(out == "AMATRIX-LOAD-OK")
+  if (!ok) {
+    .amatrix_backend_health_mark(
+      "arrayfire", "unprobed",
+      sprintf("isolated ArrayFire library load failed (exit status %s)",
+              attr(out, "status") %||% 0L)
+    )
+  }
+  cache$arrayfire_load <- ok
+  ok
+}
+
+# Run a backend's first GPU probe of the session in a disposable child
+# process. A Metal/driver crash then kills the child, not the user's
+# session; the backend is marked unavailable with an actionable reason
+# and everything proceeds on CPU. The verdict is cached per session and
+# exported to the probe env var so subsequent in-process availability
+# checks are deterministic (and safe: a failed verdict hard-blocks
+# in-process device init via <probe_env>=0).
+.amatrix_contained_gpu_probe <- function(name, spec) {
+  probe_env <- spec$probe_env %||% NA_character_
+  bridge <- spec$available_bridge %||% NA_character_
   set_probe_env <- function(value) {
     env_args <- list(value)
     names(env_args) <- probe_env
     do.call(Sys.setenv, env_args)
   }
+
+  cached <- get0(name, envir = .amatrix_contained_probe_cache, inherits = FALSE)
+  if (!is.null(cached)) {
+    # Drivers read the verdict from the flag. Export it again if the flag was
+    # cleared, for example when withr::with_envvar() ended after the first
+    # probe. Without it the driver stays undecided for the whole session and
+    # the direct resident paths are skipped. Keep an explicit "0" or "1".
+    if (!is.na(probe_env) && !nzchar(Sys.getenv(probe_env))) {
+      set_probe_env(if (isTRUE(cached)) "1" else "0")
+    }
+    return(cached)
+  }
+
+  if (is.na(probe_env) || is.na(bridge)) {
+    return(TRUE)
+  }
+
+  # An explicit user opt-in skips containment: trust the user.
+  if (identical(Sys.getenv(probe_env, unset = ""), "1")) {
+    assign(name, TRUE, envir = .amatrix_contained_probe_cache)
+    return(TRUE)
+  }
+
+  # MLX's device probe is self-contained. Test the very same binary as
+  # the parent, without reloading Matrix and registering backends in the
+  # child. Keep the namespace path for drivers needing R initialization.
+  expr <- spec$probe_expr
+  native <- FALSE
+  if (is.null(expr)) {
+    loader <- call("loadNamespace", spec$package)
+    if (isTRUE(spec$native_probe) && isNamespaceLoaded(spec$package)) {
+      path <- getNamespaceInfo(spec$package, "DLLs")[[spec$package]][["path"]]
+      if (!is.null(path) && file.exists(path)) {
+        loader <- call("dyn.load", path)
+        native <- TRUE
+      }
+    }
+    expr <- sprintf(
+      'Sys.setenv(%s = "1"); ok <- tryCatch({ %s; isTRUE(.Call("%s", PACKAGE = "%s")) }, error = function(e) FALSE); cat(if (ok) "AMATRIX-PROBE-OK" else "AMATRIX-PROBE-NO")',
+      probe_env, deparse1(loader), bridge, spec$package
+    )
+  }
+  out <- .amatrix_probe_process(expr, native = native)
+  status <- attr(out, "status") %||% 0L
 
   verdict <- FALSE
   if (identical(status, 0L) && any(grepl("AMATRIX-PROBE-OK", out, fixed = TRUE))) {
@@ -243,6 +368,13 @@
     return(FALSE)
   }
 
+  if (identical(name, "arrayfire") && !.amatrix_arrayfire_loadable()) {
+    if (is.null(.amatrix_contained_probe_cache$arrayfire_load)) {
+      .amatrix_state$backend_pkg_missing[[spec$package]] <- TRUE
+      .amatrix_backend_health_mark(name, "unprobed", "package amatrix.arrayfire not installed")
+    }
+    return(FALSE)
+  }
   lib_locs <- unique(c(.libPaths(), .Library, .Library.site))
   ns <- tryCatch(
     loadNamespace(spec$package, lib.loc = lib_locs),
@@ -255,6 +387,12 @@
     }
   )
   if (is.null(ns)) {
+    return(FALSE)
+  }
+
+  mismatch <- .amatrix_backend_contract_problem(spec$package, ns)
+  if (!is.na(mismatch)) {
+    .amatrix_backend_health_mark(name, "unhealthy", mismatch)
     return(FALSE)
   }
 
@@ -275,6 +413,72 @@
   }))
 }
 
+# Index static lower bounds once. A hit can only exclude a device for a
+# cold input. The native reader checks the live backend identity, policy,
+# residency and override options before relying on these bounds.
+.amatrix_index_cold_support <- function(name, backend) {
+  index <- .amatrix_state$cold_support
+  # Only the first automatic choice can prove a preference by itself.
+  # The opt-in query must be non-throwing and must not initiate discovery.
+  # Its two public methods must still be the ones that supplied the hint.
+  if (identical(name, .amatrix_auto_fast_backend_order()[[1L]])) {
+    probe <- attr(backend, "amatrix.fast_probe", exact = TRUE)
+    .amatrix_state$first_fast <- if (is.list(probe) && is.function(probe$ready) &&
+        is.symbol(probe$override) && identical(probe$available, backend$available) &&
+        identical(probe$precision_modes, backend$precision_modes)) {
+      # Use the prepared expression only for the callback that provided
+      # it. Older drivers and replacements still use the live closure.
+      session <- probe[["session"]]
+      ready <- if (is.environment(session) && identical(session$ready, probe$ready)) {
+        session
+      } else probe$ready
+      list(backend, as.name(name), name, probe$override, ready)
+    }
+    # A short reduction may read the driver's shared buffer directly.
+    # Use that callback only while the corresponding methods are intact.
+    shared <- attr(backend, "amatrix.shared_margin", exact = TRUE)
+    eligible <- !is.null(.amatrix_state$first_fast) && is.list(shared) &&
+      is.function(shared$reduce) && is.list(shared$methods) &&
+      identical(shared$methods, backend[names(shared$methods)])
+    # Use the driver's input-aware reduction only when the installed
+    # Matrix treats both NA and NaN inputs as NA. Older drivers and
+    # Matrix versions keep the original ambiguous-result fallback.
+    exact <- if (eligible && isTRUE(.amatrix_state$nan_as_missing) &&
+                 is.function(shared[["reduce_matrix"]])) shared[["reduce_matrix"]]
+    .amatrix_state$matrix_margin <- exact
+    .amatrix_state$shared_margin <- if (!is.null(exact)) exact else if (eligible) shared$reduce
+  }
+  supports <- backend[["supports"]]
+  dense <- attr(supports, "amatrix.dense_min_dim", exact = TRUE)
+  sparse <- attr(supports, "amatrix.sparse_min_nnz", exact = TRUE)
+  if (is.null(dense) && is.null(sparse)) {
+    if (exists(name, envir = index, inherits = FALSE)) rm(list = name, envir = index)
+    return(invisible(NULL))
+  }
+
+  # Field and operation order are shared with cold_support and dense_cpu.
+  floors <- flag <- NULL
+  if (is.list(dense) && !is.object(dense) && is.symbol(dense[["override"]])) {
+    flag <- dense[["override"]]
+    ops <- c("matmul", "crossprod", "tcrossprod", "ewise", "rowSums", "colSums",
+             "solve", "solve_rhs")
+    floors <- vapply(ops, function(op) {
+      value <- dense[[op]]
+      if (!is.object(value) && is.numeric(value) && length(value) == 1L) {
+        as.double(value)
+      } else NA_real_
+    }, 0)
+  }
+  cached <- attr(backend[["supports_resident"]], "amatrix.cached_margin_max", exact = TRUE)
+  if (!is.object(cached) && is.numeric(cached) && length(cached) == 1L &&
+      is.finite(cached) && cached > 0) {
+    cached <- as.double(cached)
+  } else cached <- NULL
+  index[[name]] <- list(backend = backend, dense = floors, override = flag, sparse = sparse,
+                        cached_margin_max = cached)
+  invisible(NULL)
+}
+
 #' Register a backend with the amatrix dispatch system
 #'
 #' Adds a named backend to the session backend registry. The backend
@@ -289,7 +493,7 @@
 #'   fields: \code{capabilities}, \code{features}, \code{precision_modes}
 #'   (each a zero-argument function returning a character vector),
 #'   \code{available} (zero-argument logical function), \code{supports},
-#'   \code{matmul}, \code{crossprod}, \code{tcrossprod}, \code{ewise},
+#'   \code{am_matmul}, \code{crossprod}, \code{tcrossprod}, \code{am_ewise},
 #'   \code{rowSums}, \code{colSums}.
 #' @param overwrite Logical. Allow replacement of an existing registration
 #'   with the same \code{name}. Default \code{FALSE}.
@@ -377,6 +581,16 @@ amatrix_register_backend <- function(name, backend, overwrite = FALSE) {
     ))
   }
 
+  source_package <- .amatrix_backend_source_package(name, backend)
+  if (!is.null(source_package)) {
+    mismatch <- .amatrix_backend_contract_problem(source_package)
+    if (!is.na(mismatch)) {
+      .amatrix_backend_health_mark(name, "unhealthy", mismatch)
+      warning(warningCondition(mismatch, class = "amatrix_backend_mismatch", call = NULL))
+      return(invisible(name))
+    }
+  }
+
   exists_already <- exists(name, envir = .amatrix_state$backends, inherits = FALSE)
   if (exists_already && !overwrite) {
     stop(errorCondition(
@@ -387,6 +601,15 @@ amatrix_register_backend <- function(name, backend, overwrite = FALSE) {
   }
 
   assign(name, backend, envir = .amatrix_state$backends)
+  .amatrix_index_cold_support(name, backend)
+  # Uncalibrated thresholds depend on the active upload implementation.
+  # A backend can change under the same name, including after lazy discovery.
+  .amatrix_state$cold_limits <- new.env(hash = FALSE, parent = emptyenv())
+  # A verdict on an earlier driver, or on a package that was refused, does not
+  # apply to this one.
+  if (!is.null(.amatrix_state$backend_health)) {
+    .amatrix_state$backend_health[[name]] <- NULL
+  }
   if (isTRUE(exists_already)) {
     calibration <- .amatrix_state$calibration
     if (!is.null(calibration)) {
@@ -397,10 +620,6 @@ amatrix_register_backend <- function(name, backend, overwrite = FALSE) {
         calibration$results <- calibration$results[calibration$results$backend != name, , drop = FALSE]
       }
       .amatrix_state$calibration <- calibration
-    }
-
-    if (!is.null(.amatrix_state$backend_health)) {
-      .amatrix_state$backend_health[[name]] <- NULL
     }
 
     .amatrix_cache_clear()

@@ -1,0 +1,433 @@
+suite,op,size_label,variant,requested_backend,nrow,ncol,rhs_width,density,nnz,status,error_message,dispatch_backend,routing_state,median_ms,rel_err,cpu_reference_ms,speedup_vs_cpu,baseline_ms,ratio_vs_baseline
+dense,chol,large,cold,cpu,128,128,0,0,0,ok,NA,cpu,cpu_baseline,0.177365960553288,NA,0.177365960553288,1,NA,NA
+dense,chol,large,cold,metal,128,128,0,NA,NA,unsupported,op unsupported,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,chol,large,cold,mlx,128,128,0,NA,NA,unsupported,calibration rejected,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,chol,large,warm,cpu,128,128,0,0,0,ok,NA,cpu,cpu_baseline,0.135833048261702,NA,0.135833048261702,1,NA,NA
+dense,chol,large,warm,metal,128,128,0,NA,NA,unsupported,op unsupported,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,chol,large,warm,mlx,128,128,0,NA,NA,unsupported,calibration rejected,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,chol,medium,cold,cpu,128,128,0,0,0,ok,NA,cpu,cpu_baseline,0.14624698087573,NA,0.14624698087573,1,NA,NA
+dense,chol,medium,cold,metal,128,128,0,NA,NA,unsupported,op unsupported,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,chol,medium,cold,mlx,128,128,0,NA,NA,unsupported,calibration rejected,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,chol,medium,warm,cpu,128,128,0,0,0,ok,NA,cpu,cpu_baseline,0.127264065667987,NA,0.127264065667987,1,NA,NA
+dense,chol,medium,warm,metal,128,128,0,NA,NA,unsupported,op unsupported,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,chol,medium,warm,mlx,128,128,0,NA,NA,unsupported,calibration rejected,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,chol,small,cold,cpu,32,32,0,0,0,ok,NA,cpu,cpu_baseline,0.098769087344408,NA,0.098769087344408,1,NA,NA
+dense,chol,small,cold,metal,32,32,0,NA,NA,unsupported,op unsupported,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,chol,small,cold,mlx,32,32,0,NA,NA,unsupported,calibration rejected,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,chol,small,warm,cpu,32,32,0,0,0,ok,NA,cpu,cpu_baseline,0.0790890771895647,NA,0.0790890771895647,1,NA,NA
+dense,chol,small,warm,metal,32,32,0,NA,NA,unsupported,op unsupported,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,chol,small,warm,mlx,32,32,0,NA,NA,unsupported,calibration rejected,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,chol,xlarge,cold,cpu,1024,1024,0,0,0,ok,NA,cpu,cpu_baseline,3.39963799342513,NA,3.39963799342513,1,NA,NA
+dense,chol,xlarge,cold,metal,1024,1024,0,NA,NA,unsupported,op unsupported,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,chol,xlarge,cold,mlx,1024,1024,0,NA,NA,unsupported,calibration rejected,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,chol,xlarge,warm,cpu,1024,1024,0,0,0,ok,NA,cpu,cpu_baseline,3.70668701361865,NA,3.70668701361865,1,NA,NA
+dense,chol,xlarge,warm,metal,1024,1024,0,NA,NA,unsupported,op unsupported,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,chol,xlarge,warm,mlx,1024,1024,0,NA,NA,unsupported,calibration rejected,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,covariance,large,cold,cpu,4096,128,0,0,0,ok,NA,cpu,cpu_baseline,3.94620897714049,NA,3.94620897714049,1,8.04350299586076,0.490608256026166
+dense,covariance,large,cold,metal,4096,128,0,NA,NA,unsupported,op unsupported,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,covariance,large,cold,mlx,4096,128,0,0,0,ok,NA,mlx,accelerated,1.92101404536515,NA,3.94620897714049,2.0542322356578,3.25986900134012,0.589291791963245
+dense,covariance,large,warm,cpu,4096,128,0,0,0,ok,NA,cpu,cpu_baseline,3.7892609834671,NA,3.7892609834671,1,7.49668599746656,0.505458143071172
+dense,covariance,large,warm,metal,4096,128,0,NA,NA,unsupported,op unsupported,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,covariance,large,warm,mlx,4096,128,0,0,0,ok,NA,mlx,accelerated,1.90814002417028,NA,3.7892609834671,1.98584010369721,2.60755899944343,0.731772521571923
+dense,covariance,medium,cold,cpu,1024,128,0,0,0,ok,NA,cpu,cpu_baseline,1.20335002429783,NA,1.20335002429783,1,2.58488600229612,0.465533111800255
+dense,covariance,medium,cold,metal,1024,128,0,NA,NA,unsupported,op unsupported,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,covariance,medium,cold,mlx,1024,128,0,0,0,ok,NA,mlx,accelerated,1.23368995264173,NA,1.20335002429783,0.975407169136034,1.589857005456,0.775975416913599
+dense,covariance,medium,warm,cpu,1024,128,0,0,0,ok,NA,cpu,cpu_baseline,1.18174299132079,NA,1.18174299132079,1,2.65327399392845,0.445390485123285
+dense,covariance,medium,warm,metal,1024,128,0,NA,NA,unsupported,op unsupported,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,covariance,medium,warm,mlx,1024,128,0,0,0,ok,NA,mlx,accelerated,1.26390694640577,NA,1.18174299132079,0.934992085201657,1.3731720027863,0.920428718209502
+dense,covariance,small,cold,cpu,256,32,0,0,0,ok,NA,cpu,cpu_baseline,0.33427297603339,NA,0.33427297603339,1,1.01864500174997,0.328154534169538
+dense,covariance,small,cold,metal,256,32,0,NA,NA,unsupported,op unsupported,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,covariance,small,cold,mlx,256,32,0,NA,NA,unsupported,calibration rejected,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,covariance,small,warm,cpu,256,32,0,0,0,ok,NA,cpu,cpu_baseline,0.289542018435895,NA,0.289542018435895,1,0.846158000058495,0.342184341950179
+dense,covariance,small,warm,metal,256,32,0,NA,NA,unsupported,op unsupported,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,covariance,small,warm,mlx,256,32,0,NA,NA,unsupported,calibration rejected,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,covariance,xlarge,cold,cpu,4096,1024,0,0,0,ok,NA,cpu,cpu_baseline,44.1802470013499,NA,44.1802470013499,1,84.1348290050519,0.525112459653268
+dense,covariance,xlarge,cold,metal,4096,1024,0,NA,NA,unsupported,op unsupported,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,covariance,xlarge,cold,mlx,4096,1024,0,0,0,ok,NA,mlx,accelerated,12.9932280397043,NA,44.1802470013499,3.40025179780925,39.4016149948584,0.329763844487079
+dense,covariance,xlarge,warm,cpu,4096,1024,0,0,0,ok,NA,cpu,cpu_baseline,41.785765090026,NA,41.785765090026,1,85.9919650029042,0.485926389618085
+dense,covariance,xlarge,warm,metal,4096,1024,0,NA,NA,unsupported,op unsupported,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,covariance,xlarge,warm,mlx,4096,1024,0,0,0,ok,NA,mlx,accelerated,14.1474190168083,NA,41.785765090026,2.95359634434953,35.4737330053467,0.398813934092472
+dense,crossprod,large,cold,cpu,4096,128,0,0,0,ok,NA,cpu,cpu_baseline,0.377363990992308,NA,0.377363990992308,1,1.69887600350194,0.222125682047681
+dense,crossprod,large,cold,metal,4096,128,0,NA,NA,unsupported,op unsupported,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,crossprod,large,cold,mlx,4096,128,0,NA,NA,unsupported,calibration rejected,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,crossprod,large,warm,cpu,4096,128,0,0,0,ok,NA,cpu,cpu_baseline,0.357110053300858,NA,0.357110053300858,1,1.12438399810344,0.317605065443136
+dense,crossprod,large,warm,metal,4096,128,0,NA,NA,unsupported,op unsupported,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,crossprod,large,warm,mlx,4096,128,0,NA,NA,unsupported,calibration rejected,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,crossprod,medium,cold,cpu,1024,128,0,0,0,ok,NA,cpu,cpu_baseline,0.167608028277755,NA,0.167608028277755,1,0.894824996066745,0.187308165299903
+dense,crossprod,medium,cold,metal,1024,128,0,NA,NA,unsupported,op unsupported,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,crossprod,medium,cold,mlx,1024,128,0,NA,NA,unsupported,calibration rejected,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,crossprod,medium,warm,cpu,1024,128,0,0,0,ok,NA,cpu,cpu_baseline,0.132758053950965,NA,0.132758053950965,1,0.716802998795174,0.185208563823128
+dense,crossprod,medium,warm,metal,1024,128,0,NA,NA,unsupported,op unsupported,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,crossprod,medium,warm,mlx,1024,128,0,NA,NA,unsupported,calibration rejected,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,crossprod,small,cold,cpu,256,32,0,0,0,ok,NA,cpu,cpu_baseline,0.0698639778420329,NA,0.0698639778420329,1,0.451246000011452,0.154824591996959
+dense,crossprod,small,cold,metal,256,32,0,NA,NA,unsupported,op unsupported,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,crossprod,small,cold,mlx,256,32,0,NA,NA,unsupported,calibration rejected,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,crossprod,small,warm,cpu,256,32,0,0,0,ok,NA,cpu,cpu_baseline,0.0334560172632337,NA,0.0334560172632337,1,0.401553996198345,0.0833163598917548
+dense,crossprod,small,warm,metal,256,32,0,NA,NA,unsupported,op unsupported,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,crossprod,small,warm,mlx,256,32,0,NA,NA,unsupported,calibration rejected,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,crossprod,xlarge,cold,cpu,4096,1024,0,0,0,ok,NA,cpu,cpu_baseline,7.51386501360685,NA,7.51386501360685,1,15.6821720011067,0.479134204947924
+dense,crossprod,xlarge,cold,metal,4096,1024,0,NA,NA,unsupported,op unsupported,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,crossprod,xlarge,cold,mlx,4096,1024,0,0,0,ok,NA,mlx,accelerated,4.27027302794158,0,7.51386501360685,1.75957484789416,37.1901569960755,0.114822667416871
+dense,crossprod,xlarge,warm,cpu,4096,1024,0,0,0,ok,NA,cpu,cpu_baseline,7.25355604663491,NA,7.25355604663491,1,13.4744859969942,0.538317828839852
+dense,crossprod,xlarge,warm,metal,4096,1024,0,NA,NA,unsupported,op unsupported,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,crossprod,xlarge,warm,mlx,4096,1024,0,0,0,ok,NA,mlx,accelerated,4.72533202264458,0,7.25355604663491,1.53503627086407,9.67456500075059,0.488428370916725
+dense,dist,large,cold,cpu,512,128,0,0,0,ok,NA,cpu,cpu_baseline,3.10210103634745,NA,3.10210103634745,1,NA,NA
+dense,dist,large,cold,metal,512,128,0,NA,NA,unsupported,op unsupported,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,dist,large,cold,mlx,512,128,0,NA,NA,unsupported,calibration rejected,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,dist,large,warm,cpu,512,128,0,0,0,ok,NA,cpu,cpu_baseline,3.1606899574399,NA,3.1606899574399,1,NA,NA
+dense,dist,large,warm,metal,512,128,0,NA,NA,unsupported,op unsupported,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,dist,large,warm,mlx,512,128,0,NA,NA,unsupported,calibration rejected,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,dist,medium,cold,cpu,512,128,0,0,0,ok,NA,cpu,cpu_baseline,2.92682601138949,NA,2.92682601138949,1,NA,NA
+dense,dist,medium,cold,metal,512,128,0,NA,NA,unsupported,op unsupported,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,dist,medium,cold,mlx,512,128,0,NA,NA,unsupported,calibration rejected,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,dist,medium,warm,cpu,512,128,0,0,0,ok,NA,cpu,cpu_baseline,3.11542605049908,NA,3.11542605049908,1,NA,NA
+dense,dist,medium,warm,metal,512,128,0,NA,NA,unsupported,op unsupported,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,dist,medium,warm,mlx,512,128,0,NA,NA,unsupported,calibration rejected,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,dist,small,cold,cpu,256,32,0,0,0,ok,NA,cpu,cpu_baseline,0.817499007098377,NA,0.817499007098377,1,1.48768499639118,0.549510823246495
+dense,dist,small,cold,metal,256,32,0,NA,NA,unsupported,op unsupported,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,dist,small,cold,mlx,256,32,0,NA,NA,unsupported,calibration rejected,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,dist,small,warm,cpu,256,32,0,0,0,ok,NA,cpu,cpu_baseline,0.804338022135198,NA,0.804338022135198,1,1.69469399406807,0.47462139179735
+dense,dist,small,warm,metal,256,32,0,NA,NA,unsupported,op unsupported,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,dist,small,warm,mlx,256,32,0,NA,NA,unsupported,calibration rejected,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,dist,xlarge,cold,cpu,512,1024,0,0,0,ok,NA,cpu,cpu_baseline,4.58388205152005,NA,4.58388205152005,1,NA,NA
+dense,dist,xlarge,cold,metal,512,1024,0,NA,NA,unsupported,op unsupported,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,dist,xlarge,cold,mlx,512,1024,0,NA,NA,unsupported,calibration rejected,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,dist,xlarge,warm,cpu,512,1024,0,0,0,ok,NA,cpu,cpu_baseline,4.46617091074586,NA,4.46617091074586,1,NA,NA
+dense,dist,xlarge,warm,metal,512,1024,0,NA,NA,unsupported,op unsupported,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,dist,xlarge,warm,mlx,512,1024,0,NA,NA,unsupported,calibration rejected,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,eigen_sym,large,cold,cpu,128,128,0,0,0,ok,NA,cpu,cpu_baseline,1.3251609634608,NA,1.3251609634608,1,2.14975300332299,0.61642475270993
+dense,eigen_sym,large,cold,metal,128,128,0,NA,NA,unsupported,op unsupported,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,eigen_sym,large,cold,mlx,128,128,0,NA,NA,unsupported,calibration rejected,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,eigen_sym,large,warm,cpu,128,128,0,0,0,ok,NA,cpu,cpu_baseline,1.28477602265775,NA,1.28477602265775,1,2.13503399572801,0.601759047035532
+dense,eigen_sym,large,warm,metal,128,128,0,NA,NA,unsupported,op unsupported,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,eigen_sym,large,warm,mlx,128,128,0,NA,NA,unsupported,calibration rejected,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,eigen_sym,medium,cold,cpu,128,128,0,0,0,ok,NA,cpu,cpu_baseline,1.40588998328894,NA,1.40588998328894,1,2.32178900478175,0.605520131413103
+dense,eigen_sym,medium,cold,metal,128,128,0,NA,NA,unsupported,op unsupported,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,eigen_sym,medium,cold,mlx,128,128,0,NA,NA,unsupported,calibration rejected,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,eigen_sym,medium,warm,cpu,128,128,0,0,0,ok,NA,cpu,cpu_baseline,1.33520597591996,NA,1.33520597591996,1,2.17734600300901,0.613226365527003
+dense,eigen_sym,medium,warm,metal,128,128,0,NA,NA,unsupported,op unsupported,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,eigen_sym,medium,warm,mlx,128,128,0,NA,NA,unsupported,calibration rejected,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,eigen_sym,small,cold,cpu,32,32,0,0,0,ok,NA,cpu,cpu_baseline,0.180318020284176,NA,0.180318020284176,1,0.774284999351948,0.232883267059411
+dense,eigen_sym,small,cold,metal,32,32,0,NA,NA,unsupported,op unsupported,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,eigen_sym,small,cold,mlx,32,32,0,NA,NA,unsupported,calibration rejected,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,eigen_sym,small,warm,cpu,32,32,0,0,0,ok,NA,cpu,cpu_baseline,0.179416034370661,NA,0.179416034370661,1,0.594131000980269,0.30198059699736
+dense,eigen_sym,small,warm,metal,32,32,0,NA,NA,unsupported,op unsupported,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,eigen_sym,small,warm,mlx,32,32,0,NA,NA,unsupported,calibration rejected,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,eigen_sym,xlarge,cold,cpu,1024,1024,0,0,0,ok,NA,cpu,cpu_baseline,134.387708967552,NA,134.387708967552,1,194.663613001467,0.690358649443843
+dense,eigen_sym,xlarge,cold,metal,1024,1024,0,NA,NA,unsupported,op unsupported,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,eigen_sym,xlarge,cold,mlx,1024,1024,0,0,0,ok,NA,mlx,accelerated,67.0826830901206,NA,134.387708967552,2.00331445877041,96.3169949973235,0.696478156238
+dense,eigen_sym,xlarge,warm,cpu,1024,1024,0,0,0,ok,NA,cpu,cpu_baseline,136.883051018231,NA,136.883051018231,1,193.178346999048,0.708583819794799
+dense,eigen_sym,xlarge,warm,metal,1024,1024,0,NA,NA,unsupported,op unsupported,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,eigen_sym,xlarge,warm,mlx,1024,1024,0,0,0,ok,NA,mlx,accelerated,68.8041088869795,NA,136.883051018231,1.98946041497435,94.520498001657,0.727927913432844
+dense,many_lm,large,cold,cpu,4096,128,3,0,0,ok,NA,cpu,cpu_baseline,15.647609019652,NA,15.647609019652,1,25.8180689997971,0.606072011805956
+dense,many_lm,large,cold,metal,4096,128,3,NA,NA,unsupported,op unsupported,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,many_lm,large,cold,mlx,4096,128,3,0,0,ok,NA,mlx,accelerated,12.0256280060858,NA,15.647609019652,1.3011885127108,19.7976700001163,0.6074264297776
+dense,many_lm,large,warm,cpu,4096,128,3,0,0,ok,NA,cpu,cpu_baseline,1.78173696622252,NA,1.78173696622252,1,4.27552100154571,0.416729789323542
+dense,many_lm,large,warm,metal,4096,128,3,NA,NA,unsupported,op unsupported,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,many_lm,large,warm,mlx,4096,128,3,0,0,ok,NA,mlx,accelerated,1.25865894369781,NA,1.78173696622252,1.41558360598302,2.55130700679729,0.49333888095178
+dense,many_lm,medium,cold,cpu,1024,128,3,0,0,ok,NA,cpu,cpu_baseline,5.29797899071127,NA,5.29797899071127,1,9.01799099665368,0.58748994012937
+dense,many_lm,medium,cold,metal,1024,128,3,NA,NA,unsupported,op unsupported,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,many_lm,medium,cold,mlx,1024,128,3,0,0,ok,NA,mlx,accelerated,3.87761602178216,NA,5.29797899071127,1.36629799365134,6.40719299553894,0.605197318776254
+dense,many_lm,medium,warm,cpu,1024,128,3,0,0,ok,NA,cpu,cpu_baseline,0.567808980122209,NA,0.567808980122209,1,1.3905559972045,0.40833233703907
+dense,many_lm,medium,warm,metal,1024,128,3,NA,NA,unsupported,op unsupported,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,many_lm,medium,warm,mlx,1024,128,3,0,0,ok,NA,mlx,accelerated,1.04550004471093,NA,0.567808980122209,0.543097996977322,1.93872600357281,0.539271688100443
+dense,many_lm,small,cold,cpu,256,32,3,0,0,ok,NA,cpu,cpu_baseline,0.342923915013671,NA,0.342923915013671,1,1.11339599970961,0.307998156184422
+dense,many_lm,small,cold,metal,256,32,3,NA,NA,unsupported,op unsupported,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,many_lm,small,cold,mlx,256,32,3,NA,NA,unsupported,calibration rejected,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,many_lm,small,warm,cpu,256,32,3,0,0,ok,NA,cpu,cpu_baseline,0.219144974835217,NA,0.219144974835217,1,0.583676002861466,0.375456543974501
+dense,many_lm,small,warm,metal,256,32,3,NA,NA,unsupported,op unsupported,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,many_lm,small,warm,mlx,256,32,3,NA,NA,unsupported,calibration rejected,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,many_lm,xlarge,cold,cpu,4096,1024,3,0,0,ok,NA,cpu,cpu_baseline,888.828750001267,NA,888.828750001267,1,1476.65124400373,0.601921918672776
+dense,many_lm,xlarge,cold,metal,4096,1024,3,NA,NA,unsupported,op unsupported,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,many_lm,xlarge,cold,mlx,4096,1024,3,0,0,ok,NA,mlx,accelerated,143.328414997086,NA,888.828750001267,6.20134360670449,227.111341002455,0.631093164984379
+dense,many_lm,xlarge,warm,cpu,4096,1024,3,0,0,ok,NA,cpu,cpu_baseline,13.8518090825528,NA,13.8518090825528,1,29.950172000099,0.462495143016441
+dense,many_lm,xlarge,warm,metal,4096,1024,3,NA,NA,unsupported,op unsupported,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,many_lm,xlarge,warm,mlx,4096,1024,3,0,0,ok,NA,mlx,accelerated,5.14660705812275,NA,13.8518090825528,2.69144485407932,19.1640150005696,0.268555783220259
+dense,matmul,large,cold,cpu,4096,128,128,0,0,ok,NA,cpu,cpu_baseline,0.538903987035155,NA,0.538903987035155,1,2.1016190003138,0.256423256049117
+dense,matmul,large,cold,metal,4096,128,128,NA,NA,unsupported,op unsupported,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,matmul,large,cold,mlx,4096,128,128,NA,NA,unsupported,calibration rejected,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,matmul,large,warm,cpu,4096,128,128,0,0,ok,NA,cpu,cpu_baseline,0.486670061945915,NA,0.486670061945915,1,1.36493099853396,0.356552867850929
+dense,matmul,large,warm,metal,4096,128,128,NA,NA,unsupported,op unsupported,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,matmul,large,warm,mlx,4096,128,128,NA,NA,unsupported,calibration rejected,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,matmul,medium,cold,cpu,1024,128,128,0,0,ok,NA,cpu,cpu_baseline,0.241818022914231,NA,0.241818022914231,1,1.18608900083927,0.203878480234722
+dense,matmul,medium,cold,metal,1024,128,128,NA,NA,unsupported,op unsupported,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,matmul,medium,cold,mlx,1024,128,128,NA,NA,unsupported,calibration rejected,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,matmul,medium,warm,cpu,1024,128,128,0,0,ok,NA,cpu,cpu_baseline,0.226032920181751,NA,0.226032920181751,1,0.861164000525605,0.262473721664856
+dense,matmul,medium,warm,metal,1024,128,128,NA,NA,unsupported,op unsupported,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,matmul,medium,warm,mlx,1024,128,128,NA,NA,unsupported,calibration rejected,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,matmul,small,cold,cpu,256,32,32,0,0,ok,NA,cpu,cpu_baseline,0.0778589164838195,NA,0.0778589164838195,1,0.580437001190148,0.134138444523996
+dense,matmul,small,cold,metal,256,32,32,NA,NA,unsupported,op unsupported,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,matmul,small,cold,mlx,256,32,32,NA,NA,unsupported,calibration rejected,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,matmul,small,warm,cpu,256,32,32,0,0,ok,NA,cpu,cpu_baseline,0.0331690534949303,NA,0.0331690534949303,1,0.450589999672957,0.0736124936616541
+dense,matmul,small,warm,metal,256,32,32,NA,NA,unsupported,op unsupported,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,matmul,small,warm,mlx,256,32,32,NA,NA,unsupported,calibration rejected,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,matmul,xlarge,cold,cpu,4096,1024,1024,0,0,ok,NA,cpu,cpu_baseline,15.403290046379,NA,15.403290046379,1,23.9348979957867,0.643549433512958
+dense,matmul,xlarge,cold,metal,4096,1024,1024,NA,NA,unsupported,op unsupported,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,matmul,xlarge,cold,mlx,4096,1024,1024,0,0,ok,NA,mlx,accelerated,7.10755493491888,0,15.403290046379,2.16717143763515,54.818680997414,0.129655708703647
+dense,matmul,xlarge,warm,cpu,4096,1024,1024,0,0,ok,NA,cpu,cpu_baseline,15.1650389889255,NA,15.1650389889255,1,20.9519429990905,0.723801080863184
+dense,matmul,xlarge,warm,metal,4096,1024,1024,NA,NA,unsupported,op unsupported,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,matmul,xlarge,warm,mlx,4096,1024,1024,0,0,ok,NA,mlx,accelerated,4.53250901773572,0,15.1650389889255,3.34583757684423,19.8098469991237,0.228800808907621
+dense,rsvd,large,cold,cpu,4096,128,0,0,0,ok,NA,cpu,cpu_baseline,7.19226093497127,NA,7.19226093497127,1,12.3551860015141,0.582124861097994
+dense,rsvd,large,cold,metal,4096,128,0,NA,NA,unsupported,op unsupported,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,rsvd,large,cold,mlx,4096,128,0,0,0,ok,NA,mlx,accelerated,12.2109890216962,0,7.19226093497127,0.588999050133635,26.4285180019215,0.462038356475696
+dense,rsvd,large,warm,cpu,4096,128,0,0,0,ok,NA,cpu,cpu_baseline,6.83445401955396,NA,6.83445401955396,1,11.1996420018841,0.610238614627522
+dense,rsvd,large,warm,metal,4096,128,0,NA,NA,unsupported,op unsupported,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,rsvd,large,warm,mlx,4096,128,0,0,0,ok,NA,mlx,accelerated,13.286828994751,0,6.83445401955396,0.514378112509308,21.9829699999536,0.604414644371485
+dense,rsvd,medium,cold,cpu,1024,128,0,0,0,ok,NA,cpu,cpu_baseline,2.5276499800384,NA,2.5276499800384,1,4.06719999591587,0.621471769909662
+dense,rsvd,medium,cold,metal,1024,128,0,NA,NA,unsupported,op unsupported,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,rsvd,medium,cold,mlx,1024,128,0,0,0,ok,NA,mlx,accelerated,7.75252596940845,0,2.5276499800384,0.326042117112866,12.9845360061154,0.597058375113073
+dense,rsvd,medium,warm,cpu,1024,128,0,0,0,ok,NA,cpu,cpu_baseline,2.61957210022956,NA,2.61957210022956,1,4.06228000065312,0.644852668897367
+dense,rsvd,medium,warm,metal,1024,128,0,NA,NA,unsupported,op unsupported,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,rsvd,medium,warm,mlx,1024,128,0,0,0,ok,NA,mlx,accelerated,8.32386093679816,0,2.61957210022956,0.314706374856522,12.9821169975912,0.641179010968907
+dense,rsvd,small,cold,cpu,256,32,0,0,0,ok,NA,cpu,cpu_baseline,0.749684986658394,NA,0.749684986658394,1,1.54385500354692,0.485592872993924
+dense,rsvd,small,cold,metal,256,32,0,NA,NA,unsupported,op unsupported,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,rsvd,small,cold,mlx,256,32,0,NA,NA,unsupported,calibration rejected,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,rsvd,small,warm,cpu,256,32,0,0,0,ok,NA,cpu,cpu_baseline,0.728651997633278,NA,0.728651997633278,1,1.40146199555602,0.519922766328166
+dense,rsvd,small,warm,metal,256,32,0,NA,NA,unsupported,op unsupported,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,rsvd,small,warm,mlx,256,32,0,NA,NA,unsupported,calibration rejected,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,rsvd,xlarge,cold,cpu,4096,1024,0,0,0,ok,NA,cpu,cpu_baseline,21.6174959205091,NA,21.6174959205091,1,38.6632459994871,0.559122633438379
+dense,rsvd,xlarge,cold,metal,4096,1024,0,NA,NA,unsupported,op unsupported,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,rsvd,xlarge,cold,mlx,4096,1024,0,0,0,ok,NA,mlx,accelerated,18.6734499875456,0,21.6174959205091,1.15765945419443,54.7119170005317,0.34130498456788
+dense,rsvd,xlarge,warm,cpu,4096,1024,0,0,0,ok,NA,cpu,cpu_baseline,21.2165979901329,NA,21.2165979901329,1,32.5918019952951,0.65097959275758
+dense,rsvd,xlarge,warm,metal,4096,1024,0,NA,NA,unsupported,op unsupported,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,rsvd,xlarge,warm,mlx,4096,1024,0,0,0,ok,NA,mlx,accelerated,19.660730031319,0,21.2165979901329,1.07913581827,54.5198319960036,0.360616115485465
+dense,sinkhorn,large,cold,cpu,1024,1024,1024,0,0,ok,NA,cpu,cpu_baseline,54.7121219569817,NA,54.7121219569817,1,279.84119499888,0.195511321902412
+dense,sinkhorn,large,cold,metal,1024,1024,1024,NA,NA,unsupported,resident op unsupported,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,sinkhorn,large,cold,mlx,1024,1024,1024,0,0,ok,NA,mlx,accelerated,7.10542302113026,NA,54.7121219569817,7.70005132618812,NA,NA
+dense,sinkhorn,large,warm,cpu,1024,1024,1024,0,0,ok,NA,cpu,cpu_baseline,54.4789959676564,NA,54.4789959676564,1,284.291253003175,0.191630925651617
+dense,sinkhorn,large,warm,metal,1024,1024,1024,NA,NA,unsupported,resident op unsupported,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,sinkhorn,large,warm,mlx,1024,1024,1024,0,0,ok,NA,mlx,accelerated,6.26197108067572,NA,54.4789959676564,8.69997565715005,NA,NA
+dense,sinkhorn,medium,cold,cpu,512,512,512,0,0,ok,NA,cpu,cpu_baseline,13.6482850648463,NA,13.6482850648463,1,80.2210100009688,0.170133548115157
+dense,sinkhorn,medium,cold,metal,512,512,512,NA,NA,unsupported,resident op unsupported,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,sinkhorn,medium,cold,mlx,512,512,512,0,0,ok,NA,mlx,accelerated,3.50918993353844,NA,13.6482850648463,3.88929790730485,NA,NA
+dense,sinkhorn,medium,warm,cpu,512,512,512,0,0,ok,NA,cpu,cpu_baseline,13.5075319558382,NA,13.5075319558382,1,79.7533229997498,0.169366384343391
+dense,sinkhorn,medium,warm,metal,512,512,512,NA,NA,unsupported,resident op unsupported,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,sinkhorn,medium,warm,mlx,512,512,512,0,0,ok,NA,mlx,accelerated,3.75646108295768,NA,13.5075319558382,3.59581309576697,NA,NA
+dense,sinkhorn,small,cold,cpu,128,128,128,0,0,ok,NA,cpu,cpu_baseline,0.836605089716613,NA,0.836605089716613,1,4.6085639987723,0.181532705185277
+dense,sinkhorn,small,cold,metal,128,128,128,NA,NA,unsupported,resident op unsupported,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,sinkhorn,small,cold,mlx,128,128,128,0,0,ok,NA,mlx,accelerated,2.10863002575934,NA,0.836605089716613,0.396752905676444,NA,NA
+dense,sinkhorn,small,warm,cpu,128,128,128,0,0,ok,NA,cpu,cpu_baseline,0.837055966258049,NA,0.837055966258049,1,6.41928800177993,0.130397010700556
+dense,sinkhorn,small,warm,metal,128,128,128,NA,NA,unsupported,resident op unsupported,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,sinkhorn,small,warm,mlx,128,128,128,0,0,ok,NA,mlx,accelerated,2.24487297236919,NA,0.837055966258049,0.372874535245813,NA,NA
+dense,sinkhorn,xlarge,cold,cpu,2048,2048,2048,0,0,ok,NA,cpu,cpu_baseline,227.083501988091,NA,227.083501988091,1,1736.02962600125,0.130806236591222
+dense,sinkhorn,xlarge,cold,metal,2048,2048,2048,NA,NA,unsupported,resident op unsupported,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,sinkhorn,xlarge,cold,mlx,2048,2048,2048,0,0,ok,NA,mlx,accelerated,18.4430300723761,NA,227.083501988091,12.3127003045023,NA,NA
+dense,sinkhorn,xlarge,warm,cpu,2048,2048,2048,0,0,ok,NA,cpu,cpu_baseline,221.880848053843,NA,221.880848053843,1,1721.28807599802,0.128903959277818
+dense,sinkhorn,xlarge,warm,metal,2048,2048,2048,NA,NA,unsupported,resident op unsupported,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,sinkhorn,xlarge,warm,mlx,2048,2048,2048,0,0,ok,NA,mlx,accelerated,16.9832248939201,NA,221.880848053843,13.0647064641577,NA,NA
+dense,solve_rhs,large,cold,cpu,128,128,3,0,0,ok,NA,cpu,cpu_baseline,0.0864280154928565,NA,0.0864280154928565,1,NA,NA
+dense,solve_rhs,large,cold,metal,128,128,3,NA,NA,unsupported,op unsupported,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,solve_rhs,large,cold,mlx,128,128,3,NA,NA,unsupported,calibration rejected,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,solve_rhs,large,warm,cpu,128,128,3,0,0,ok,NA,cpu,cpu_baseline,0.0454690307378769,NA,0.0454690307378769,1,NA,NA
+dense,solve_rhs,large,warm,metal,128,128,3,NA,NA,unsupported,op unsupported,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,solve_rhs,large,warm,mlx,128,128,3,NA,NA,unsupported,calibration rejected,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,solve_rhs,medium,cold,cpu,128,128,3,0,0,ok,NA,cpu,cpu_baseline,0.0891339732334018,NA,0.0891339732334018,1,NA,NA
+dense,solve_rhs,medium,cold,metal,128,128,3,NA,NA,unsupported,op unsupported,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,solve_rhs,medium,cold,mlx,128,128,3,NA,NA,unsupported,calibration rejected,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,solve_rhs,medium,warm,cpu,128,128,3,0,0,ok,NA,cpu,cpu_baseline,0.0569900730624795,NA,0.0569900730624795,1,NA,NA
+dense,solve_rhs,medium,warm,metal,128,128,3,NA,NA,unsupported,op unsupported,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,solve_rhs,medium,warm,mlx,128,128,3,NA,NA,unsupported,calibration rejected,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,solve_rhs,small,cold,cpu,32,32,3,0,0,ok,NA,cpu,cpu_baseline,0.0888879876583815,NA,0.0888879876583815,1,NA,NA
+dense,solve_rhs,small,cold,metal,32,32,3,NA,NA,unsupported,op unsupported,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,solve_rhs,small,cold,mlx,32,32,3,NA,NA,unsupported,calibration rejected,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,solve_rhs,small,warm,cpu,32,32,3,0,0,ok,NA,cpu,cpu_baseline,0.031897914595902,NA,0.031897914595902,1,NA,NA
+dense,solve_rhs,small,warm,metal,32,32,3,NA,NA,unsupported,op unsupported,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,solve_rhs,small,warm,mlx,32,32,3,NA,NA,unsupported,calibration rejected,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,solve_rhs,xlarge,cold,cpu,1024,1024,3,0,0,ok,NA,cpu,cpu_baseline,1.1100749252364,NA,1.1100749252364,1,NA,NA
+dense,solve_rhs,xlarge,cold,metal,1024,1024,3,NA,NA,unsupported,op unsupported,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,solve_rhs,xlarge,cold,mlx,1024,1024,3,0,0,ok,NA,mlx,accelerated,11.0374049982056,NA,1.1100749252364,0.100573905317135,NA,NA
+dense,solve_rhs,xlarge,warm,cpu,1024,1024,3,0,0,ok,NA,cpu,cpu_baseline,1.0810469975695,NA,1.0810469975695,1,NA,NA
+dense,solve_rhs,xlarge,warm,metal,1024,1024,3,NA,NA,unsupported,op unsupported,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,solve_rhs,xlarge,warm,mlx,1024,1024,3,0,0,ok,NA,mlx,accelerated,11.574300006032,NA,1.0810469975695,0.0934006373608866,NA,NA
+dense,svd,large,cold,cpu,4096,128,0,0,0,ok,NA,cpu,cpu_baseline,24.9601029790938,NA,24.9601029790938,1,36.655065996456,0.68094552009556
+dense,svd,large,cold,metal,4096,128,0,NA,NA,unsupported,op unsupported,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,svd,large,cold,mlx,4096,128,0,NA,NA,unsupported,calibration rejected,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,svd,large,warm,cpu,4096,128,0,0,0,ok,NA,cpu,cpu_baseline,24.8266069684178,NA,24.8266069684178,1,37.2723619948374,0.666086226889954
+dense,svd,large,warm,metal,4096,128,0,NA,NA,unsupported,op unsupported,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,svd,large,warm,mlx,4096,128,0,NA,NA,unsupported,calibration rejected,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,svd,medium,cold,cpu,1024,128,0,0,0,ok,NA,cpu,cpu_baseline,8.06740601547062,NA,8.06740601547062,1,11.5254690026632,0.699963360589186
+dense,svd,medium,cold,metal,1024,128,0,NA,NA,unsupported,op unsupported,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,svd,medium,cold,mlx,1024,128,0,NA,NA,unsupported,calibration rejected,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,svd,medium,warm,cpu,1024,128,0,0,0,ok,NA,cpu,cpu_baseline,7.90652201976627,NA,7.90652201976627,1,11.4188689985895,0.692408505671
+dense,svd,medium,warm,metal,1024,128,0,NA,NA,unsupported,op unsupported,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,svd,medium,warm,mlx,1024,128,0,NA,NA,unsupported,calibration rejected,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,svd,small,cold,cpu,256,32,0,0,0,ok,NA,cpu,cpu_baseline,0.406719977036119,NA,0.406719977036119,1,0.84316500579007,0.482372933225579
+dense,svd,small,cold,metal,256,32,0,NA,NA,unsupported,op unsupported,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,svd,small,cold,mlx,256,32,0,NA,NA,unsupported,calibration rejected,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,svd,small,warm,cpu,256,32,0,0,0,ok,NA,cpu,cpu_baseline,0.374739989638329,NA,0.374739989638329,1,0.813152997579891,0.460848070109353
+dense,svd,small,warm,metal,256,32,0,NA,NA,unsupported,op unsupported,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,svd,small,warm,mlx,256,32,0,NA,NA,unsupported,calibration rejected,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,svd,xlarge,cold,cpu,4096,1024,0,0,0,ok,NA,cpu,cpu_baseline,400.479512987658,NA,400.479512987658,1,734.802286999184,0.545016693705668
+dense,svd,xlarge,cold,metal,4096,1024,0,NA,NA,unsupported,op unsupported,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,svd,xlarge,cold,mlx,4096,1024,0,NA,NA,unsupported,calibration rejected,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,svd,xlarge,warm,cpu,4096,1024,0,0,0,ok,NA,cpu,cpu_baseline,400.857286993414,NA,400.857286993414,1,636.954024004808,0.629334727290126
+dense,svd,xlarge,warm,metal,4096,1024,0,NA,NA,unsupported,op unsupported,cpu,not_run,NA,NA,NA,NA,NA,NA
+dense,svd,xlarge,warm,mlx,4096,1024,0,NA,NA,unsupported,calibration rejected,cpu,not_run,NA,NA,NA,NA,NA,NA
+sparse,block_lanczos,large,cold,cpu,8000,2000,8,0.05,800000,ok,NA,cpu,cpu_baseline,28.2586349640042,NA,28.2586349640042,1,161.412162000488,0.175071287155665
+sparse,block_lanczos,large,cold,metal,8000,2000,8,0.05,800000,ok,NA,metal,accelerated,29.7370129264891,NA,28.2586349640042,0.950284920474711,54.487893001351,0.545754502302958
+sparse,block_lanczos,large,cold,mlx,8000,2000,8,0.05,800000,ok,NA,mlx,accelerated,53.1755239935592,NA,28.2586349640042,0.531421843016102,87.7651330010849,0.605884389110444
+sparse,block_lanczos,large,warm,cpu,8000,2000,8,0.05,800000,ok,NA,cpu,cpu_baseline,27.5866450974718,NA,27.5866450974718,1,156.257149996236,0.176546449862527
+sparse,block_lanczos,large,warm,metal,8000,2000,8,0.05,800000,ok,NA,metal,accelerated,24.2820449639112,NA,27.5866450974718,1.136092332358,36.291436997999,0.669084692492337
+sparse,block_lanczos,large,warm,mlx,8000,2000,8,0.05,800000,ok,NA,mlx,accelerated,45.6893340451643,NA,27.5866450974718,0.603787419405197,73.3901229978073,0.622554264509536
+sparse,block_lanczos,medium,cold,cpu,4000,1000,8,0.05,200000,ok,NA,cpu,cpu_baseline,10.7742260443047,NA,10.7742260443047,1,119.031774003815,0.0905155462436387
+sparse,block_lanczos,medium,cold,metal,4000,1000,8,0.05,200000,ok,NA,metal,accelerated,17.0898659853265,NA,10.7742260443047,0.630445320844267,125.752822001232,0.135900457050252
+sparse,block_lanczos,medium,cold,mlx,4000,1000,8,0.05,200000,ok,NA,mlx,accelerated,21.0440289229155,NA,10.7742260443047,0.511984947548342,131.531854000059,0.159991882444735
+sparse,block_lanczos,medium,warm,cpu,4000,1000,8,0.05,200000,ok,NA,cpu,cpu_baseline,10.9196529956535,NA,10.9196529956535,1,32.1013599968865,0.34016169398158
+sparse,block_lanczos,medium,warm,metal,4000,1000,8,0.05,200000,ok,NA,metal,accelerated,14.0246240189299,NA,10.9196529956535,0.778605756625955,21.9300389944692,0.639516601975352
+sparse,block_lanczos,medium,warm,mlx,4000,1000,8,0.05,200000,ok,NA,mlx,accelerated,19.144663005136,NA,10.9196529956535,0.570375827076404,27.9756939999061,0.684332013540047
+sparse,spmm,large,cold,cpu,8000,2000,8,0.001,16000,ok,NA,cpu,cpu_baseline,0.156005029566586,NA,0.156005029566586,1,2.10670300293714,0.0740517431024144
+sparse,spmm,large,cold,cpu,8000,2000,8,0.005,80000,ok,NA,cpu,cpu_baseline,0.240054912865162,NA,0.240054912865162,1,3.30439499521162,0.0726471602859295
+sparse,spmm,large,cold,cpu,8000,2000,8,0.01,160000,ok,NA,cpu,cpu_baseline,0.329229980707169,NA,0.329229980707169,1,3.75404199439799,0.0877001326033288
+sparse,spmm,large,cold,cpu,8000,2000,8,0.05,800000,ok,NA,cpu,cpu_baseline,1.20548205450177,NA,1.20548205450177,1,10.7010819992865,0.112650482874736
+sparse,spmm,large,cold,cpu,8000,2000,32,0.001,16000,ok,NA,cpu,cpu_baseline,0.361004960723221,NA,0.361004960723221,1,4.21102800464723,0.0857284635307154
+sparse,spmm,large,cold,cpu,8000,2000,32,0.005,80000,ok,NA,cpu,cpu_baseline,0.373263959772885,NA,0.373263959772885,1,5.92458200117107,0.0630025813971525
+sparse,spmm,large,cold,cpu,8000,2000,32,0.01,160000,ok,NA,cpu,cpu_baseline,0.525825074873865,NA,0.525825074873865,1,8.50881199585274,0.0617977074978453
+sparse,spmm,large,cold,cpu,8000,2000,32,0.05,800000,ok,NA,cpu,cpu_baseline,1.94130907766521,NA,1.94130907766521,1,31.4246140042087,0.0617767040004122
+sparse,spmm,large,cold,metal,8000,2000,8,0.001,16000,ok,NA,metal,accelerated,1.064483076334,NA,0.156005029566586,0.146554729741553,4.00775000161957,0.26560615704668
+sparse,spmm,large,cold,metal,8000,2000,8,0.005,80000,ok,NA,metal,accelerated,1.36689899954945,NA,0.240054912865162,0.175620080886948,4.85247300093761,0.281691211735816
+sparse,spmm,large,cold,metal,8000,2000,8,0.01,160000,ok,NA,metal,accelerated,1.86176900751889,NA,0.329229980707169,0.176837179788443,6.04749999911292,0.307857628407107
+sparse,spmm,large,cold,metal,8000,2000,8,0.05,800000,ok,NA,metal,accelerated,2.90247204247862,NA,1.20548205450177,0.415329428452419,13.0455850012368,0.222486921223038
+sparse,spmm,large,cold,metal,8000,2000,32,0.001,16000,ok,NA,metal,accelerated,1.21909391600639,NA,0.361004960723221,0.296125635591582,5.02836299710907,0.242443498352699
+sparse,spmm,large,cold,metal,8000,2000,32,0.005,80000,ok,NA,metal,accelerated,1.5341789694503,NA,0.373263959772885,0.243298837492621,5.61786100297468,0.273089520840395
+sparse,spmm,large,cold,metal,8000,2000,32,0.01,160000,ok,NA,metal,accelerated,1.84360600542277,NA,0.525825074873865,0.285215535926443,6.8657779993373,0.26852106281338
+sparse,spmm,large,cold,metal,8000,2000,32,0.05,800000,ok,NA,metal,accelerated,2.81198497395962,NA,1.94130907766521,0.69036964835968,15.3520809981273,0.183166371666658
+sparse,spmm,large,cold,mlx,8000,2000,8,0.001,16000,ok,NA,mlx,accelerated,0.967108062468469,NA,0.156005029566586,0.161310856170918,3.94411799788941,0.24520261893432
+sparse,spmm,large,cold,mlx,8000,2000,8,0.005,80000,ok,NA,mlx,accelerated,1.60367391072214,NA,0.240054912865162,0.149690601848767,5.3023249929538,0.302447306201193
+sparse,spmm,large,cold,mlx,8000,2000,8,0.01,160000,ok,NA,mlx,accelerated,2.00079998467118,NA,0.329229980707169,0.164549171945979,5.66808599978685,0.352993935650662
+sparse,spmm,large,cold,mlx,8000,2000,8,0.05,800000,ok,NA,mlx,accelerated,7.0880800485611,NA,1.20548205450177,0.170071732576791,15.8754869989934,0.44647953470722
+sparse,spmm,large,cold,mlx,8000,2000,32,0.001,16000,ok,NA,mlx,accelerated,1.96664698887616,NA,0.361004960723221,0.183563681110618,6.25196699547814,0.314564518702447
+sparse,spmm,large,cold,mlx,8000,2000,32,0.005,80000,ok,NA,mlx,accelerated,2.57344695273787,NA,0.373263959772885,0.145044357481615,6.54183699953137,0.39338292178821
+sparse,spmm,large,cold,mlx,8000,2000,32,0.01,160000,ok,NA,mlx,accelerated,3.21403099223971,NA,0.525825074873865,0.163602988316998,8.51282999792602,0.377551412752604
+sparse,spmm,large,cold,mlx,8000,2000,32,0.05,800000,ok,NA,mlx,accelerated,10.8922240324318,NA,1.94130907766521,0.178228897228419,23.6733589990763,0.460104712341702
+sparse,spmm,large,resident,cpu,8000,2000,8,0.001,16000,ok,NA,cpu,cpu_baseline,0.0932340044528246,NA,0.0932340044528246,1,0.855833997775335,0.108939355874128
+sparse,spmm,large,resident,cpu,8000,2000,8,0.005,80000,ok,NA,cpu,cpu_baseline,0.178473070263863,NA,0.178473070263863,1,1.29248399753124,0.138085322994143
+sparse,spmm,large,resident,cpu,8000,2000,8,0.01,160000,ok,NA,cpu,cpu_baseline,0.283228000625968,NA,0.283228000625968,1,1.95143599557923,0.145138247561073
+sparse,spmm,large,resident,cpu,8000,2000,8,0.05,800000,ok,NA,cpu,cpu_baseline,1.13688898272812,NA,1.13688898272812,1,7.338630995946,0.154918401450647
+sparse,spmm,large,resident,cpu,8000,2000,32,0.001,16000,ok,NA,cpu,cpu_baseline,0.30192406848073,NA,0.30192406848073,1,1.83839900273597,0.164232067158107
+sparse,spmm,large,resident,cpu,8000,2000,32,0.005,80000,ok,NA,cpu,cpu_baseline,0.321522005833685,NA,0.321522005833685,1,3.52698400092777,0.0911606079724516
+sparse,spmm,large,resident,cpu,8000,2000,32,0.01,160000,ok,NA,cpu,cpu_baseline,0.475928070954978,NA,0.475928070954978,1,6.16037299914751,0.0772563724665436
+sparse,spmm,large,resident,cpu,8000,2000,32,0.05,800000,ok,NA,cpu,cpu_baseline,1.9035889999941,NA,1.9035889999941,1,26.9943180028349,0.0705181364387197
+sparse,spmm,large,resident,metal,8000,2000,8,0.001,16000,ok,NA,metal,accelerated,0.938120996579528,NA,0.0932340044528246,0.0993837733008471,1.8785790016409,0.499377985040873
+sparse,spmm,large,resident,metal,8000,2000,8,0.005,80000,ok,NA,metal,accelerated,0.8858049986884,NA,0.178473070263863,0.201481218245692,1.43430299795,0.617585684443559
+sparse,spmm,large,resident,metal,8000,2000,8,0.01,160000,ok,NA,metal,accelerated,1.00298295728862,NA,0.283228000625968,0.282385656274382,1.69977799669141,0.590067031836459
+sparse,spmm,large,resident,metal,8000,2000,8,0.05,800000,ok,NA,metal,accelerated,1.08830397948623,NA,1.13688898272812,1.0446428609632,1.75139700149884,0.621391939437409
+sparse,spmm,large,resident,metal,8000,2000,32,0.001,16000,ok,NA,metal,accelerated,0.954766990616918,NA,0.30192406848073,0.31622801316753,2.64839499868685,0.360507775875698
+sparse,spmm,large,resident,metal,8000,2000,32,0.005,80000,ok,NA,metal,accelerated,0.973995891399682,NA,0.321522005833685,0.330106121260575,2.59874400217086,0.374794858818743
+sparse,spmm,large,resident,metal,8000,2000,32,0.01,160000,ok,NA,metal,accelerated,0.95886702183634,NA,0.475928070954978,0.496344185498758,2.35052999778418,0.40793651761103
+sparse,spmm,large,resident,metal,8000,2000,32,0.05,800000,ok,NA,metal,accelerated,1.17145199328661,NA,1.9035889999941,1.62498250965745,3.17967300361488,0.368419014142278
+sparse,spmm,large,resident,mlx,8000,2000,8,0.001,16000,ok,NA,mlx,accelerated,0.642141909338534,NA,0.0932340044528246,0.145192212339581,1.55041499965591,0.414174211086094
+sparse,spmm,large,resident,mlx,8000,2000,8,0.005,80000,ok,NA,mlx,accelerated,0.978916068561375,NA,0.178473070263863,0.182317030025003,1.66095099848462,0.58937082999709
+sparse,spmm,large,resident,mlx,8000,2000,8,0.01,160000,ok,NA,mlx,accelerated,0.900564948096871,NA,0.283228000625968,0.314500360273296,1.62798700330313,0.553176988679674
+sparse,spmm,large,resident,mlx,8000,2000,8,0.05,800000,ok,NA,mlx,accelerated,2.06972099840641,NA,1.13688898272812,0.549295766725793,3.61304300167831,0.572847042629992
+sparse,spmm,large,resident,mlx,8000,2000,32,0.001,16000,ok,NA,mlx,accelerated,1.55262893531471,NA,0.30192406848073,0.194459900632684,3.10579100187169,0.499914171423328
+sparse,spmm,large,resident,mlx,8000,2000,32,0.005,80000,ok,NA,mlx,accelerated,1.81884202174842,NA,0.321522005833685,0.176772914848653,3.67011500202352,0.495581751728653
+sparse,spmm,large,resident,mlx,8000,2000,32,0.01,160000,ok,NA,mlx,accelerated,2.30198598001152,NA,0.475928070954978,0.206746728732291,4.48006999795325,0.513828127922823
+sparse,spmm,large,resident,mlx,8000,2000,32,0.05,800000,ok,NA,mlx,accelerated,6.2732050428167,NA,1.9035889999941,0.303447597679571,10.2404470017063,0.612590938830252
+sparse,spmm,medium,cold,cpu,4000,1000,8,0.001,4000,ok,NA,cpu,cpu_baseline,0.160883995704353,NA,0.160883995704353,1,2.1161740005482,0.0760258824003487
+sparse,spmm,medium,cold,cpu,4000,1000,8,0.005,20000,ok,NA,cpu,cpu_baseline,0.142270000651479,NA,0.142270000651479,1,2.39247300487477,0.0594656660123635
+sparse,spmm,medium,cold,cpu,4000,1000,8,0.01,40000,ok,NA,cpu,cpu_baseline,0.165147939696908,NA,0.165147939696908,1,2.22219999704976,0.0743173161354342
+sparse,spmm,medium,cold,cpu,4000,1000,8,0.05,200000,ok,NA,cpu,cpu_baseline,0.383267994038761,NA,0.383267994038761,1,3.81750999804353,0.100397377933571
+sparse,spmm,medium,cold,cpu,4000,1000,32,0.001,4000,ok,NA,cpu,cpu_baseline,0.171995023265481,NA,0.171995023265481,1,2.56639500003075,0.0670181415033228
+sparse,spmm,medium,cold,cpu,4000,1000,32,0.005,20000,ok,NA,cpu,cpu_baseline,0.324022956192493,NA,0.324022956192493,1,3.05449999723351,0.106080522666873
+sparse,spmm,medium,cold,cpu,4000,1000,32,0.01,40000,ok,NA,cpu,cpu_baseline,0.233085011132061,NA,0.233085011132061,1,3.48139199923025,0.066951670821211
+sparse,spmm,medium,cold,cpu,4000,1000,32,0.05,200000,ok,NA,cpu,cpu_baseline,0.598272075876594,NA,0.598272075876594,1,6.53605599654838,0.0915341111203047
+sparse,spmm,medium,cold,metal,4000,1000,8,0.001,4000,ok,NA,metal,accelerated,1.24566198792309,NA,0.160883995704353,0.129155418776644,4.23874400439672,0.293875258008268
+sparse,spmm,medium,cold,metal,4000,1000,8,0.005,20000,ok,NA,metal,accelerated,1.17858604062349,NA,0.142270000651479,0.120712443341189,3.99081700015813,0.295324501368213
+sparse,spmm,medium,cold,metal,4000,1000,8,0.01,40000,ok,NA,metal,accelerated,1.23045104555786,NA,0.165147939696908,0.134217399621969,4.18245099717751,0.294193774508826
+sparse,spmm,medium,cold,metal,4000,1000,8,0.05,200000,ok,NA,metal,accelerated,1.8121589673683,NA,0.383267994038761,0.211497998211139,5.9938720005448,0.302335279632864
+sparse,spmm,medium,cold,metal,4000,1000,32,0.001,4000,ok,NA,metal,accelerated,1.24213600065559,NA,0.171995023265481,0.138467143029993,4.06445300177438,0.305609635568015
+sparse,spmm,medium,cold,metal,4000,1000,32,0.005,20000,ok,NA,metal,accelerated,1.23504304792732,NA,0.324022956192493,0.262357621247516,4.61926499701804,0.267367871019437
+sparse,spmm,medium,cold,metal,4000,1000,32,0.01,40000,ok,NA,metal,accelerated,1.34992494713515,NA,0.233085011132061,0.172665163072007,4.55592000071192,0.296301284246477
+sparse,spmm,medium,cold,metal,4000,1000,32,0.05,200000,ok,NA,metal,accelerated,1.75426702480763,NA,0.598272075876594,0.341038204227887,6.72580399987055,0.260826367351977
+sparse,spmm,medium,cold,mlx,4000,1000,8,0.001,4000,ok,NA,mlx,accelerated,0.898310099728405,NA,0.160883995704353,0.179096278393168,4.08757700643037,0.219765914700868
+sparse,spmm,medium,cold,mlx,4000,1000,8,0.005,20000,ok,NA,mlx,accelerated,0.874571036547422,NA,0.142270000651479,0.162674036420327,4.25916200038046,0.205338758297829
+sparse,spmm,medium,cold,mlx,4000,1000,8,0.01,40000,ok,NA,mlx,accelerated,1.05575006455183,NA,0.165147939696908,0.156427117782857,4.39487199764699,0.24022316579802
+sparse,spmm,medium,cold,mlx,4000,1000,8,0.05,200000,ok,NA,mlx,accelerated,2.41375202313066,NA,0.383267994038761,0.158785157035999,7.21952599997167,0.334336634169629
+sparse,spmm,medium,cold,mlx,4000,1000,32,0.001,4000,ok,NA,mlx,accelerated,0.996095011942089,NA,0.171995023265481,0.172669294799642,4.70766099897446,0.211590216916444
+sparse,spmm,medium,cold,mlx,4000,1000,32,0.005,20000,ok,NA,mlx,accelerated,1.20515399612486,NA,0.324022956192493,0.268864358608426,5.14804200065555,0.23409948791626
+sparse,spmm,medium,cold,mlx,4000,1000,32,0.01,40000,ok,NA,mlx,accelerated,1.48038705810905,NA,0.233085011132061,0.157448695498453,5.67251400207169,0.260975478873809
+sparse,spmm,medium,cold,mlx,4000,1000,32,0.05,200000,ok,NA,mlx,accelerated,3.45027295406908,NA,0.598272075876594,0.173398477117882,8.95448200026294,0.385312400423359
+sparse,spmm,medium,resident,cpu,4000,1000,8,0.001,4000,ok,NA,cpu,cpu_baseline,0.0468220096081495,NA,0.0468220096081495,1,0.489703998027835,0.0956128800187744
+sparse,spmm,medium,resident,cpu,4000,1000,8,0.005,20000,ok,NA,cpu,cpu_baseline,0.0773669453337789,NA,0.0773669453337789,1,0.871823998750187,0.0887414724126534
+sparse,spmm,medium,resident,cpu,4000,1000,8,0.01,40000,ok,NA,cpu,cpu_baseline,0.102499965578318,NA,0.102499965578318,1,1.01101899781497,0.101382828413553
+sparse,spmm,medium,resident,cpu,4000,1000,8,0.05,200000,ok,NA,cpu,cpu_baseline,0.252805999480188,NA,0.252805999480188,1,1.77669400000013,0.142290118320977
+sparse,spmm,medium,resident,cpu,4000,1000,32,0.001,4000,ok,NA,cpu,cpu_baseline,0.143213081173599,NA,0.143213081173599,1,1.12495799839962,0.127305269509916
+sparse,spmm,medium,resident,cpu,4000,1000,32,0.005,20000,ok,NA,cpu,cpu_baseline,0.259488937444985,NA,0.259488937444985,1,1.3637829979416,0.190271427226061
+sparse,spmm,medium,resident,cpu,4000,1000,32,0.01,40000,ok,NA,cpu,cpu_baseline,0.164040946401656,NA,0.164040946401656,1,1.54557699715951,0.106135732288416
+sparse,spmm,medium,resident,cpu,4000,1000,32,0.05,200000,ok,NA,cpu,cpu_baseline,0.489294063299894,NA,0.489294063299894,1,4.58343100035563,0.106752793543075
+sparse,spmm,medium,resident,metal,4000,1000,8,0.001,4000,ok,NA,metal,accelerated,0.997612020000815,NA,0.0468220096081495,0.0469340872698299,1.43750099960016,0.693990487852391
+sparse,spmm,medium,resident,metal,4000,1000,8,0.005,20000,ok,NA,metal,accelerated,1.02663994766772,NA,0.0773669453337789,0.0753593755138188,1.15386299876263,0.889741632038342
+sparse,spmm,medium,resident,metal,4000,1000,8,0.01,40000,ok,NA,metal,accelerated,0.918440986424685,NA,0.102499965578318,0.111602124789019,1.45517200144241,0.631156306961856
+sparse,spmm,medium,resident,metal,4000,1000,8,0.05,200000,ok,NA,metal,accelerated,0.9478380670771,NA,0.252805999480188,0.266718554847432,1.28879400290316,0.735445746133194
+sparse,spmm,medium,resident,metal,4000,1000,32,0.001,4000,ok,NA,metal,accelerated,0.987443956546485,NA,0.143213081173599,0.14503413608857,1.99624900415074,0.494649692745406
+sparse,spmm,medium,resident,metal,4000,1000,32,0.005,20000,ok,NA,metal,accelerated,1.02668104227632,NA,0.259488937444985,0.252745426047465,2.0004720063298,0.513219399735536
+sparse,spmm,medium,resident,metal,4000,1000,32,0.01,40000,ok,NA,metal,accelerated,0.883344910107553,NA,0.164040946401656,0.185704297975388,2.09575600456446,0.421492248231029
+sparse,spmm,medium,resident,metal,4000,1000,32,0.05,200000,ok,NA,metal,accelerated,1.00749300327152,NA,0.489294063299894,0.485655048433154,2.11371399927884,0.476645848783354
+sparse,spmm,medium,resident,mlx,4000,1000,8,0.001,4000,ok,NA,mlx,accelerated,0.424431986175478,NA,0.0468220096081495,0.110316873216976,1.13553600385785,0.373772372459807
+sparse,spmm,medium,resident,mlx,4000,1000,8,0.005,20000,ok,NA,mlx,accelerated,0.559034990146756,NA,0.0773669453337789,0.138393744036431,1.19010700291255,0.469735064812348
+sparse,spmm,medium,resident,mlx,4000,1000,8,0.01,40000,ok,NA,mlx,accelerated,0.563299050554633,NA,0.102499965578318,0.181963675382365,1.29088500398211,0.436366561558135
+sparse,spmm,medium,resident,mlx,4000,1000,8,0.05,200000,ok,NA,mlx,accelerated,0.96292607486248,NA,0.252805999480188,0.262539364214737,1.80334399919957,0.533966938803624
+sparse,spmm,medium,resident,mlx,4000,1000,32,0.001,4000,ok,NA,mlx,accelerated,0.750627950765193,NA,0.143213081173599,0.190791031732307,1.85586499719648,0.404462583161551
+sparse,spmm,medium,resident,mlx,4000,1000,32,0.005,20000,ok,NA,mlx,accelerated,0.939064077101648,NA,0.259488937444985,0.276327189775887,1.94180099788355,0.483604693851313
+sparse,spmm,medium,resident,mlx,4000,1000,32,0.01,40000,ok,NA,mlx,accelerated,1.01036299020052,NA,0.164040946401656,0.162358427607389,2.05578099848935,0.491474038792539
+sparse,spmm,medium,resident,mlx,4000,1000,32,0.05,200000,ok,NA,mlx,accelerated,2.21990398131311,NA,0.489294063299894,0.220412264412657,3.74379199638497,0.592956014505256
+sparse,spmv,large,cold,cpu,8000,2000,1,0.001,16000,ok,NA,cpu,cpu_baseline,0.115989008918405,NA,0.115989008918405,1,2.40054999449058,0.048317681025018
+sparse,spmv,large,cold,cpu,8000,2000,1,0.005,80000,ok,NA,cpu,cpu_baseline,0.113324029371142,NA,0.113324029371142,1,2.71173999499297,0.041790153031038
+sparse,spmv,large,cold,cpu,8000,2000,1,0.01,160000,ok,NA,cpu,cpu_baseline,0.154037028551102,NA,0.154037028551102,1,2.6539300015429,0.058041104498442
+sparse,spmv,large,cold,cpu,8000,2000,1,0.05,800000,ok,NA,cpu,cpu_baseline,0.384908053092659,NA,0.384908053092659,1,4.17281599948183,0.0922417986176375
+sparse,spmv,large,cold,metal,8000,2000,1,0.001,16000,ok,NA,metal,accelerated,0.95562799833715,NA,0.115989008918405,0.121374644862051,4.00479800009634,0.238620773960175
+sparse,spmv,large,cold,metal,8000,2000,1,0.005,80000,ok,NA,metal,accelerated,1.41671404708177,NA,0.113324029371142,0.0799907572064906,4.34772200242151,0.32585203154496
+sparse,spmv,large,cold,metal,8000,2000,1,0.01,160000,ok,NA,metal,accelerated,1.670012017712,NA,0.154037028551102,0.0922370778877031,5.6996969942702,0.293000140076013
+sparse,spmv,large,cold,metal,8000,2000,1,0.05,800000,ok,NA,metal,accelerated,2.77410098351538,NA,0.384908053092659,0.138750555722343,13.6254069948336,0.203597660206939
+sparse,spmv,large,cold,mlx,8000,2000,1,0.001,16000,ok,NA,mlx,accelerated,0.811595004051924,NA,0.115989008918405,0.142914887769546,3.65773299563443,0.221884704274636
+sparse,spmv,large,cold,mlx,8000,2000,1,0.005,80000,ok,NA,mlx,accelerated,1.21245207265019,NA,0.113324029371142,0.0934668115362591,4.86690500110853,0.249121787331792
+sparse,spmv,large,cold,mlx,8000,2000,1,0.01,160000,ok,NA,mlx,accelerated,1.70576409436762,NA,0.154037028551102,0.090303828682833,5.29223900230136,0.322314259357119
+sparse,spmv,large,cold,mlx,8000,2000,1,0.05,800000,ok,NA,mlx,accelerated,5.99645497277379,NA,0.384908053092659,0.0641892676323409,14.2898940030136,0.419629072931485
+sparse,spmv,large,resident,cpu,8000,2000,1,0.001,16000,ok,NA,cpu,cpu_baseline,0.0469860387966037,NA,0.0469860387966037,1,0.757105997763574,0.062060053592755
+sparse,spmv,large,resident,cpu,8000,2000,1,0.005,80000,ok,NA,cpu,cpu_baseline,0.0589990522712469,NA,0.0589990522712469,1,0.604257998929825,0.0976388436325834
+sparse,spmv,large,resident,cpu,8000,2000,1,0.01,160000,ok,NA,cpu,cpu_baseline,0.0833120429888368,NA,0.0833120429888368,1,0.940621997870039,0.0885712253992465
+sparse,spmv,large,resident,cpu,8000,2000,1,0.05,800000,ok,NA,cpu,cpu_baseline,0.284622074104846,NA,0.284622074104846,1,1.11105899850372,0.256171881500578
+sparse,spmv,large,resident,metal,8000,2000,1,0.001,16000,ok,NA,metal,accelerated,0.952347996644676,NA,0.0469860387966037,0.0493370479721126,1.28202899941243,0.74284434835807
+sparse,spmv,large,resident,metal,8000,2000,1,0.005,80000,ok,NA,metal,accelerated,0.966861960478127,NA,0.0589990522712469,0.0610211743588206,1.34402100229636,0.719380098098297
+sparse,spmv,large,resident,metal,8000,2000,1,0.01,160000,ok,NA,metal,accelerated,0.960301957093179,NA,0.0833120429888368,0.0867560899709308,1.40593099786201,0.683036335747276
+sparse,spmv,large,resident,metal,8000,2000,1,0.05,800000,ok,NA,metal,accelerated,1.06665608473122,NA,0.284622074104846,0.266835841635465,1.4843229946564,0.718614539134144
+sparse,spmv,large,resident,mlx,8000,2000,1,0.001,16000,ok,NA,mlx,accelerated,0.487079960294068,NA,0.0469860387966037,0.0964647339796868,1.23914299911121,0.393078087551987
+sparse,spmv,large,resident,mlx,8000,2000,1,0.005,80000,ok,NA,mlx,accelerated,0.486669945530593,NA,0.0589990522712469,0.121230112549734,1.09797999903094,0.443241175577079
+sparse,spmv,large,resident,mlx,8000,2000,1,0.01,160000,ok,NA,mlx,accelerated,0.549850985407829,NA,0.0833120429888368,0.151517493284191,1.23262399574742,0.446081682090262
+sparse,spmv,large,resident,mlx,8000,2000,1,0.05,800000,ok,NA,mlx,accelerated,0.787404947914183,NA,0.284622074104846,0.361468485636016,1.47128499520477,0.535181797191233
+sparse,spmv,medium,cold,cpu,4000,1000,1,0.001,4000,ok,NA,cpu,cpu_baseline,0.0866740010678768,NA,0.0866740010678768,1,2.91190200368874,0.029765425126972
+sparse,spmv,medium,cold,cpu,4000,1000,1,0.005,20000,ok,NA,cpu,cpu_baseline,0.0947510125115514,NA,0.0947510125115514,1,1.81982600042829,0.0520659736091539
+sparse,spmv,medium,cold,cpu,4000,1000,1,0.01,40000,ok,NA,cpu,cpu_baseline,0.0900770537555218,NA,0.0900770537555218,1,2.45889300276758,0.0366331734053237
+sparse,spmv,medium,cold,cpu,4000,1000,1,0.05,200000,ok,NA,cpu,cpu_baseline,0.138866947963834,NA,0.138866947963834,1,2.68361400230788,0.0517462451173715
+sparse,spmv,medium,cold,metal,4000,1000,1,0.001,4000,ok,NA,metal,accelerated,1.40929303597659,NA,0.0866740010678768,0.0615017592901216,3.85600900335703,0.365479705765641
+sparse,spmv,medium,cold,metal,4000,1000,1,0.005,20000,ok,NA,metal,accelerated,1.22815510258079,NA,0.0947510125115514,0.0771490606621641,3.49939100124175,0.350962525235099
+sparse,spmv,medium,cold,metal,4000,1000,1,0.01,40000,ok,NA,metal,accelerated,1.30679295398295,NA,0.0900770537555218,0.0689298587668212,3.69159900583327,0.353991035298802
+sparse,spmv,medium,cold,metal,4000,1000,1,0.05,200000,ok,NA,metal,accelerated,1.71625998336822,NA,0.138866947963834,0.0809125361597622,6.06074299867032,0.28317649894489
+sparse,spmv,medium,cold,mlx,4000,1000,1,0.001,4000,ok,NA,mlx,accelerated,0.835538958199322,NA,0.0866740010678768,0.103734242691291,4.2170550004812,0.198133284508734
+sparse,spmv,medium,cold,mlx,4000,1000,1,0.005,20000,ok,NA,mlx,accelerated,0.84820797201246,NA,0.0947510125115514,0.111707288351399,4.17334899975685,0.203243958763544
+sparse,spmv,medium,cold,mlx,4000,1000,1,0.01,40000,ok,NA,mlx,accelerated,0.785970012657344,NA,0.0900770537555218,0.114606221999455,4.36555700434837,0.180038884356445
+sparse,spmv,medium,cold,mlx,4000,1000,1,0.05,200000,ok,NA,mlx,accelerated,1.89403595868498,NA,0.138866947963834,0.0733180103192172,6.53527700342238,0.289817242282633
+sparse,spmv,medium,resident,cpu,4000,1000,1,0.001,4000,ok,NA,cpu,cpu_baseline,0.0271010212600231,NA,0.0271010212600231,1,0.570023003092501,0.047543732644111
+sparse,spmv,medium,resident,cpu,4000,1000,1,0.005,20000,ok,NA,cpu,cpu_baseline,0.0308320159092546,NA,0.0308320159092546,1,0.631112998235039,0.0488534002555468
+sparse,spmv,medium,resident,cpu,4000,1000,1,0.01,40000,ok,NA,cpu,cpu_baseline,0.0357109820470214,NA,0.0357109820470214,1,0.719632000254933,0.0496239495108203
+sparse,spmv,medium,resident,cpu,4000,1000,1,0.05,200000,ok,NA,cpu,cpu_baseline,0.0831480138003826,NA,0.0831480138003826,1,0.753661995986477,0.110325337144736
+sparse,spmv,medium,resident,metal,4000,1000,1,0.001,4000,ok,NA,metal,accelerated,0.866453046910465,NA,0.0271010212600231,0.0312781187124426,1.23307500325609,0.702676677916985
+sparse,spmv,medium,resident,metal,4000,1000,1,0.005,20000,ok,NA,metal,accelerated,0.968993990682065,NA,0.0308320159092546,0.0318185831963232,1.4006419951329,0.691821317688052
+sparse,spmv,medium,resident,metal,4000,1000,1,0.01,40000,ok,NA,metal,accelerated,0.920285936444998,NA,0.0357109820470214,0.0388042244619868,1.36714499967638,0.673144353132141
+sparse,spmv,medium,resident,metal,4000,1000,1,0.05,200000,ok,NA,metal,accelerated,0.937177916057408,NA,0.0831480138003826,0.0887216956094912,1.39695200050483,0.670873384138275
+sparse,spmv,medium,resident,mlx,4000,1000,1,0.001,4000,ok,NA,mlx,accelerated,0.394747941754758,NA,0.0271010212600231,0.0686539900361531,0.863131994265132,0.457343655869049
+sparse,spmv,medium,resident,mlx,4000,1000,1,0.005,20000,ok,NA,mlx,accelerated,0.477896071970463,NA,0.0308320159092546,0.064516152606419,1.18125099834288,0.404567761331741
+sparse,spmv,medium,resident,mlx,4000,1000,1,0.01,40000,ok,NA,mlx,accelerated,0.49860100261867,NA,0.0357109820470214,0.0716223630908603,1.18202999874484,0.4218175538253
+sparse,spmv,medium,resident,mlx,4000,1000,1,0.05,200000,ok,NA,mlx,accelerated,0.545997056178749,NA,0.0831480138003826,0.152286560631495,1.21167299948866,0.450614197402406
+sparse,svd_factor_subspace,large,cold,cpu,8000,2000,8,0.05,800000,ok,NA,cpu,cpu_baseline,12.8448900068179,NA,12.8448900068179,1,70.2764189991285,0.182776672314182
+sparse,svd_factor_subspace,large,cold,metal,8000,2000,8,0.05,800000,ok,NA,metal,accelerated,13.9217959949747,NA,12.8448900068179,0.922646044479784,31.3050580007257,0.444713949887968
+sparse,svd_factor_subspace,large,cold,mlx,8000,2000,8,0.05,800000,ok,NA,mlx,accelerated,27.8134570689872,NA,12.8448900068179,0.461822849815398,49.5547319951584,0.561267429954109
+sparse,svd_factor_subspace,large,warm,cpu,8000,2000,8,0.05,800000,ok,NA,cpu,cpu_baseline,12.4938479857519,NA,12.4938479857519,1,66.7833010011236,0.18708041978251
+sparse,svd_factor_subspace,large,warm,metal,8000,2000,8,0.05,800000,ok,NA,metal,accelerated,11.8410870200023,NA,12.4938479857519,1.05512677718245,19.4296129993745,0.609435042292582
+sparse,svd_factor_subspace,large,warm,mlx,8000,2000,8,0.05,800000,ok,NA,mlx,accelerated,23.0418361024931,NA,12.4938479857519,0.542224496788262,38.5997779958416,0.596942192387102
+sparse,svd_factor_subspace,medium,cold,cpu,4000,1000,8,0.05,200000,ok,NA,cpu,cpu_baseline,5.99891494493932,NA,5.99891494493932,1,68.9424839947606,0.0870133275934069
+sparse,svd_factor_subspace,medium,cold,metal,4000,1000,8,0.05,200000,ok,NA,metal,accelerated,8.5793319158256,NA,5.99891494493932,0.699228681649861,81.3329299999168,0.105484112226553
+sparse,svd_factor_subspace,medium,cold,mlx,4000,1000,8,0.05,200000,ok,NA,mlx,accelerated,11.3434289814904,NA,5.99891494493932,0.528844933461302,86.8229940024321,0.130650055458496
+sparse,svd_factor_subspace,medium,warm,cpu,4000,1000,8,0.05,200000,ok,NA,cpu,cpu_baseline,5.63499890267849,NA,5.63499890267849,1,16.6362009986187,0.338719092366482
+sparse,svd_factor_subspace,medium,warm,metal,4000,1000,8,0.05,200000,ok,NA,metal,accelerated,8.35469306912273,NA,5.63499890267849,0.674471085419561,12.8728110066731,0.649018544962073
+sparse,svd_factor_subspace,medium,warm,mlx,4000,1000,8,0.05,200000,ok,NA,mlx,accelerated,9.68780799303204,NA,5.63499890267849,0.581658813503681,19.8794239986455,0.487328405173718

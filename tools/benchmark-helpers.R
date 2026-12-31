@@ -38,13 +38,41 @@ local_backend_libpaths <- function() {
   )
 }
 
+# pkgload normally requests -O0 for native code. Use release flags on clean
+# source builds, including optional backends. A pre-existing DLL may still be
+# reused, so pin an installed package for reproducible release measurements.
+.benchmark_load_source <- function(path, ...) {
+  if ("debug" %in% names(formals(pkgload::load_all))) {
+    pkgload::load_all(path, ..., debug = FALSE)
+  } else {
+    old <- options(pkg.build_extra_flags = FALSE)
+    on.exit(options(old))
+    pkgload::load_all(path, ...)
+  }
+}
+
 load_benchmark_amatrix <- function() {
   prepare_benchmark_libpaths()
+
+  lib <- Sys.getenv("AMATRIX_BENCHMARK_LIBRARY")
+  if (nzchar(lib)) {
+    pkg <- file.path(lib, "amatrix")
+    if (!file.exists(file.path(pkg, "Meta", "package.rds"))) {
+      stop("No installed amatrix in AMATRIX_BENCHMARK_LIBRARY: ", lib, call. = FALSE)
+    }
+    suppressPackageStartupMessages(library(amatrix, lib.loc = lib))
+    actual <- normalizePath(getNamespaceInfo("amatrix", "path"), winslash = "/")
+    if (!identical(actual, normalizePath(pkg, winslash = "/"))) {
+      stop("Loaded amatrix does not match AMATRIX_BENCHMARK_LIBRARY: ", actual, call. = FALSE)
+    }
+    .benchmark_debug("load_benchmark_amatrix installed path=", actual)
+    return(invisible(TRUE))
+  }
 
   if (requireNamespace("pkgload", quietly = TRUE) && file.exists("DESCRIPTION")) {
     suppressed_output <- utils::capture.output(
       withCallingHandlers(
-        pkgload::load_all(".", quiet = TRUE),
+        .benchmark_load_source(".", quiet = TRUE),
         message = function(m) invokeRestart("muffleMessage"),
         packageStartupMessage = function(m) invokeRestart("muffleMessage")
       ),
@@ -98,7 +126,7 @@ ensure_optional_backend_namespace <- function(package, repo_dir = NULL) {
     pkgload_error <- NULL
     source_ns <- tryCatch(
       {
-        pkgload::load_all(repo_dir, quiet = TRUE, helpers = FALSE, export_all = FALSE)
+        .benchmark_load_source(repo_dir, quiet = TRUE, helpers = FALSE, export_all = FALSE)
         if (package %in% loadedNamespaces()) {
           asNamespace(package)
         } else {
@@ -155,7 +183,7 @@ ensure_optional_backend_namespace <- function(package, repo_dir = NULL) {
       name = "mlx",
       precision = "fast",
       register_fun = "amatrix_mlx_register",
-      available_fun = "amatrix_mlx_is_available",
+      available_fun = "amatrix_mlx_native_available",
       options = c(amatrix.mlx.available = TRUE),
       env = NULL,
       available_args = list()
@@ -191,10 +219,10 @@ ensure_optional_backend_namespace <- function(package, repo_dir = NULL) {
       name = "arrayfire",
       precision = "fast",
       register_fun = "amatrix_arrayfire_register",
-      available_fun = "amatrix_arrayfire_is_available",
+      available_fun = "amatrix_arrayfire_native_available",
       options = c(amatrix.enable_arrayfire = TRUE, amatrix.arrayfire.available = TRUE),
       env = c(AMATRIX_ARRAYFIRE_PROBE_GPU = "1"),
-      available_args = list()
+      available_args = list(force = TRUE)
     )
   }
 
@@ -202,11 +230,13 @@ ensure_optional_backend_namespace <- function(package, repo_dir = NULL) {
 }
 
 .benchmark_enable_backend <- function(spec) {
+  probe <- paste0("AMATRIX_", toupper(spec$name), "_PROBE_GPU")
+  if (identical(Sys.getenv(probe), "0")) {
+    .benchmark_debug("enable_backend ", spec$name, ": disabled by ", probe)
+    return(FALSE)
+  }
   if (!is.null(spec$env)) {
     do.call(Sys.setenv, as.list(spec$env))
-  }
-  if (!is.null(spec$options)) {
-    options(as.list(spec$options))
   }
   .benchmark_debug_state(sprintf("enable_backend start %s", spec$name))
 
@@ -216,8 +246,20 @@ ensure_optional_backend_namespace <- function(package, repo_dir = NULL) {
     return(FALSE)
   }
 
-  try(get(spec$register_fun, envir = ns)(overwrite = TRUE), silent = TRUE)
-  available <- try(do.call(get(spec$available_fun, envir = ns), spec$available_args), silent = TRUE)
+  # Options for timing small kernels can also make available() report
+  # TRUE. Check the native runtime before applying these overrides.
+  available <- try(do.call(get(spec$available_fun, envir = ns, inherits = FALSE),
+                           spec$available_args), silent = TRUE)
+  if (!isTRUE(available)) {
+    .benchmark_debug("enable_backend ", spec$name, ": native probe failed: ", as.character(available))
+    return(FALSE)
+  }
+  registered <- try(get(spec$register_fun, envir = ns, inherits = FALSE)(overwrite = TRUE),
+                    silent = TRUE)
+  if (inherits(registered, "try-error")) {
+    .benchmark_debug("enable_backend ", spec$name, ": registration failed: ", as.character(registered))
+    return(FALSE)
+  }
   backend <- try(amatrix:::.amatrix_get_backend(spec$name), silent = TRUE)
   backend_available <- if (!inherits(backend, "try-error") && !is.null(backend)) {
     try(isTRUE(backend$available()), silent = TRUE)
@@ -253,11 +295,9 @@ ensure_optional_backend_namespace <- function(package, repo_dir = NULL) {
     }
   }
 
-  if (isTRUE(backend_available)) {
-    return(TRUE)
-  }
-
-  isTRUE(available)
+  if (!isTRUE(backend_available)) return(FALSE)
+  if (!is.null(spec$options)) options(as.list(spec$options))
+  TRUE
 }
 
 available_benchmark_backends <- function(
@@ -366,6 +406,15 @@ prime_backend <- function(obj, backend) {
 }
 
 .benchmark_git_sha <- function() {
+  # An isolated installed library can be several revisions away from the
+  # harness. Never label it with the current working tree's commit.
+  if (nzchar(Sys.getenv("AMATRIX_BENCHMARK_LIBRARY"))) {
+    revision <- Sys.getenv("AMATRIX_BENCHMARK_GIT_SHA")
+    if (!nzchar(revision)) return("unknown")
+    if (!grepl("^[0-9a-fA-F]{4,64}$", revision))
+      stop("AMATRIX_BENCHMARK_GIT_SHA must be a hexadecimal commit ID", call. = FALSE)
+    return(revision)
+  }
   sha <- tryCatch(
     suppressWarnings(system2("git", c("rev-parse", "--short", "HEAD"), stdout = TRUE, stderr = FALSE)),
     error = function(e) character()
@@ -373,16 +422,29 @@ prime_backend <- function(obj, backend) {
   if (length(sha) == 0L || !nzchar(sha[[1L]])) "unknown" else sha[[1L]]
 }
 
-.benchmark_host_cpu <- function() {
-  info <- tryCatch(benchmarkme::get_cpu(), error = function(e) NULL)
-  if (is.list(info) && !is.null(info$model_name)) {
-    return(info$model_name)
+# Which BLAS R is linked to. CPU timings differ by one to two orders of
+# magnitude between R's reference BLAS and an optimized one (Accelerate,
+# OpenBLAS, MKL), so a speed-up "versus CPU" cannot be interpreted without it.
+.benchmark_blas_label <- function() {
+  blas <- tryCatch(unname(extSoftVersion()[["BLAS"]]), error = function(e) "")
+  if (!nzchar(blas)) {
+    blas <- tryCatch(La_library(), error = function(e) "")
   }
-  sys <- Sys.info()
-  sys[["machine"]] %||% "unknown"
+  if (!nzchar(blas)) "unknown" else basename(blas)
 }
 
-append_benchmark_history <- function(df, path) {
+.benchmark_host_cpu <- function() {
+  info <- tryCatch(benchmarkme::get_cpu(), error = function(e) NULL)
+  cpu <- if (is.list(info) && !is.null(info$model_name)) {
+    info$model_name
+  } else {
+    Sys.info()[["machine"]] %||% "unknown"
+  }
+  # Recorded in the existing host_cpu column so the history schema is unchanged.
+  sprintf("%s; BLAS=%s", cpu, .benchmark_blas_label())
+}
+
+append_benchmark_history <- function(df, path, git_sha = .benchmark_git_sha()) {
   cols <- .benchmark_history_columns()
 
   if (is.null(df) || nrow(df) == 0L) {
@@ -390,7 +452,6 @@ append_benchmark_history <- function(df, path) {
   }
 
   timestamp <- format(Sys.time(), "%Y-%m-%dT%H:%M:%S%z")
-  git_sha <- .benchmark_git_sha()
   host_os <- paste(Sys.info()[["sysname"]], Sys.info()[["release"]], sep = "/")
   host_cpu <- .benchmark_host_cpu()
 

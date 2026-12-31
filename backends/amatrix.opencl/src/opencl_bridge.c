@@ -1,4 +1,5 @@
 #include <R.h>
+#include <float.h>
 #include <Rinternals.h>
 #include <R_ext/Error.h>
 #include <R_ext/Lapack.h>
@@ -190,11 +191,23 @@ static int amatrix_opencl_find_free_entry(void) {
   return -1;
 }
 
+#ifdef HAVE_OPENCL
+static void amatrix_opencl_validate_entry_ready(amatrix_opencl_entry *entry);
+#endif
+
 static amatrix_opencl_entry *amatrix_opencl_lookup_entry(const char *key) {
   int idx = amatrix_opencl_find_entry(key);
   if (idx < 0) {
     Rf_error("resident key '%s' not found", key);
   }
+#ifdef HAVE_OPENCL
+  /* A dependent operation can be the first reader of a deferred factor.
+   * Only a pending validation needs a host status read. Ordinary products
+   * can still enqueue directly on the in-order command queue. */
+  if (g_entries[idx].status_buffer != NULL) {
+    amatrix_opencl_validate_entry_ready(&g_entries[idx]);
+  }
+#endif
   return &g_entries[idx];
 }
 
@@ -564,26 +577,43 @@ static int amatrix_opencl_try_init(void) {
     return 0;
   }
 
-  for (cl_uint p = 0; p < num_platforms; ++p) {
-    cl_uint num_devices = 0;
-    err = clGetDeviceIDs(platforms[p], CL_DEVICE_TYPE_GPU, 0, NULL, &num_devices);
-    if (err != CL_SUCCESS || num_devices == 0) {
-      continue;
+  /* GPU devices are always preferred. A CPU OpenCL device (e.g. PoCL) is only
+   * accepted when AMATRIX_OPENCL_ALLOW_CPU_DEVICE=1 is set: it gives no speed
+   * benefit, but it lets the backend's correctness be exercised on machines
+   * and CI runners that have no GPU. */
+  cl_device_type wanted[2];
+  int n_wanted = 1;
+  wanted[0] = CL_DEVICE_TYPE_GPU;
+  {
+    const char *allow_cpu = getenv("AMATRIX_OPENCL_ALLOW_CPU_DEVICE");
+    if (allow_cpu != NULL && strcmp(allow_cpu, "1") == 0) {
+      wanted[1] = CL_DEVICE_TYPE_CPU;
+      n_wanted = 2;
     }
+  }
 
-    cl_device_id devices[16];
-    if (num_devices > (cl_uint)(sizeof(devices) / sizeof(devices[0]))) {
-      num_devices = (cl_uint)(sizeof(devices) / sizeof(devices[0]));
+  for (int w = 0; w < n_wanted && g_device == NULL; ++w) {
+    for (cl_uint p = 0; p < num_platforms; ++p) {
+      cl_uint num_devices = 0;
+      err = clGetDeviceIDs(platforms[p], wanted[w], 0, NULL, &num_devices);
+      if (err != CL_SUCCESS || num_devices == 0) {
+        continue;
+      }
+
+      cl_device_id devices[16];
+      if (num_devices > (cl_uint)(sizeof(devices) / sizeof(devices[0]))) {
+        num_devices = (cl_uint)(sizeof(devices) / sizeof(devices[0]));
+      }
+
+      err = clGetDeviceIDs(platforms[p], wanted[w], num_devices, devices, NULL);
+      if (err != CL_SUCCESS || num_devices == 0) {
+        continue;
+      }
+
+      g_platform = platforms[p];
+      g_device = devices[0];
+      break;
     }
-
-    err = clGetDeviceIDs(platforms[p], CL_DEVICE_TYPE_GPU, num_devices, devices, NULL);
-    if (err != CL_SUCCESS || num_devices == 0) {
-      continue;
-    }
-
-    g_platform = platforms[p];
-    g_device = devices[0];
-    break;
   }
 
   if (g_device == NULL) {
@@ -644,7 +674,7 @@ static cl_mem amatrix_opencl_buffer_from_r(SEXP x) {
   cl_mem buffer = NULL;
   cl_int err = CL_SUCCESS;
 
-  amatrix_opencl_copy_r_to_f32(host, REAL(x), n);
+  amatrix_opencl_copy_r_to_f32(host, REAL_RO(x), n);
 
   buffer = clCreateBuffer(g_context, CL_MEM_READ_WRITE, bytes, NULL, &err);
   if (err != CL_SUCCESS || buffer == NULL) {
@@ -729,12 +759,12 @@ static void amatrix_opencl_validate_entry_ready(amatrix_opencl_entry *entry) {
       Rf_error("failed to validate OpenCL deferred factorization (OpenCL error %d)", (int)err);
     }
 
-    clReleaseMemObject(entry->status_buffer);
-    entry->status_buffer = NULL;
-
+    /* Retain failed status until the key is dropped or replaced. */
     if (status_value != 1) {
       Rf_error("OpenCL Cholesky factorization failed validation");
     }
+    clReleaseMemObject(entry->status_buffer);
+    entry->status_buffer = NULL;
   } else if (entry->ready_event != NULL) {
     cl_int err = clWaitForEvents(1, &entry->ready_event);
     if (err != CL_SUCCESS) {
@@ -787,7 +817,7 @@ static cl_mem amatrix_opencl_buffer_from_vector(SEXP x, int *length_out) {
   }
 
   host = (float *)R_alloc(n, sizeof(float));
-  amatrix_opencl_copy_r_to_f32(host, REAL(x), n);
+  amatrix_opencl_copy_r_to_f32(host, REAL_RO(x), n);
 
   buffer = clCreateBuffer(g_context, CL_MEM_READ_WRITE, bytes, NULL, &err);
   if (err != CL_SUCCESS || buffer == NULL) {
@@ -1284,6 +1314,8 @@ static cl_mem amatrix_opencl_identity_buffer(int n) {
 static int amatrix_opencl_run_chol_upper_inplace_event(cl_mem buffer, int n, cl_event *ready_event, cl_mem *status_out) {
   int block_size = amatrix_opencl_chol_block_size();
   cl_mem status_buffer = NULL;
+  /* The nonblocking write can outlive this call. */
+  static const cl_int initial_status = 1;
   cl_int status_value = 1;
   cl_event last_event = NULL;
   int defer_status = ready_event != NULL && status_out != NULL;
@@ -1314,7 +1346,7 @@ static int amatrix_opencl_run_chol_upper_inplace_event(cl_mem buffer, int n, cl_
     }
 
     if (status_buffer == NULL ||
-        clEnqueueWriteBuffer(g_queue, status_buffer, CL_FALSE, 0, sizeof(cl_int), &status_value, 0, NULL, NULL) != CL_SUCCESS) {
+        clEnqueueWriteBuffer(g_queue, status_buffer, CL_FALSE, 0, sizeof(cl_int), &initial_status, 0, NULL, NULL) != CL_SUCCESS) {
       if (defer_status && status_buffer != NULL) {
         clReleaseMemObject(status_buffer);
       }
@@ -1501,11 +1533,11 @@ static int amatrix_opencl_ensure_custom_kernels(void) {
     "}\n"
     "__kernel void ewise_sub(__global const float* a, __global const float* b, const float scalar, const int use_scalar, __global float* out, const int n) {\n"
     "  const int i = (int)get_global_id(0);\n"
-    "  if (i < n) { const float rhs = use_scalar ? scalar : b[i]; out[i] = a[i] - rhs; }\n"
+    "  if (i < n) { const float rhs = use_scalar ? scalar : b[i]; out[i] = use_scalar < 0 ? rhs - a[i] : a[i] - rhs; }\n"
     "}\n"
     "__kernel void ewise_div(__global const float* a, __global const float* b, const float scalar, const int use_scalar, __global float* out, const int n) {\n"
     "  const int i = (int)get_global_id(0);\n"
-    "  if (i < n) { const float rhs = use_scalar ? scalar : b[i]; out[i] = a[i] / rhs; }\n"
+    "  if (i < n) { const float rhs = use_scalar ? scalar : b[i]; out[i] = use_scalar < 0 ? rhs / a[i] : a[i] / rhs; }\n"
     "}\n"
     "__kernel void scalar_mul(__global const float* a, const float scalar, __global float* out, const int n) {\n"
     "  const int i = (int)get_global_id(0);\n"
@@ -1526,6 +1558,21 @@ static int amatrix_opencl_ensure_custom_kernels(void) {
     "  }\n"
     "}\n"
     "#define AMATRIX_REDUCE_WG 64\n"
+    "__kernel void sinkhorn_axis(__global float* a, const int n, const int axis, const float eps) {\n"
+    "  size_t group = get_group_id(0), lid = get_local_id(0);\n"
+    "  size_t start = axis ? group * n : group, step = axis ? 1 : n;\n"
+    "  __local float scratch[AMATRIX_REDUCE_WG];\n"
+    "  float acc = 0.0f;\n"
+    "  for (size_t j = lid; j < n; j += AMATRIX_REDUCE_WG) acc += a[start + j * step];\n"
+    "  scratch[lid] = acc;\n"
+    "  barrier(CLK_LOCAL_MEM_FENCE | CLK_GLOBAL_MEM_FENCE);\n"
+    "  for (int stride = AMATRIX_REDUCE_WG / 2; stride; stride >>= 1) {\n"
+    "    if (lid < stride) scratch[lid] += scratch[lid + stride];\n"
+    "    barrier(CLK_LOCAL_MEM_FENCE);\n"
+    "  }\n"
+    "  float denom = fmax(scratch[0], eps);\n"
+    "  for (size_t j = lid; j < n; j += AMATRIX_REDUCE_WG) a[start + j * step] /= denom;\n"
+    "}\n"
     "__kernel void row_sum(__global const float* a, const int nrow, const int ncol, __global float* out) {\n"
     "  const int row = (int)get_group_id(0);\n"
     "  const int lid = (int)get_local_id(0);\n"
@@ -1879,6 +1926,12 @@ static int amatrix_opencl_run_ewise(cl_mem lhs, cl_mem rhs, float scalar, int us
     return 0;
   }
 
+  /* A negative scalar flag puts the scalar on the left. Zero continues
+   * to designate a second buffer, positive means a scalar on the right. */
+  if (use_scalar && (strcmp(op, "r-") == 0 || strcmp(op, "r/") == 0)) {
+    use_scalar = -1;
+    ++op;
+  }
   if (strcmp(op, "*") == 0) {
     if (use_scalar) {
       kernel = g_scalar_mul_kernel;
@@ -2639,6 +2692,8 @@ static double amatrix_opencl_apply_binary(double lhs, double rhs, const char *op
   if (strcmp(op, "-") == 0) return lhs - rhs;
   if (strcmp(op, "*") == 0) return lhs * rhs;
   if (strcmp(op, "/") == 0) return lhs / rhs;
+  if (strcmp(op, "r-") == 0) return rhs - lhs;
+  if (strcmp(op, "r/") == 0) return rhs / lhs;
   Rf_error("unsupported ewise op '%s'", op);
   return 0.0;
 }
@@ -3060,7 +3115,7 @@ SEXP amatrix_opencl_sparse_store_bridge(SEXP key, SEXP values, SEXP p, SEXP i, S
   key_c = CHAR(asChar(key));
   entry = amatrix_opencl_sparse_entry_from_slots(
     key_c,
-    REAL(values),
+    REAL_RO(values),
     (int)XLENGTH(values),
     INTEGER(p),
     (int)XLENGTH(p),
@@ -3116,7 +3171,7 @@ SEXP amatrix_opencl_spmm_bridge(SEXP values, SEXP p, SEXP i, SEXP dim, SEXP b, S
 
   entry = amatrix_opencl_sparse_entry_from_slots(
     "bridge",
-    REAL(values),
+    REAL_RO(values),
     (int)XLENGTH(values),
     INTEGER(p),
     (int)XLENGTH(p),
@@ -4219,6 +4274,48 @@ SEXP amatrix_opencl_broadcast_ewise_resident_inplace_bridge(SEXP lhs_key, SEXP v
     UNPROTECT(3);
     return R_NilValue;
   }
+}
+
+/* One work group owns an entire row or column. The in-order queue separates
+ * the axes, so no other group reads the values this group overwrites. */
+SEXP amatrix_opencl_sinkhorn_steps_bridge(SEXP key, SEXP count, SEXP floor_r) {
+#ifdef HAVE_CLBLAST
+  int steps = asInteger(count);
+  double eps = asReal(floor_r);
+  if (steps < 1 || steps > 32 || !R_FINITE(eps) || eps < FLT_MIN || eps > FLT_MAX)
+    error("invalid opencl sinkhorn controls");
+  if (!amatrix_opencl_try_init()) return ScalarLogical(FALSE);
+  amatrix_opencl_entry *x = amatrix_opencl_lookup_entry(CHAR(asChar(key)));
+  if (!x->on_device || x->buffer == NULL) return ScalarLogical(FALSE);
+  int n = x->nrow;
+  if (n <= 0 || n != x->ncol)
+    error("opencl sinkhorn requires a non-empty square matrix");
+  if (!amatrix_opencl_ensure_custom_kernels()) return ScalarLogical(FALSE);
+
+  cl_int err = CL_SUCCESS;
+  cl_kernel kernel = clCreateKernel(g_custom_program, "sinkhorn_axis", &err);
+  if (err != CL_SUCCESS || kernel == NULL) return ScalarLogical(FALSE);
+  size_t local = AMATRIX_OPENCL_REDUCE_WG, global = (size_t)n * local;
+  float floor_val = (float)eps;
+  cl_event done = NULL;
+  err = clSetKernelArg(kernel, 0, sizeof(cl_mem), &x->buffer);
+  err |= clSetKernelArg(kernel, 1, sizeof(int), &n);
+  err |= clSetKernelArg(kernel, 3, sizeof(float), &floor_val);
+  for (int phase = 0; err == CL_SUCCESS && phase < 2 * steps; ++phase) {
+    int axis = phase % 2;
+    err = clSetKernelArg(kernel, 2, sizeof(int), &axis);
+    if (err == CL_SUCCESS)
+      err = clEnqueueNDRangeKernel(g_queue, kernel, 1, NULL, &global, &local,
+                                   0, NULL, phase + 1 == 2 * steps ? &done : NULL);
+  }
+  if (err == CL_SUCCESS) err = clWaitForEvents(1, &done);
+  if (done != NULL) clReleaseEvent(done);
+  clReleaseKernel(kernel);
+  if (err != CL_SUCCESS) error("opencl sinkhorn normalization failed (%d)", (int)err);
+  return ScalarLogical(TRUE);
+#else
+  return ScalarLogical(FALSE);
+#endif
 }
 
 SEXP amatrix_opencl_sum_axis_resident_bridge(SEXP x_key, SEXP axis) {

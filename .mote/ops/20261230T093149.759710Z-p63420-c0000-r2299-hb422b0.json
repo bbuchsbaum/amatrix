@@ -1,0 +1,1 @@
+{"actor":"bbuchsbaum","entity":"bd-01MB34D1NQJM9YMW7BY8VT8MAR","kind":"note","note_kind":"progress","op":"20261230T093149.759710Z-p63420-c0000-r2299-hb422b0","text":"Confirmed failing native test on 5ecccdd: the 33rd 2x3 key fails with mlx sparse residency registry is full.","ts":"2026-12-30T09:31:49.759710Z","v":1}

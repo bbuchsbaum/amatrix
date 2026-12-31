@@ -1,6 +1,7 @@
 .amatrix_backend_health_eligible <- function(name) {
-  health <- .amatrix_backend_health_get(name)
-  !identical(health$status, "unhealthy")
+  # A missing record means unprobed. This predicate needs neither the
+  # reporting defaults nor a new health registry just to read that state.
+  !identical(.amatrix_state$backend_health[[name]]$status, "unhealthy")
 }
 
 #' Collect full dispatch information for an aMatrix object
@@ -61,9 +62,54 @@ amatrix_execution_info <- function(
   )
 }
 
+.amatrix_cpu_first <- function(x) {
+  inherits(x, "aMatrix") &&
+    (identical(x@policy, "cpu") || identical(x@preferred_backend, "cpu")) &&
+    !is.null(.amatrix_state$builtin_cpu) &&
+    identical(.amatrix_state$builtin_cpu, .amatrix_state$backends$cpu) &&
+    .amatrix_backend_health_eligible("cpu")
+}
+
+# MLX accelerates dense products, while Metal has a native sparse kernel.
+# Delay discovery of the latter until both the shape and the opt-in match.
+.amatrix_auto_metal_spmm <- function(x, y, op, reverse) {
+  limits <- .amatrix_state$auto_spmm
+  # For a dense left operand the result or both operands may need an
+  # additional device transpose. Only a wider block pays for that work.
+  min_width <- if (reverse && length(limits) >= 3L) limits[["right_width"]] else limits[["width"]]
+  if (is.null(limits) || !inherits(x, "adgCMatrix") ||
+      !isTRUE(x@finalizer_env$auto_spmm) || length(x@x) < limits[["nnz"]] ||
+      !identical(x@preferred_backend, "mlx") || !identical(x@policy, "auto") ||
+      !identical(x@precision, "fast") || !identical(amatrix_default_policy(), "auto") ||
+      !(inherits(y, "dgeMatrix") || inherits(y, "aTransposeView") ||
+        (is.matrix(y) && is.numeric(y))) ||
+      .amatrix_rhs_width(y, op) < min_width ||
+      (if (op == "tcrossprod") ncol(y) else nrow(y)) !=
+        (if (op == "crossprod") nrow(x) else ncol(x)) ||
+      !is.null(getOption("amatrix.mlx.spmm_min_nnz")) ||
+      !.amatrix_optional_backends_enabled() || isTRUE(getOption("amatrix.disable_metal")) ||
+      identical(Sys.getenv("AMATRIX_METAL_PROBE_GPU"), "0")) return(FALSE)
+
+  if (inherits(y, "aTransposeView")) y <- y@source
+  if (inherits(y, "aMatrix")) {
+    resident <- .amatrix_live_resident_backend(y)
+    if (!is.null(resident) && !identical(resident, "metal")) return(FALSE)
+  }
+  backend <- tryCatch(.amatrix_get_backend("metal"), error = function(e) NULL)
+  if (is.null(backend) || !.amatrix_backend_health_eligible("metal")) return(FALSE)
+  if (.amatrix_backend_available_safe(backend)) return(TRUE)
+  if (!isNamespaceLoaded("amatrix.metal")) return(FALSE)
+  .amatrix_contained_gpu_probe("metal", list(
+    package = "amatrix.metal", probe_env = "AMATRIX_METAL_PROBE_GPU",
+    available_bridge = "amatrix_metal_native_available_bridge", native_probe = TRUE
+  ))
+}
+
 .amatrix_backend_for <- function(x, op, y = NULL) {
   resident_backend <- .amatrix_live_resident_backend(x)
   if (!is.null(resident_backend)) {
+    if (op %in% c("rowSums", "colSums") && .Call(am_cached_margin, .amatrix_state, x))
+      return(list(name = "cpu", backend = .amatrix_state$builtin_cpu))
     backend <- tryCatch(.amatrix_get_backend(resident_backend), error = function(e) NULL)
     if (!is.null(backend) &&
         isTRUE(.amatrix_backend_health_eligible(resident_backend)) &&
@@ -74,10 +120,14 @@ amatrix_execution_info <- function(
     }
   }
 
-  plan <- amatrix_backend_plan(x, op, y = y)
-  chosen <- plan$candidates[[match(TRUE, vapply(plan$candidates, function(candidate) isTRUE(candidate$chosen), logical(1)))]]
+  # The built-in CPU accepts every operation and precision and has no
+  # calibration threshold. When first in line it wins without constructing
+  # diagnostic records or probing lower-priority optional backends.
+  if (is.null(resident_backend) && .amatrix_cpu_first(x)) {
+    return(list(name = "cpu", backend = .amatrix_state$builtin_cpu))
+  }
 
-  list(name = chosen$name, backend = .amatrix_get_backend(chosen$name))
+  .amatrix_plan(x, op, y, report = FALSE, pinned_backend = resident_backend)
 }
 
 #' Compute the dispatch plan for a single operation
@@ -87,10 +137,12 @@ amatrix_execution_info <- function(
 #' candidate was accepted or rejected. The plan respects GPU residency,
 #' precision compatibility, and calibration thresholds.
 #'
-#' @param x An \code{aMatrix} object.
+#' @param x An \code{aMatrix} object. For matrix multiplication and binary
+#'   cross-products one operand may be an ordinary numeric matrix,
+#'   \code{dgeMatrix} or \code{dgCMatrix}.
 #' @param op Character string naming the operation, e.g.
 #'   \code{"matmul"}, \code{"crossprod"}, \code{"svd"}.
-#' @param y Right-hand-side \code{aMatrix} or \code{NULL}. Used for
+#' @param y Right-hand-side matrix or \code{NULL}. Used for
 #'   binary operations such as \code{"matmul"} to check compatibility
 #'   and calibration workload.
 #'
@@ -120,79 +172,115 @@ amatrix_execution_info <- function(
 #'   \code{\link{amatrix_execution_info}}
 #' @export
 amatrix_backend_plan <- function(x, op, y = NULL) {
-  pinned_backend <- .amatrix_live_resident_backend(x)
-  preferred <- .amatrix_backend_preference(x, op = op)
-  candidates <- vector("list", length(preferred))
+  .amatrix_plan(x, op, y, report = TRUE)
+}
+
+# Dispatch and the public explanation share the eligibility checks. During
+# execution stop at the first match, without probing lower-priority drivers
+# or building per-driver diagnostic records.
+.amatrix_plan <- function(x, op, y, report,
+                          pinned_backend = .amatrix_live_resident_backend(x)) {
+  requested <- op
+  # Match the mixed S4 methods before determining orientation. Only a
+  # wrapped operand carries a policy and an identity in the registry.
+  if (!is.null(y) && op %in% c("matmul", "crossprod", "tcrossprod")) {
+    if (!inherits(x, "aMatrix") && inherits(y, c("adgeMatrix", "adgCMatrix")) &&
+        (inherits(x, c("dgeMatrix", "dgCMatrix")) || (is.matrix(x) && is.numeric(x)))) {
+      x <- .amatrix_wrap_for_rhs(x, y, "row")
+      pinned_backend <- .amatrix_live_resident_backend(x)
+    } else if (inherits(x, "adgeMatrix") && .amatrix_plain_csc(y)) {
+      y <- .amatrix_wrap_for_rhs(y, x, "row")
+    }
+  }
+  reverse <- inherits(y, "adgCMatrix") && inherits(x, "adgeMatrix") &&
+    isTRUE(y@finalizer_env$auto_spmm) && op %in% c("matmul", "crossprod", "tcrossprod") &&
+    identical(x@precision, y@precision) && identical(x@policy, y@policy) &&
+    identical(x@preferred_backend, y@preferred_backend)
+  if (reverse) {
+    # Inspect the same sparse operand and dimensions as the lowered
+    # product. (D S)' = S' D', (D' S)' = S' D and (D S')' = S D'.
+    dense <- x
+    x <- y
+    pinned_backend <- .amatrix_live_resident_backend(x)
+    y <- if (op == "matmul") t(dense) else dense
+    if (op == "matmul") op <- "crossprod"
+  }
+  preferred <- .amatrix_backend_preference(x, op = op, pinned_backend = pinned_backend)
+  if (is.null(pinned_backend) && op %in% c("matmul", "crossprod", "tcrossprod") &&
+      .amatrix_auto_metal_spmm(x, y, op, reverse)) {
+    preferred <- unique(c(setdiff(preferred, "cpu"), "metal", "cpu"))
+  }
+  sparse_pair <- inherits(x, "adgCMatrix") && inherits(y, "sparseMatrix") &&
+    op %in% c("matmul", "crossprod", "tcrossprod")
+  if (report) candidates <- vector("list", length(preferred))
   found <- FALSE
 
   for (idx in seq_along(preferred)) {
     candidate_name <- preferred[[idx]]
-    backend <- tryCatch(.amatrix_get_backend(candidate_name), error = function(e) NULL)
-    entry <- list(
-      name = candidate_name,
-      registered = !is.null(backend),
-      capabilities = character(),
-      features = character(),
-      precision_modes = character(),
-      health = "unprobed",
-      health_reason = NA_character_,
-      health_eligible = TRUE,
-      available = FALSE,
-      precision_compatible = FALSE,
-      resident_active = FALSE,
-      supported_cold = FALSE,
-      supported_resident = FALSE,
-      calibration_ok = TRUE,
-      supported = FALSE,
-      chosen_path = NA_character_,
-      chosen = FALSE
-    )
-
-    if (entry$registered) {
-      health <- .amatrix_backend_health_get(candidate_name)
-      entry$capabilities <- unique(backend$capabilities())
-      entry$features <- unique(backend$features())
-      entry$precision_modes <- unique(backend$precision_modes())
-      entry$health <- health$status
-      entry$health_reason <- health$reason %||% NA_character_
-      entry$health_eligible <- .amatrix_backend_health_eligible(candidate_name)
-      entry$available <- .amatrix_backend_available_safe(backend)
-      entry$precision_compatible <- x@precision %in% entry$precision_modes
-      if (entry$available && entry$precision_compatible && entry$health_eligible) {
-        entry$supported_cold <- isTRUE(backend$supports(op = op, x = x, y = y))
-        entry$resident_active <- .amatrix_object_is_resident(x, candidate_name)
-        entry$supported_resident <- (
-          entry$resident_active &&
-            .amatrix_backend_residency_capable(backend) &&
-            .amatrix_backend_supports_resident_op(backend, op, x = x, y = y)
-        )
-        # Calibration gates the cold path only. Resident path is always ok
-        # because the upload cost has already been paid.
-        entry$calibration_ok <- (
-          entry$supported_resident ||
-          .amatrix_calibration_ok(x, op, candidate_name, y = y)
-        )
-        entry$supported <- isTRUE(
-          (entry$supported_cold || entry$supported_resident) && entry$calibration_ok
-        )
-        if (entry$supported) {
-          entry$chosen_path <- if (isTRUE(entry$supported_resident)) "resident" else "cold"
-        }
+    backend <- .amatrix_state$backends[[candidate_name]]
+    if (is.null(backend)) {
+      backend <- tryCatch(.amatrix_get_backend(candidate_name), error = function(e) NULL)
+    }
+    registered <- !is.null(backend)
+    eligible <- calibration_ok <- TRUE
+    available <- compatible <- active <- cold <- resident <- supported <- FALSE
+    if (report) {
+      capabilities <- features <- modes <- character()
+      health <- NULL
+    }
+    if (registered) {
+      if (report) {
+        health <- .amatrix_backend_health_get(candidate_name)
+        capabilities <- unique(backend$capabilities())
+      }
+      if (report || sparse_pair) features <- unique(backend$features())
+      modes <- backend$precision_modes()
+      eligible <- .amatrix_backend_health_eligible(candidate_name)
+      available <- .amatrix_backend_available_safe(backend)
+      compatible <- x@precision %in% modes
+      if (available && compatible && eligible) {
+        # SpMM denotes sparse-by-dense multiplication. Keep sparse pairs
+        # on the compressed CPU path when that is the driver's interface.
+        dense_rhs_only <- sparse_pair && candidate_name != "cpu" &&
+          "sparse_spmm" %in% features
+        cold <- !dense_rhs_only && isTRUE(backend$supports(op = op, x = x, y = y))
+        active <- identical(pinned_backend, candidate_name)
+        resident <- active && .amatrix_backend_supports_resident_op(backend, op, x = x, y = y)
+        # A resident handle has paid for the upload, but a current host
+        # copy can still save a kernel launch and synchronous vector read.
+        cached <- active && op %in% c("rowSums", "colSums") &&
+          .Call(am_cached_margin, .amatrix_state, x)
+        calibration_ok <- !cached && (resident || .amatrix_calibration_ok(x, op, candidate_name, y = y))
+        supported <- isTRUE((cold || resident) && calibration_ok)
       }
     }
-
-    if (!found &&
-        entry$registered &&
-        entry$available &&
-        entry$precision_compatible &&
-        entry$health_eligible &&
-        entry$supported) {
-      entry$chosen <- TRUE
-      found <- TRUE
+    if (!report) {
+      if (supported) return(list(name = candidate_name, backend = backend))
+      next
     }
-
-    candidates[[idx]] <- entry
+    candidates[[idx]] <- list(
+      name = candidate_name,
+      registered = registered,
+      capabilities = capabilities,
+      features = features,
+      precision_modes = unique(modes),
+      health = health$status %||% "unprobed",
+      health_reason = health$reason %||% NA_character_,
+      health_eligible = eligible,
+      available = available,
+      precision_compatible = compatible,
+      resident_active = active,
+      supported_cold = cold,
+      supported_resident = resident,
+      calibration_ok = calibration_ok,
+      supported = supported,
+      chosen_path = if (resident) "resident" else if (supported) "cold" else NA_character_,
+      chosen = !found && supported
+    )
+    found <- found || supported
   }
+
+  if (!report) return(list(name = "cpu", backend = .amatrix_get_backend("cpu")))
 
   if (!found) {
     cpu_idx <- match("cpu", vapply(candidates, `[[`, character(1), "name"))
@@ -239,7 +327,7 @@ amatrix_backend_plan <- function(x, op, y = NULL) {
   chosen_idx <- match(TRUE, vapply(candidates, function(candidate) isTRUE(candidate$chosen), logical(1)))
 
   list(
-    op = op,
+    op = requested,
     pinned_backend = pinned_backend,
     preferred = preferred,
     requested_precision = x@precision,
@@ -418,7 +506,21 @@ amatrix_dispatch_op <- function(x, op, method = op, y = NULL, args = list(), fal
   if (!is.null(resident_backend_name)) {
     backend <- .amatrix_get_backend(resident_backend_name)
     resident_op_name <- paste0(method, "_resident")
-    if (is.function(backend[[resident_op_name]]) &&
+    # This generic branch calls the kernel as f(x_key, out_key), so it is only
+    # valid for unary resident ops with exactly that signature. Binary kernels
+    # such as matmul_resident(x_key, y_key, out_key) have their own callers;
+    # invoking them here raised an argument error that was then mistaken for a
+    # backend fault.
+    resident_fn <- backend[[resident_op_name]]
+    # An invocation with just two keys must never discard user arguments
+    # such as pivot = TRUE in chol().
+    unary_key_form <- is.function(resident_fn) && is.null(y) && !length(args) && local({
+      fm <- formals(resident_fn)
+      nm <- names(fm)
+      length(nm) >= 2L && identical(nm[[2L]], "out_key") &&
+        all(vapply(fm[-(1:2)], function(d) !(is.symbol(d) && !nzchar(as.character(d))), logical(1)))
+    })
+    if (unary_key_form &&
         .amatrix_backend_supports_resident_op(backend, method, x = x, y = y)) {
       lhs <- .amatrix_prepare_resident_arg(x, resident_backend_name)
       if (!is.null(lhs)) {

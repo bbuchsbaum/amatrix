@@ -1,0 +1,1 @@
+{"actor":"bbuchsbaum","entity":"bd-01MB063KC5T0M6MJ10HJJ4EJSH","kind":"create","op":"20261229T055924.805856Z-p91114-c0000-rf9ba-h1b8068","set":{"priority":1,"status":"open","title":"Reduce qr() and qr.R() call overhead on ordinary Matrix factors"},"ts":"2026-12-29T05:59:24.805856Z","v":1}

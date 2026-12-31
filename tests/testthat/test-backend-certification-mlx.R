@@ -6,21 +6,6 @@
 # R version / platform: captured by the child process sessionInfo()
 # Issues: amatrix-x3c.2, amatrix-goq.2
 
-.mlx_certification_repo_dir <- function() {
-  candidates <- unique(c(
-    tryCatch(getNamespaceInfo(asNamespace("amatrix"), "path"), error = function(e) NULL),
-    getwd(),
-    file.path(getwd(), ".."),
-    file.path(getwd(), "..", "..")
-  ))
-  candidates <- Filter(Negate(is.null), candidates)
-  matches <- candidates[file.exists(file.path(candidates, "DESCRIPTION"))]
-  if (length(matches) == 0L) {
-    return(NULL)
-  }
-  normalizePath(matches[[1L]], winslash = "/", mustWork = TRUE)
-}
-
 test_that("MLX beta certification: safe auto startup and claimed fast paths", {
   skip_on_cran()
   skip_if_not_installed("callr")
@@ -31,7 +16,7 @@ test_that("MLX beta certification: safe auto startup and claimed fast paths", {
     "mlx backend not available"
   )
 
-  repo_dir <- .mlx_certification_repo_dir()
+  repo_dir <- .amatrix_source_tree_dir()
   skip_if(is.null(repo_dir), "source tree not reachable (installed-pkg context)")
 
   result <- callr::r(
@@ -52,6 +37,12 @@ test_that("MLX beta certification: safe auto startup and claimed fast paths", {
       y_host <- matrix(rnorm(n * n), n, n)
       x <- adgeMatrix(x_host, mode = "fast")
       y <- adgeMatrix(y_host, mode = "fast")
+      # Verify the default cold policy separately from certification of
+      # the actual GPU kernels. On Accelerate these sizes route to CPU.
+      default_plan <- amatrix_backend_plan(x, "matmul", y = y)
+      optimized <- identical(amatrix:::.amatrix_host_blas_class(), "optimized")
+      uncalibrated <- is.null(amatrix_calibration_info())
+      options(amatrix.uncalibrated_min_elements = 0)
       matmul_plan <- amatrix_backend_plan(x, "matmul", y = y)
 
       amatrix_fallback_log_reset()
@@ -65,8 +56,8 @@ test_that("MLX beta certification: safe auto startup and claimed fast paths", {
       chol_plan <- amatrix_backend_plan(spd_x, "chol")
 
       amatrix_fallback_log_reset()
-      fac <- chol_factor(spd_x)
-      sol <- chol_solve(fac, rhs)
+      fac <- am_chol_factor(spd_x)
+      sol <- am_chol_solve(fac, rhs)
       chol_log <- amatrix_fallback_log()
       ref_sol <- solve(spd, rhs)
 
@@ -78,6 +69,9 @@ test_that("MLX beta certification: safe auto startup and claimed fast paths", {
         status_after = status_after,
         fast_preferred_backend = x@preferred_backend,
         fast_precision = x@precision,
+        default_chosen = default_plan$chosen,
+        optimized = optimized,
+        uncalibrated = uncalibrated,
         matmul_chosen = matmul_plan$chosen,
         matmul_rel = rel_frob(matmul, x_host %*% y_host),
         matmul_fallback_rows = nrow(matmul_log),
@@ -98,6 +92,9 @@ test_that("MLX beta certification: safe auto startup and claimed fast paths", {
   expect_identical(result$fast_preferred_backend, "mlx")
   expect_identical(result$fast_precision, "fast")
 
+  if (result$uncalibrated) {
+    expect_identical(result$default_chosen, if (result$optimized) "cpu" else "mlx")
+  }
   expect_identical(result$matmul_chosen, "mlx")
   expect_lt(result$matmul_rel, 1e-4)
   expect_identical(result$matmul_fallback_rows, 0L)

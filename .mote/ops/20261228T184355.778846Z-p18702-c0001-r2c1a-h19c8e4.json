@@ -1,0 +1,1 @@
+{"actor":"bbuchsbaum","entity":"bd-01MAW27CGJS0Q7NZQ954ACRP48","kind":"note","note_kind":"progress","op":"20261228T184355.778846Z-p18702-c0001-r2c1a-h19c8e4","text":"Benchmark rerun on 68e54de with native state guards and compact host storage. Separate recognition of CPU/GPU and full-host/raw-slot readers.","ts":"2026-12-28T18:43:55.778846Z","v":1}

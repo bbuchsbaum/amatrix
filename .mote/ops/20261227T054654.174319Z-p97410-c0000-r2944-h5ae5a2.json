@@ -1,0 +1,1 @@
+{"actor":"bbuchsbaum","entity":"bd-01MAV087ZNMX53FCVW0VBSB3BE","kind":"reserve_open","mode":"exclusive","op":"20261227T054654.174319Z-p97410-c0000-r2944-h5ae5a2","paths":["R/dispatch-hardening.R","src/init.c","src/dense_gram.c"],"reservation_id":"rv-01MAV0K8AYWKF47EYDF37PTQ31","ts":"2026-12-27T05:46:54.174319Z","ttl_s":3600,"v":2}

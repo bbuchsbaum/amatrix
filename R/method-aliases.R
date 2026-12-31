@@ -72,6 +72,7 @@
 #'   crossprod,matrix,adgeMatrix-method
 #'   crossprod,numeric,adgCMatrix-method
 #'   crossprod,numeric,adgeMatrix-method
+#'   determinant,KronMatrix,ANY-method
 #'   determinant,adgeMatrix,logical-method
 #'   determinant,adgeMatrix,missing-method
 #'   diag,adgCMatrix-method
@@ -101,8 +102,11 @@
 #'   crossprod,aTransposeView,ANY-method
 #'   crossprod,aTransposeView,missing-method
 #'   crossprod,adgCMatrix,vector-method
+#'   crossprod,adgeMatrix,adgCMatrix-method
+#'   crossprod,adgeMatrix,adgeMatrix-method
 #'   crossprod,adgeMatrix,CsparseMatrix-method
 #'   crossprod,adgeMatrix,denseMatrix-method
+#'   crossprod,adgeMatrix,dgeMatrix-method
 #'   crossprod,adgeMatrix,matrix-method
 #'   crossprod,adgeMatrix,vector-method
 #'   diag,aTransposeView-method
@@ -125,14 +129,27 @@
 #'   tcrossprod,aTransposeView,ANY-method
 #'   tcrossprod,aTransposeView,missing-method
 #'   tcrossprod,adgCMatrix,vector-method
+#'   tcrossprod,adgeMatrix,adgCMatrix-method
+#'   tcrossprod,adgeMatrix,adgeMatrix-method
 #'   tcrossprod,adgeMatrix,CsparseMatrix-method
 #'   tcrossprod,adgeMatrix,denseMatrix-method
+#'   tcrossprod,adgeMatrix,dgeMatrix-method
 #'   tcrossprod,adgeMatrix,matrix-method
 #'   tcrossprod,adgeMatrix,vector-method
 #'   dim<-,adgCMatrix-method
 #'   dim<-,adgeMatrix-method
 #'   isSymmetric,adgCMatrix-method
 #'   isSymmetric,adgeMatrix-method
+#'   Summary,adgeMatrix-method
+#'   anyNA,adgeMatrix-method
+#'   as.integer,adgeMatrix-method
+#'   as.logical,adgeMatrix-method
+#'   is.na,adgeMatrix-method
+#'   is.nan,adgeMatrix-method
+#'   is.finite,adgeMatrix-method
+#'   is.infinite,adgeMatrix-method
+#'   nnzero,adgeMatrix-method
+#'   rep,adgeMatrix-method
 #'   mean,aTransposeView-method
 #'   mean,adgCMatrix-method
 #'   mean,adgeMatrix-method
@@ -154,6 +171,7 @@
 #'   qr,adgeMatrix-method
 #'   qr.Q,amQR-method
 #'   qr.R,amQR-method
+#'   qr.X,amQR-method
 #'   qr.coef,amQR,ANY-method
 #'   qr.fitted,amQR,ANY-method
 #'   qr.qty,amQR,ANY-method
@@ -270,9 +288,94 @@ setMethod("zapsmall", signature(x = "adgCMatrix"), .amatrix_zapsmall_method)
 # library(amatrix) got base behaviour: mean(A) returned NA with a warning and
 # which(A > 2) / isSymmetric(A) failed.
 
+# A resident handle can change the device copy without changing x@x.
+# Only use the slots while they are current and the plain class still
+# dispatches to Matrix. Leave other calls to its installed methods.
+setMethod("Summary", "adgeMatrix", function(x, ..., na.rm = FALSE) {
+  if (missing(...)) {
+    value <- .Call(am_dense_summary, x, .Generic, na.rm)
+    if (!is.null(value)) return(value)
+  }
+  callGeneric(amatrix_materialize_host(x), ..., na.rm = na.rm)
+})
+
+setMethod("anyNA", "adgeMatrix", function(x, recursive = FALSE) {
+  if (missing(recursive)) {
+    data <- .Call(am_summary_data, x, quote(anyNA))
+    if (!is.null(data)) return(anyNA(data))
+    return(anyNA(amatrix_materialize_host(x)))
+  }
+  anyNA(amatrix_materialize_host(x), recursive = recursive)
+})
+
+.amatrix_dense_mask <- function(x, name, test) {
+  mask <- .amatrix_state$nge_prototype
+  if (!is.null(mask)) {
+    data <- .Call(am_summary_data, x, name)
+    if (!is.null(data)) {
+      attr(mask, "x") <- test(data)
+      attr(mask, "Dim") <- x@Dim
+      attr(mask, "Dimnames") <- x@Dimnames
+      return(mask)
+    }
+  }
+  test(amatrix_materialize_host(x))
+}
+
+setMethod("is.na", "adgeMatrix", function(x) .amatrix_dense_mask(x, quote(is.na), is.na))
+setMethod("is.nan", "adgeMatrix", function(x) .amatrix_dense_mask(x, quote(is.nan), is.nan))
+setMethod("is.finite", "adgeMatrix", function(x) .amatrix_dense_mask(x, quote(is.finite), is.finite))
+setMethod("is.infinite", "adgeMatrix", function(x) .amatrix_dense_mask(x, quote(is.infinite), is.infinite))
+
+setMethod("nnzero", "adgeMatrix", function(x, na.counted = NA) {
+  if (missing(na.counted)) {
+    value <- .Call(am_dense_summary, x, quote(nnzero), NULL)
+    if (!is.null(value)) return(value)
+    return(Matrix::nnzero(amatrix_materialize_host(x)))
+  }
+  Matrix::nnzero(amatrix_materialize_host(x), na.counted)
+})
+
+setMethod("as.integer", "adgeMatrix", function(x, ...) {
+  if (nargs() == 1L) {
+    value <- .Call(am_dense_summary, x, quote(as.integer), NULL)
+    if (!is.null(value)) return(value)
+  }
+  as.integer(amatrix_materialize_host(x), ...)
+})
+
+setMethod("as.logical", "adgeMatrix", function(x, ...) {
+  if (nargs() == 1L) {
+    value <- .Call(am_dense_summary, x, quote(as.logical), NULL)
+    if (!is.null(value)) return(value)
+  }
+  as.logical(amatrix_materialize_host(x), ...)
+})
+
+setMethod("rep", "adgeMatrix", function(x, ...) {
+  data <- .Call(am_repeat_input, x)
+  if (is.double(data)) return(rep(data, ...))
+  if (is.null(data)) return(rep(amatrix_materialize_host(x), ...))
+  data <- x@x
+  if (nargs() == 2L && is.null(...names()) && !missing(..1)) {
+    value <- .Call(am_dense_repeat, x, data, ..1)
+    if (!is.null(value)) return(value)
+  }
+  rep(data, ...)
+})
+
 #' @noRd
 setMethod("mean", "adgeMatrix", function(x, ...) {
-  base::mean(amatrix_materialize_dense(x)@x, ...)
+  data <- .Call(am_summary_data, x, quote(mean))
+  if (is.null(data)) return(Matrix::mean(amatrix_materialize_host(x), ...))
+  if (nargs() == 1L) {
+    value <- .Call(am_dense_mean, x, data, FALSE)
+    if (!is.null(value)) return(value)
+  } else if (nargs() == 2L && !missing(..1) && identical(...names(), "na.rm")) {
+    value <- .Call(am_dense_mean, x, data, ..1)
+    if (!is.null(value)) return(value)
+  }
+  mean.default(data, ...)
 })
 
 #' @noRd

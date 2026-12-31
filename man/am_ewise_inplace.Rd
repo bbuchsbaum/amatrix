@@ -9,8 +9,8 @@ am_ewise_inplace(h, rhs, op)
 \arguments{
 \item{h}{A \code{resident_handle}.}
 
-\item{rhs}{A length-1 numeric scalar, or a \code{resident_handle}
-with identical dimensions to \code{h}.}
+\item{rhs}{A length-1 numeric scalar, or an active \code{resident_handle}
+on the same backend with identical dimensions to \code{h}.}
 
 \item{op}{Character string. Arithmetic operator: \code{"+"}, \code{"-"},
 \code{"*"}, or \code{"/"}.}

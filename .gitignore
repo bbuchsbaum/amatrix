@@ -58,3 +58,10 @@ amatrix.models_*.tar.gz
 Rplots.pdf
 /docs/
 amatrix.demo_*.tar.gz
+
+# Local Mote replica state
+.mote/authority/
+.mote/local/
+# MLX downloaded and unpacked by the backend's configure script
+backends/amatrix.mlx/inst/mlx/
+backends/amatrix.mlx/src/mlx-build/

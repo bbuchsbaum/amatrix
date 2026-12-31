@@ -1,0 +1,1 @@
+{"actor":"bbuchsbaum","entity":"bd-01MAZ3A92YWEJKQMQBDRMNWBQX","kind":"note","note_kind":"progress","op":"20261228T195140.961539Z-p24271-c0002-r458e-h583c34","text":"Existing seven-version coverage passes. Extending to all 21 archived or current releases with local R 4.3.2 and 4.5.1 and adding the R 4.4 series to hosted CI.","ts":"2026-12-28T19:51:40.961539Z","v":1}

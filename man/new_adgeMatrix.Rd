@@ -9,7 +9,8 @@ new_adgeMatrix(
   preferred_backend = .amatrix_default_preferred_backend(policy, precision),
   policy = amatrix_default_policy(),
   precision = amatrix_default_precision(),
-  src_id = ""
+  src_id = "",
+  automatic = missing(preferred_backend)
 )
 }
 \arguments{
@@ -27,6 +28,8 @@ backend. Defaults to \code{"cpu"}.}
 
 \item{src_id}{String recording the source object identifier.
 Pass \code{""} (default) for new objects.}
+
+\item{automatic}{Whether the user left backend selection to amatrix.}
 }
 \value{
 An \code{adgeMatrix} object with the same data as \code{x}.

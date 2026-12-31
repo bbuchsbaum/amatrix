@@ -107,37 +107,115 @@ head(rep$calibration)
 - **> 2.0** means there's a significant cold-start cost — typically the
   first upload of the matrix to the backend, or the first call pulling in a
   JIT-compiled kernel. The warm runs are fast; the cold run is not.
-- For ops like `many_lm`, the ratio is close to 10× because the cache stores
+- For ops like `am_many_lm`, the ratio is close to 10× because the cache stores
   the QR factorization on the first call and reuses it on subsequent calls.
 
 ## When the GPU wins
 
-From smallest to largest, here's what actually happens when you call an op
-on an `adgeMatrix`:
+The honest answer depends first on **which BLAS your R is linked to**. The
+recorded history in the source repository (`tools/benchmark-history.csv`, one
+Apple Silicon machine) contains two regimes. Between 2 July and 24 July 2026
+the CPU timings on that machine became roughly 100 times faster while the MLX
+timings barely moved, which is the signature of R being switched from its
+reference BLAS to an optimized one. The history did not record the BLAS at
+the time, so this is an inference; the harness now records it, and a run on
+12 November 2026 confirmed the machine is linked to Accelerate
+(`libBLAS.dylib`) with timings matching the later regime.
 
-1. **Small matrices (roughly < 1000 elements).** Upload latency alone dwarfs
-   the compute. The dispatcher routes to CPU. A 32×32 matmul on MLX is
-   slower than on base BLAS, every time.
+| 4096 x 1024, warm | CPU before | CPU after | MLX | MLX vs before | MLX vs after |
+|---|---:|---:|---:|---:|---:|
+| `matmul` | 1230 ms | 21.5 ms | 14 to 22 ms | about 56x | 1.5x |
+| `crossprod` | 2360 ms | 12.7 ms | 6 to 9 ms | about 260x | 2.0x |
+| `chol` | 164 ms | 6.0 ms | 21 to 24 ms | about 7x | 0.3x |
+| `svd` | 9040 ms | 364 ms | 690 to 710 ms | about 13x | 0.5x |
 
-2. **Medium matrices (10³–10⁵ elements).** Depends on the op. Dense matmul
-   and factorizations start winning on the GPU around 512×512. Per-row
-   reductions (`rowSums`, `colSums`) may still be CPU-bound because they're
-   memory-bound, not compute-bound.
+So:
 
-3. **Large matrices (> 10⁵ elements, dense).** The GPU wins decisively for
-   `%*%`, `crossprod`, `chol`, `svd`, `qr`. Factor caching (`chol_factor`,
-   `svd_factor`) amplifies this: the first call pays the upload + factorize
-   cost, subsequent calls reuse the cached factor at memory speed.
+- **Against R's reference BLAS** (the default for the CRAN builds of R on
+  macOS and Windows), an accelerator backend is one to two orders of
+  magnitude faster for dense products and several times faster for
+  factorizations.
+- **Against an optimized BLAS** (Accelerate, OpenBLAS, MKL), the gain for a
+  single dense product is modest and dense factorizations are slower.
+  Switching BLAS gets most of the same benefit for these operations.
 
-4. **Very large matrices (memory-pressure regime, 4K×4K+).** The baseline
-   tracks these explicitly because cache effects dominate. The CPU's
-   speedup-vs-GPU ratio gets worse as n grows.
+Check yours with `extSoftVersion()[["BLAS"]]` and `La_library()`.
 
-5. **Iterative algorithms** (`rsvd`, `block_lanczos`, `sinkhorn`,
-   `irlba`). These do many sequential kernel invocations on resident data.
-   If the input is already GPU-resident, they amortize the upload cost
-   across hundreds of kernel launches. If the input is cold every time,
-   you're paying for upload over and over.
+The fuller table below is the 24 July snapshot, i.e. the optimized-BLAS
+regime: warm speed-up over the CPU backend, bold at 1.2x or more.
+
+| Operation | Size | CPU (ms) | MLX | OpenCL |
+|---|---|---:|---:|---:|
+| `block_lanczos` | 1024 x 128 | 27.5 | **1.6x** | **1.3x** |
+| `block_lanczos` | 4096 x 128 | 107 | **2.3x** | **2.7x** |
+| `chol` | 1024 x 128 | 1.06 | 1.0x | 0.8x |
+| `chol` | 4096 x 1024 | 6.02 | 0.3x | 0.1x |
+| `covariance` | 1024 x 128 | 3.19 | **1.5x** | 0.8x |
+| `covariance` | 4096 x 1024 | 49.4 | **2.1x** | 1.1x |
+| `crossprod` | 1024 x 128 | 0.937 | 0.5x | 0.3x |
+| `crossprod` | 4096 x 1024 | 12.7 | **2.0x** | 0.8x |
+| `dist` | 1024 x 128 | 3.55 | 0.8x | 0.5x |
+| `dist` | 4096 x 1024 | 6.23 | 0.8x | 0.7x |
+| `eigen_sym` | 1024 x 128 | 1.56 | 1.2x | 1.0x |
+| `eigen_sym` | 4096 x 1024 | 127 | **1.9x** | 1.0x |
+| `many_lm` | 1024 x 128 | 1.28 | 0.7x | 1.0x |
+| `many_lm` | 4096 x 1024 | 17.5 | **1.5x** | 1.0x |
+| `matmul` | 1024 x 128 | 0.997 | 0.5x | 0.3x |
+| `matmul` | 4096 x 1024 | 21.5 | **1.5x** | 1.0x |
+| `rsvd` | 1024 x 128 | 2.62 | 0.2x | 0.3x |
+| `rsvd` | 4096 x 1024 | 19.1 | 0.5x | 0.7x |
+| `sinkhorn` | 1024 x 128 | 46 | **1.5x** | **4.8x** |
+| `sinkhorn` | 4096 x 1024 | 1090 | **13.2x** | **21.1x** |
+| `solve_rhs` | 1024 x 128 | 1.46 | **1.3x** | 0.6x |
+| `solve_rhs` | 4096 x 1024 | 12.1 | 0.9x | 0.3x |
+| `svd` | 1024 x 128 | 7.38 | 0.4x | 1.0x |
+| `svd` | 4096 x 1024 | 364 | 0.5x | 1.0x |
+| `svd_factor_subspace` | 1024 x 128 | 15.6 | 1.0x | 0.9x |
+| `svd_factor_subspace` | 4096 x 128 | 51.1 | **1.8x** | **1.6x** |
+
+What survives a fast CPU BLAS:
+
+- **Iterative, resident workloads.** Sinkhorn scaling reaches 13x (MLX) and
+  21x (OpenCL) at the largest size, and block Lanczos and the subspace SVD
+  gain 2x to 3x. These keep their data on the device across many kernel
+  launches.
+- **The largest dense products**, at 1.5x to 2x on MLX.
+
+What does not: dense factorizations, and anything small. Below about
+1024 x 128 nearly every operation is slower on a backend.
+
+When no calibration has been run, amatrix therefore keeps two kinds of cold
+work on the CPU for the accelerator backends: matrices with fewer than 32768
+elements, and element-wise operations and row/column reductions on data that
+is not already on a device (they are memory-bound, so a round trip cannot
+win). When R is linked to an optimized BLAS the rule is stricter, following
+the table above: cold products and solves need at least about two million
+elements, and cold `chol` and `svd` stay on the CPU. Data that is already resident stays on the device. Run
+`amatrix_calibrate()` to replace this rule with thresholds measured on your
+machine, or set `options(amatrix.uncalibrated_min_elements = 0)` to switch it
+off.
+
+```{r eval = FALSE}
+# Thresholds used for routing on this machine
+amatrix_calibrate()
+amatrix_calibration_info()$thresholds
+
+# The full table, from a source checkout
+# Rscript tools/benchmark-regression.R --update
+```
+
+### Keeping results on the device
+
+By default each result is copied back to R as soon as it is computed. For a
+chain of operations that is wasted work: only the final result needs to come
+back.
+
+```{r eval = FALSE}
+options(amatrix.defer_host = TRUE)   # results stay on the device
+Z <- X %*% B                          # no download
+W <- crossprod(Z)                     # no upload, no download
+as.matrix(W)                          # one download, here
+```
 
 ## When the CPU wins (and you should let it)
 

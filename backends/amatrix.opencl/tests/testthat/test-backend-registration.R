@@ -69,7 +69,10 @@ test_that("opencl registration exposes capabilities through core helpers", {
 
   status <- amatrix::amatrix_backend_status("opencl")
   expect_identical(status$name, "opencl")
-  expect_identical(status$available, amatrix_opencl_is_available())
+  # The core policy honors an explicit opt-out even when this test
+  # advertises the scaffold as available.
+  disabled <- identical(Sys.getenv("AMATRIX_OPENCL_PROBE_GPU"), "0")
+  expect_identical(status$available, !disabled && amatrix_opencl_is_available())
   expect_identical(status$precision_modes, "fast")
   expect_identical(status$capabilities, paste(amatrix_opencl_capabilities(), collapse = ","))
 })
@@ -91,7 +94,7 @@ test_that("opencl bridge boundary reports coherent scaffold status", {
   expect_identical(info$capabilities, amatrix_opencl_capabilities())
 })
 
-test_that("opencl bridge boundary is callable in scaffold mode", {
+test_that("opencl host and resident operations match their reference values", {
   old <- options(amatrix.opencl.available = TRUE)
   on.exit(options(old), add = TRUE)
 
@@ -143,25 +146,32 @@ test_that("opencl bridge boundary is callable in scaffold mode", {
   old_exact_svd_gpu <- getOption("amatrix.opencl.exact_svd_gpu")
   options(amatrix.opencl.exact_svd_gpu = TRUE)
   on.exit(options(amatrix.opencl.exact_svd_gpu = old_exact_svd_gpu), add = TRUE)
+  # Keep double-precision thresholds in the scaffold. Only values which
+  # actually travel through float32 device buffers use the GPU tolerance.
+  native <- isTRUE(amatrix_opencl_bridge_info()$native)
+  tall_tol <- if (native) 1e-5 else 1e-10
+  resident_tol <- if (native) 1e-5 else 1e-12
+  set.seed(525)
   tall <- matrix(stats::rnorm(96L * 12L), nrow = 96L, ncol = 12L)
   tall_fit <- backend$svd(tall, nu = 12L, nv = 12L)
   tall_am <- amatrix::amatrix_bind_resident(
     amatrix::adgeMatrix(tall, preferred_backend = "opencl", precision = "fast"),
     backend = "opencl"
   )
+  on.exit(amatrix::amatrix_release_resident(tall_am), add = TRUE)
   tall_resident_fit <- backend$svd(tall_am, nu = 12L, nv = 12L)
   tall_ref <- base::svd(tall, nu = 12L, nv = 12L)
-  expect_equal(tall_fit$d, tall_ref$d, tolerance = 1e-10)
-  expect_equal(tall_resident_fit$d, tall_ref$d, tolerance = 1e-10)
+  expect_equal(tall_fit$d, tall_ref$d, tolerance = tall_tol)
+  expect_equal(tall_resident_fit$d, tall_ref$d, tolerance = tall_tol)
   expect_equal(
     tall_fit$u %*% diag(tall_fit$d, nrow = length(tall_fit$d)) %*% t(tall_fit$v),
     tall,
-    tolerance = 1e-10
+    tolerance = tall_tol
   )
   expect_equal(
     tall_resident_fit$u %*% diag(tall_resident_fit$d, nrow = length(tall_resident_fit$d)) %*% t(tall_resident_fit$v),
     tall,
-    tolerance = 1e-10
+    tolerance = tall_tol
   )
 
   backend$resident_store("x", x)
@@ -196,10 +206,10 @@ test_that("opencl bridge boundary is callable in scaffold mode", {
   backend$qr_Q_resident("x", "q")
   backend$solve_resident("spd", "rhs", "sol")
   backend$solve_triangular_resident("chol", "rhs", "tri", lower = FALSE, transpose = FALSE)
-  expect_equal(backend$resident_materialize("chol"), chol(spd), tolerance = 1e-12)
-  expect_equal(backend$resident_materialize("q"), qr.Q(qr_ref), tolerance = 1e-12)
-  expect_equal(backend$resident_materialize("sol"), solve(spd, rhs), tolerance = 1e-12)
-  expect_equal(backend$resident_materialize("tri"), backsolve(chol(spd), rhs), tolerance = 1e-12)
+  expect_equal(backend$resident_materialize("chol"), chol(spd), tolerance = resident_tol)
+  expect_equal(backend$resident_materialize("q"), qr.Q(qr_ref), tolerance = resident_tol)
+  expect_equal(backend$resident_materialize("sol"), solve(spd, rhs), tolerance = resident_tol)
+  expect_equal(backend$resident_materialize("tri"), backsolve(chol(spd), rhs), tolerance = resident_tol)
 })
 
 test_that("opencl deferred resident chol reports non-SPD failure at materialization", {
@@ -219,7 +229,7 @@ test_that("opencl deferred resident chol reports non-SPD failure at materializat
   on.exit(backend$resident_drop("bad_spd"), add = TRUE)
   on.exit(backend$resident_drop("bad_chol"), add = TRUE)
 
-  backend$chol_resident("bad_spd", "bad_chol")
+  backend$chol_resident("bad_spd", "bad_chol", defer = TRUE)
   expect_true(backend$resident_has("bad_chol"))
   expect_error(
     backend$resident_materialize("bad_chol"),
@@ -253,7 +263,8 @@ test_that("opencl exact SVD BDC path matches base for square-ish matrices", {
   )
 })
 
-test_that("opencl sparse routing is threshold-gated and host-backed", {
+test_that("opencl sparse routing respects thresholds for host and resident products", {
+  set.seed(525)
   backend <- amatrix_opencl_backend()
   sparse <- amatrix::adgCMatrix(
     Matrix::rsparsematrix(64, 64, density = 0.05),
@@ -278,8 +289,9 @@ test_that("opencl sparse routing is threshold-gated and host-backed", {
   expect_true(backend$supports("crossprod", sparse, y = rhs))
   expect_true(backend$supports("tcrossprod", sparse, y = t(rhs)))
 
+  sparse_tol <- if (isTRUE(amatrix_opencl_bridge_info()$native)) 1e-5 else 1e-12
   host_sparse <- as(amatrix::amatrix_materialize_host(sparse), "dgCMatrix")
-  expect_equal(backend$matmul(host_sparse, rhs), as.matrix(host_sparse %*% rhs), tolerance = 1e-12)
+  expect_equal(backend$matmul(host_sparse, rhs), as.matrix(host_sparse %*% rhs), tolerance = sparse_tol)
 
   backend$sparse_resident_store("sp", host_sparse)
   backend$resident_store("rhs", rhs)
@@ -291,7 +303,7 @@ test_that("opencl sparse routing is threshold-gated and host-backed", {
 
   expect_true(backend$sparse_resident_has("sp"))
   backend$spmm_resident_key("sp", "rhs", "out", trans_lhs = FALSE, defer = TRUE)
-  expect_equal(backend$resident_materialize("out"), as.matrix(host_sparse %*% rhs), tolerance = 1e-12)
+  expect_equal(backend$resident_materialize("out"), as.matrix(host_sparse %*% rhs), tolerance = sparse_tol)
 })
 
 test_that("opencl diagnostics remain safe without probe enablement", {
@@ -464,7 +476,7 @@ test_that("opencl resident_handle sinkhorn chain converges for 50 iterations", {
 
   set.seed(42)
   a <- matrix(rexp(36), nrow = 6) + 1e-3
-  h <- amatrix:::resident_handle(amatrix::adgeMatrix(a, preferred_backend = "opencl", precision = "fast"))
+  h <- amatrix::resident_handle(amatrix::adgeMatrix(a, preferred_backend = "opencl", precision = "fast"))
   on.exit({
     if (isTRUE(h$active) && !is.null(h$resident_key)) {
       try(amatrix_opencl_backend()$resident_drop(h$resident_key), silent = TRUE)
@@ -472,9 +484,9 @@ test_that("opencl resident_handle sinkhorn chain converges for 50 iterations", {
   }, add = TRUE)
 
   for (iter in seq_len(50L)) {
-    rs <- amatrix:::rh_rowSums(h)
+    rs <- amatrix::am_rh_rowSums(h)
     amatrix::am_sweep_inplace(h, 1L, pmax(rs, 1e-15), "/")
-    cs <- amatrix:::rh_colSums(h)
+    cs <- amatrix::am_rh_colSums(h)
     amatrix::am_sweep_inplace(h, 2L, pmax(cs, 1e-15), "/")
   }
 

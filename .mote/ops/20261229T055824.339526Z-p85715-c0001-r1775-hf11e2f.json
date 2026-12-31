@@ -1,0 +1,1 @@
+{"actor":"bbuchsbaum","entity":"bd-01MB05PWC2RRZ6REBSNB4KJ48H","kind":"note","note_kind":"note","op":"20261229T055824.339526Z-p85715-c0001-r1775-hf11e2f","text":"Cold and resident unnamed backend reductions now restore all four Matrix margin labels. Regressions passed locally on native ARM Matrix 1.7-3 and Intel Matrix 1.5-0.","ts":"2026-12-29T05:58:24.339526Z","v":1}

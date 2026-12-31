@@ -1,0 +1,1 @@
+{"actor":"bbuchsbaum","entity":"bd-01MAZ3E88CRAH5Z34074PG1VSC","kind":"note","note_kind":"progress","op":"20261228T195341.023578Z-p44112-c0002-r56c6-hd2c03e","text":"Reproduced installation failure in /tmp/amtiny/logs/pilot1243-v153-install.log. Add independent pre-install namespace check before changing imports.","ts":"2026-12-28T19:53:41.023578Z","v":1}

@@ -1,0 +1,1 @@
+{"actor":"bbuchsbaum","entity":"bd-01MAZ5SF28GFFQYXC7CXMF4TFR","kind":"note","note_kind":"note","op":"20261228T210240.559991Z-p96835-c0001-r2f39-he6b201","text":"test-regression-named-input-binding.R reproduced the active binding double read before the fix. Lookup now starts above a masked input. Regression and full tests pass.","ts":"2026-12-28T21:02:40.559991Z","v":1}

@@ -48,9 +48,8 @@
 \code{adgeMatrix}, \code{adgCMatrix}, or \code{ANY}.}
 }
 \value{
-An \code{adgeMatrix} (or \code{numeric} vector when \code{y}
-  is a vector and \code{x} is \code{adgeMatrix}), with the same backend
-  metadata as \code{x}.
+A matrix with backend metadata. Vector operands follow
+  \pkg{Matrix} promotion rules and retain two-dimensional results.
 }
 \description{
 Dispatches \code{\%*\%} through the amatrix backend for dense

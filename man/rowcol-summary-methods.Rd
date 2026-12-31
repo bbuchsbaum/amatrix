@@ -7,13 +7,13 @@
 \alias{colMeans,adgeMatrix-method}
 \title{Row and column summary methods for adgeMatrix}
 \usage{
-\S4method{rowSums}{adgeMatrix}(x, na.rm = FALSE, dims = 1L)
+\S4method{rowSums}{adgeMatrix}(x, na.rm = FALSE, dims = 1L, ...)
 
-\S4method{colSums}{adgeMatrix}(x, na.rm = FALSE, dims = 1L)
+\S4method{colSums}{adgeMatrix}(x, na.rm = FALSE, dims = 1L, ...)
 
-\S4method{rowMeans}{adgeMatrix}(x, na.rm = FALSE, dims = 1L)
+\S4method{rowMeans}{adgeMatrix}(x, na.rm = FALSE, dims = 1L, ...)
 
-\S4method{colMeans}{adgeMatrix}(x, na.rm = FALSE, dims = 1L)
+\S4method{colMeans}{adgeMatrix}(x, na.rm = FALSE, dims = 1L, ...)
 }
 \arguments{
 \item{x}{An \code{adgeMatrix}.}
@@ -21,6 +21,8 @@
 \item{na.rm}{Logical; if \code{TRUE}, \code{NA} values are ignored.}
 
 \item{dims}{Integer; dimensions to sum over (passed to the backend).}
+
+\item{...}{Additional \pkg{Matrix} arguments, including \code{sparseResult}.}
 }
 \value{
 A numeric vector of length equal to the number of rows or columns.

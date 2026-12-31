@@ -647,10 +647,23 @@ run_dense_case <- function(requested_backend, op, size_label, variant) {
 
   if (identical(op, "sinkhorn")) {
     probe_x <- make_dense_operand(sink_host, requested_backend)
-    dispatch <- compute_dispatch_info(probe_x, "matmul", requested_backend = requested_backend)
+    # Sinkhorn chooses a set of resident primitives together. A backend
+    # implementing matmul alone cannot execute this algorithm.
+    resident <- amatrix:::.amatrix_sinkhorn_resident_backend(probe_x)
+    chosen <- resident %||% "cpu"
+    supported <- identical(chosen, requested_backend)
+    dispatch <- list(
+      dispatch_probe_op = "sinkhorn",
+      requested_supported = supported,
+      requested_support_reason = if (!supported) "resident op unsupported" else
+        if (is.null(resident)) "cold supported" else "resident supported",
+      dispatch_backend = chosen,
+      dispatch_path = if (is.null(resident)) "cold" else "resident"
+    )
     release_residency(probe_x)
   } else {
-    probe_x <- make_dense_operand(if (op %in% c("chol", "solve_rhs", "eigen_sym")) SPD else X, requested_backend)
+    probe_input <- switch(op, chol = , solve_rhs = , eigen_sym = SPD, dist = Xs, X)
+    probe_x <- make_dense_operand(probe_input, requested_backend)
     probe_y <- switch(
       op,
       matmul = make_dense_operand(B_host, requested_backend),
@@ -661,15 +674,14 @@ run_dense_case <- function(requested_backend, op, size_label, variant) {
       op,
       matmul = "matmul",
       crossprod = "crossprod",
-      covariance = "crossprod",
-      dist = "crossprod",
+      covariance = if (is.null(amatrix:::.amatrix_covariance_backend(probe_x))) "crossprod" else "covariance",
+      dist = "tcrossprod",
       chol = "chol",
       solve_rhs = "solve",
       eigen_sym = "eigen",
-      many_lm = "matmul",
+      many_lm = "qr",
       rsvd = "rsvd",
-      svd = "svd",
-      sinkhorn = "matmul"
+      svd = "svd"
     )
     dispatch <- compute_dispatch_info(probe_x, dispatch_op, y = probe_y, requested_backend = requested_backend)
     release_residency(probe_x)
@@ -689,8 +701,8 @@ run_dense_case <- function(requested_backend, op, size_label, variant) {
     requested_support_reason = dispatch$requested_support_reason,
     dispatch_backend = dispatch$dispatch_backend,
     dispatch_path = dispatch$dispatch_path,
-    nrow = if (identical(op, "sinkhorn")) size$sink_n else if (identical(op, "eigen_sym")) size$p else size$n,
-    ncol = if (identical(op, "sinkhorn")) size$sink_n else size$p,
+    nrow = nrow(probe_x),
+    ncol = ncol(probe_x),
     rhs_width = switch(op, matmul = ncol(B_host), solve_rhs = ncol(SPD_rhs), many_lm = ncol(Y), sinkhorn = size$sink_n, 0L)
   )
 
@@ -711,15 +723,15 @@ run_dense_case <- function(requested_backend, op, size_label, variant) {
       op,
       matmul = function() { aX <- make_dense_operand(X, requested_backend); aB <- make_dense_operand(B_host, requested_backend); on.exit({ release_residency(aX); release_residency(aB) }, add = TRUE); invisible(aX %*% aB) },
       crossprod = function() { aX <- make_dense_operand(X, requested_backend); on.exit(release_residency(aX), add = TRUE); invisible(crossprod(aX)) },
-      covariance = function() { aX <- make_dense_operand(X, requested_backend); on.exit(release_residency(aX), add = TRUE); invisible(covariance(aX)) },
-      dist = function() { aXs <- make_dense_operand(Xs, requested_backend); on.exit(release_residency(aXs), add = TRUE); invisible(dist_matrix(aXs)) },
+      covariance = function() { aX <- make_dense_operand(X, requested_backend); on.exit(release_residency(aX), add = TRUE); invisible(am_covariance(aX)) },
+      dist = function() { aXs <- make_dense_operand(Xs, requested_backend); on.exit(release_residency(aXs), add = TRUE); invisible(am_dist_matrix(aXs)) },
       chol = function() { aS <- make_dense_operand(SPD, requested_backend); on.exit(release_residency(aS), add = TRUE); invisible(chol(aS)) },
       solve_rhs = function() { aS <- make_dense_operand(SPD, requested_backend); aR <- make_dense_operand(SPD_rhs, requested_backend); on.exit({ release_residency(aS); release_residency(aR) }, add = TRUE); invisible(solve(aS, aR)) },
-      eigen_sym = function() { aS <- make_dense_operand(SPD, requested_backend); on.exit(release_residency(aS), add = TRUE); invisible(eigh(aS)) },
-      many_lm = function() { aX <- make_dense_operand(X, requested_backend); on.exit(release_residency(aX), add = TRUE); invisible(many_lm(aX, Y, method = "qr", cache = FALSE)) },
-      rsvd = function() { aX <- make_dense_operand(X, requested_backend); on.exit(release_residency(aX), add = TRUE); invisible(rsvd(aX, k = 10L)) },
+      eigen_sym = function() { aS <- make_dense_operand(SPD, requested_backend); on.exit(release_residency(aS), add = TRUE); invisible(am_eigh(aS)) },
+      many_lm = function() { aX <- make_dense_operand(X, requested_backend); on.exit(release_residency(aX), add = TRUE); invisible(am_many_lm(aX, Y, method = "qr", cache = FALSE)) },
+      rsvd = function() { aX <- make_dense_operand(X, requested_backend); on.exit(release_residency(aX), add = TRUE); invisible(am_rsvd(aX, k = 10L)) },
       svd = function() { aX <- make_dense_operand(X, requested_backend); on.exit(release_residency(aX), add = TRUE); invisible(svd(aX)) },
-      sinkhorn = function() { aSink <- make_dense_operand(sink_host, requested_backend); on.exit(release_residency(aSink), add = TRUE); invisible(sinkhorn(aSink, max_iter = 25L, tol = 0, return_info = FALSE)) }
+      sinkhorn = function() { aSink <- make_dense_operand(sink_host, requested_backend); on.exit(release_residency(aSink), add = TRUE); invisible(am_sinkhorn(aSink, max_iter = 25L, tol = 0, return_info = FALSE)) }
     ),
     warm = {
       aX <- if (op %in% c("chol", "solve_rhs", "eigen_sym")) NULL else make_dense_operand(X, requested_backend)
@@ -737,35 +749,46 @@ run_dense_case <- function(requested_backend, op, size_label, variant) {
       tryCatch({
         if (!is.null(aB)) invisible(aX %*% aB)
         if (identical(op, "crossprod")) invisible(crossprod(aX))
-        if (identical(op, "covariance")) invisible(covariance(aX))
-        if (identical(op, "dist")) invisible(dist_matrix(aXs))
+        if (identical(op, "covariance")) invisible(am_covariance(aX))
+        if (identical(op, "dist")) invisible(am_dist_matrix(aXs))
         if (identical(op, "chol")) invisible(chol(aS))
         if (identical(op, "solve_rhs")) invisible(solve(aS, aR))
-        if (identical(op, "eigen_sym")) invisible(eigh(aS))
-        if (identical(op, "many_lm")) invisible(many_lm(aX, Y, method = "qr", cache = TRUE))
-        if (identical(op, "rsvd")) invisible(rsvd(aX, k = 10L))
+        if (identical(op, "eigen_sym")) invisible(am_eigh(aS))
+        if (identical(op, "many_lm")) invisible(am_many_lm(aX, Y, method = "qr", cache = TRUE))
+        if (identical(op, "rsvd")) invisible(am_rsvd(aX, k = 10L))
         if (identical(op, "svd")) invisible(svd(aX))
-        if (identical(op, "sinkhorn")) invisible(sinkhorn(aSink, max_iter = 5L, tol = 0, return_info = FALSE))
+        if (identical(op, "sinkhorn")) invisible(am_sinkhorn(aSink, max_iter = 5L, tol = 0, return_info = FALSE))
       }, error = function(e) NULL)
 
       switch(
         op,
         matmul = function() invisible(aX %*% aB),
         crossprod = function() invisible(crossprod(aX)),
-        covariance = function() invisible(covariance(aX)),
-        dist = function() invisible(dist_matrix(aXs)),
+        covariance = function() invisible(am_covariance(aX)),
+        dist = function() invisible(am_dist_matrix(aXs)),
         chol = function() invisible(chol(aS)),
         solve_rhs = function() invisible(solve(aS, aR)),
-        eigen_sym = function() invisible(eigh(aS)),
-        many_lm = function() invisible(many_lm(aX, Y, method = "qr", cache = TRUE)),
-        rsvd = function() invisible(rsvd(aX, k = 10L)),
+        eigen_sym = function() invisible(am_eigh(aS)),
+        many_lm = function() invisible(am_many_lm(aX, Y, method = "qr", cache = TRUE)),
+        rsvd = function() invisible(am_rsvd(aX, k = 10L)),
         svd = function() invisible(svd(aX)),
-        sinkhorn = function() invisible(sinkhorn(aSink, max_iter = 25L, tol = 0, return_info = FALSE))
+        sinkhorn = function() invisible(am_sinkhorn(aSink, max_iter = 25L, tol = 0, return_info = FALSE))
       )
     },
     stop(sprintf("unknown dense variant '%s'", variant), call. = FALSE)
   )
 
+  # Cold products include a readable host result even when a device offers
+  # lazy downloads. Warm timings keep the synchronized output on device.
+  if (identical(variant, "cold") && !identical(requested_backend, "cpu") &&
+      op %in% c("matmul", "crossprod")) {
+    product_runner <- runner
+    runner <- function() {
+      value <- product_runner()
+      if (inherits(value, "adgeMatrix")) amatrix::amatrix_materialize_host(value)
+      invisible(value)
+    }
+  }
   timing <- benchmark_time_ms(runner, reps = reps)
 
   rel_err <- NA_real_
@@ -793,7 +816,7 @@ run_dense_case <- function(requested_backend, op, size_label, variant) {
         op,
         matmul    = as.matrix(adgeMatrix(X, preferred_backend = "cpu") %*% adgeMatrix(B_host, preferred_backend = "cpu")),
         crossprod = as.matrix(crossprod(adgeMatrix(X, preferred_backend = "cpu"))),
-        rsvd      = { r <- rsvd(adgeMatrix(X, preferred_backend = "cpu"), k = 10L); r$u %*% diag(r$d) %*% t(r$v) },
+        rsvd      = { r <- am_rsvd(adgeMatrix(X, preferred_backend = "cpu"), k = 10L); r$u %*% diag(r$d) %*% t(r$v) },
         chol      = as.matrix(chol(adgeMatrix(SPD, preferred_backend = "cpu")))
       )
       if (identical(op, "rsvd")) {
@@ -803,7 +826,7 @@ run_dense_case <- function(requested_backend, op, size_label, variant) {
         op,
         matmul    = as.matrix(adgeMatrix(X, preferred_backend = requested_backend) %*% adgeMatrix(B_host, preferred_backend = requested_backend)),
         crossprod = as.matrix(crossprod(adgeMatrix(X, preferred_backend = requested_backend))),
-        rsvd      = { r <- rsvd(adgeMatrix(X, preferred_backend = requested_backend), k = 10L); r$u %*% diag(r$d) %*% t(r$v) },
+        rsvd      = { r <- am_rsvd(adgeMatrix(X, preferred_backend = requested_backend), k = 10L); r$u %*% diag(r$d) %*% t(r$v) },
         chol      = as.matrix(chol(adgeMatrix(SPD, preferred_backend = requested_backend)))
       )
       assert_backend_accuracy(ref, gpu_result, op)
@@ -1042,7 +1065,7 @@ run_sparse_iterative_case <- function(requested_backend, op, size_label, density
           x <- make_sparse_operand(case$X_host, requested_backend)
           on.exit(release_residency(x), add = TRUE)
           if (identical(op, "block_lanczos")) {
-            invisible(block_lanczos(
+            invisible(am_block_lanczos(
               x,
               nv = params$k,
               nu = params$k,
@@ -1050,7 +1073,7 @@ run_sparse_iterative_case <- function(requested_backend, op, size_label, density
               n_steps = params$n_steps
             ))
           } else {
-            invisible(svd_factor(
+            invisible(am_svd_factor(
               x,
               k = params$k,
               method = "subspace",
@@ -1069,7 +1092,7 @@ run_sparse_iterative_case <- function(requested_backend, op, size_label, density
         on.exit(release_residency(resident_x), add = TRUE)
 
         runner <- if (identical(op, "block_lanczos")) {
-          function() invisible(block_lanczos(
+          function() invisible(am_block_lanczos(
             resident_x,
             nv = params$k,
             nu = params$k,
@@ -1084,7 +1107,7 @@ run_sparse_iterative_case <- function(requested_backend, op, size_label, density
               n_oversamples = params$n_oversamples,
               n_iter = params$n_iter
             )
-            invisible(svd_factor(
+            invisible(am_svd_factor(
               resident_x,
               k = params$k,
               method = "subspace",
@@ -1161,27 +1184,37 @@ safe_case <- function(fun, cell_info) {
   )
 }
 
-format_backend_diagnostics <- function(backend_name, include_arrayfire = .benchmark_arrayfire_requested()) {
+format_backend_diagnostics <- function(backend_name,
+                                       include_arrayfire = .benchmark_arrayfire_requested(),
+                                       primed = TRUE) {
   parts <- c(sprintf("requested_backend=%s", backend_name))
+  diagnostic_value <- function(x) {
+    if (!length(x)) "<unset>" else paste(as.character(x), collapse = "|")
+  }
 
   spec <- .benchmark_optional_backend_specs(include_arrayfire = include_arrayfire)[[backend_name]]
   if (!is.null(spec)) {
-    if (!is.null(spec$env)) {
-      env_parts <- vapply(
-        names(spec$env),
-        function(name) sprintf("%s=%s", name, Sys.getenv(name, unset = "<unset>")),
-        character(1)
-      )
-      parts <- c(parts, env_parts)
-    }
+    # MLX reads the probe flag without setting it in the benchmark spec.
+    probe <- paste0("AMATRIX_", toupper(spec$name), "_PROBE_GPU")
+    env_parts <- vapply(
+      unique(c(names(spec$env), probe)),
+      function(name) sprintf("%s=%s", name, Sys.getenv(name, unset = "<unset>")),
+      character(1)
+    )
+    parts <- c(parts, env_parts)
     if (!is.null(spec$options)) {
       option_parts <- vapply(
         names(spec$options),
-        function(name) sprintf("%s=%s", name, as.character(getOption(name))),
+        function(name) sprintf("%s=%s", name, diagnostic_value(getOption(name))),
         character(1)
       )
       parts <- c(parts, option_parts)
     }
+  }
+
+  # Diagnostics must not retry device discovery after a failed probe.
+  if (!isTRUE(primed)) {
+    return(paste(c(parts, "primed=FALSE"), collapse = ", "))
   }
 
   backend <- tryCatch(amatrix:::.amatrix_get_backend(backend_name), error = function(e) NULL)
@@ -1202,7 +1235,7 @@ format_backend_diagnostics <- function(backend_name, include_arrayfire = .benchm
         bridge_keys <- intersect(c("compiled", "clblast", "native", "probe_enabled", "engine", "available"), names(info))
         bridge_parts <- vapply(
           bridge_keys,
-          function(name) sprintf("bridge_%s=%s", name, as.character(info[[name]])),
+          function(name) sprintf("bridge_%s=%s", name, diagnostic_value(info[[name]])),
           character(1)
         )
         parts <- c(parts, bridge_parts)
@@ -1302,7 +1335,7 @@ expand_group_rows <- function(group) {
   do.call(rbind, rows)
 }
 
-run_group <- function(group) {
+run_group <- function(group, primed = TRUE) {
   backend_name <- group$requested_backend
   if (!benchmark_worker_backend_allowed(backend_name)) {
     rows <- expand_group_rows(group)
@@ -1310,14 +1343,17 @@ run_group <- function(group) {
     rows$error_message <- benchmark_worker_backend_block_reason(backend_name)
     return(rows)
   }
-  backend <- tryCatch(amatrix:::.amatrix_get_backend(backend_name), error = function(e) NULL)
-  if (is.null(backend) || !isTRUE(backend$available())) {
+  # A stale registration cannot override a failed worker probe.
+  backend <- if (isTRUE(primed)) {
+    tryCatch(amatrix:::.amatrix_get_backend(backend_name), error = function(e) NULL)
+  }
+  if (is.null(backend) || !amatrix:::.amatrix_backend_available_safe(backend)) {
     rows <- expand_group_rows(group)
     rows$status <- "unavailable"
     rows$error_message <- sprintf(
       "backend '%s' is not available [%s]",
       backend_name,
-      format_backend_diagnostics(backend_name)
+      format_backend_diagnostics(backend_name, primed = primed)
     )
     return(rows)
   }
@@ -2402,6 +2438,7 @@ write_outputs <- function(results, output_dir, baseline_path = "tools/baseline.c
   metadata <- list(
     created_at = Sys.time(),
     hostname = Sys.info()[["nodename"]],
+    amatrix_library = Sys.getenv("AMATRIX_BENCHMARK_LIBRARY", unset = NA_character_),
     r_version = paste(R.version$major, R.version$minor, sep = "."),
     platform = R.version$platform,
     sysname = Sys.info()[["sysname"]],
@@ -2532,14 +2569,15 @@ run_worker <- function(args) {
     "worker group=", group$group_id,
     " ; requested_backend=", group$requested_backend,
     " ; prime_ok=", isTRUE(prime_ok),
-    " ; diagnostics=", format_backend_diagnostics(group$requested_backend)
+    " ; diagnostics=", format_backend_diagnostics(group$requested_backend, primed = prime_ok)
   )
-  result <- run_group(group)
+  result <- run_group(group, primed = prime_ok)
   saveRDS(result, args$out)
   invisible(NULL)
 }
 
 run_master <- function(args) {
+  revision <- .benchmark_git_sha()
   specs <- canonical_backend_specs(
     include_arrayfire = args$include_arrayfire,
     only = args$backends
@@ -2660,7 +2698,7 @@ run_master <- function(args) {
   tryCatch(
     append_benchmark_history(
       results[results$status == "ok", , drop = FALSE],
-      history_path
+      history_path, git_sha = revision
     ),
     error = function(e) {
       message("benchmark-history append failed: ", conditionMessage(e))

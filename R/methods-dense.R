@@ -8,9 +8,8 @@
 #' @param y A matrix-like object: \code{matrix}, \code{Matrix},
 #'   \code{adgeMatrix}, \code{adgCMatrix}, or \code{ANY}.
 #'
-#' @return An \code{adgeMatrix} (or \code{numeric} vector when \code{y}
-#'   is a vector and \code{x} is \code{adgeMatrix}), with the same backend
-#'   metadata as \code{x}.
+#' @return A matrix with backend metadata. Vector operands follow
+#'   \pkg{Matrix} promotion rules and retain two-dimensional results.
 #'
 #' @examples
 #' A <- adgeMatrix(matrix(1:6, 2, 3))
@@ -32,25 +31,25 @@
 #'   %*%,dgCMatrix,adgCMatrix-method %*%,dgeMatrix,adgCMatrix-method
 #'   %*%,matrix,adgCMatrix-method %*%,numeric,adgCMatrix-method
 NULL
-setMethod("%*%", signature(x = "adgeMatrix", y = "ANY"),       function(x, y) matmul(x, y))
+setMethod("%*%", signature(x = "adgeMatrix", y = "ANY"), am_matmul)
 #' @rdname matmul-methods
 #' @aliases %*%,adgeMatrix,matrix-method
-setMethod("%*%", signature(x = "adgeMatrix", y = "matrix"),    function(x, y) matmul(x, y))
+setMethod("%*%", signature(x = "adgeMatrix", y = "matrix"), am_matmul)
 #' @rdname matmul-methods
 #' @aliases %*%,adgeMatrix,Matrix-method
-setMethod("%*%", signature(x = "adgeMatrix", y = "Matrix"),    function(x, y) matmul(x, y))
+setMethod("%*%", signature(x = "adgeMatrix", y = "Matrix"), am_matmul)
 #' @rdname matmul-methods
 #' @aliases %*%,adgeMatrix,dgeMatrix-method
-setMethod("%*%", signature(x = "adgeMatrix", y = "dgeMatrix"), function(x, y) matmul(x, y))
+setMethod("%*%", signature(x = "adgeMatrix", y = "dgeMatrix"), am_matmul)
 #' @rdname matmul-methods
 #' @aliases %*%,adgeMatrix,dgCMatrix-method
-setMethod("%*%", signature(x = "adgeMatrix", y = "dgCMatrix"), function(x, y) matmul(x, y))
+setMethod("%*%", signature(x = "adgeMatrix", y = "dgCMatrix"), am_matmul)
 #' @rdname matmul-methods
 #' @aliases %*%,adgeMatrix,adgeMatrix-method
-setMethod("%*%", signature(x = "adgeMatrix", y = "adgeMatrix"),function(x, y) matmul(x, y))
+setMethod("%*%", signature(x = "adgeMatrix", y = "adgeMatrix"), am_matmul)
 #' @rdname matmul-methods
 #' @aliases %*%,adgeMatrix,adgCMatrix-method
-setMethod("%*%", signature(x = "adgeMatrix", y = "adgCMatrix"),function(x, y) matmul(x, y))
+setMethod("%*%", signature(x = "adgeMatrix", y = "adgCMatrix"), am_matmul)
 
 # Left-hand numeric/matrix — required for irlba's `mult(v, A)` pattern and any
 # row-vector times adgeMatrix call. Without these, S4 falls through to base::%*%
@@ -62,11 +61,14 @@ setMethod("%*%", signature(x = "adgeMatrix", y = "adgCMatrix"),function(x, y) ma
 #
 # numeric %*% adgeMatrix follows base R: a vector of length nrow(A) is a row
 # vector (result 1 x n); if A has a single row the vector is a column instead
-# (outer product). The row-vector case is computed as t(A) %*% x_col through
-# the backend crossprod path and reshaped to 1 x n (only n values move).
+# (outer product). The CPU writes the row directly. Other backends can
+# compute t(A) %*% x_col and reshape the n output values.
 #' @rdname matmul-methods
 #' @aliases %*%,numeric,adgeMatrix-method
 setMethod("%*%", signature(x = "numeric", y = "adgeMatrix"), function(x, y) {
+  v <- as.double(x)
+  value <- .Call(am_cpu_product, .amatrix_state, y, v, 3L)
+  if (!is.null(value)) return(value)
   wrap <- function(m) {
     new_adgeMatrix(m,
       preferred_backend = y@preferred_backend,
@@ -74,28 +76,20 @@ setMethod("%*%", signature(x = "numeric", y = "adgeMatrix"), function(x, y) {
       precision         = y@precision)
   }
   if (length(x) == nrow(y)) {
-    col <- am_crossprod(y, matrix(as.double(x), ncol = 1L))
-    row <- matrix(as.double(as.matrix(col)), nrow = 1L,
-                  dimnames = list(NULL, colnames(y)))
-    return(wrap(row))
+    col <- am_crossprod(y, matrix(v, ncol = 1L))
+    row <- matrix(as.double(as.matrix(col)), nrow = 1L)
+    return(.amatrix_with_product_dimnames(wrap(row), v, 1L, y, 2L))
   }
   if (nrow(y) == 1L) {
-    return(matmul(wrap(matrix(as.double(x), ncol = 1L)), y))
+    return(am_matmul(wrap(matrix(v, ncol = 1L)), y))
   }
   stop("non-conformable arguments", call. = FALSE)
 })
 
 #' @rdname matmul-methods
 #' @aliases %*%,matrix,adgeMatrix-method
-# matrix %*% adgeMatrix: x(k×m) %*% A(m×n) = t(am_crossprod(A, t(x))) = k×n.
 #' @noRd
-setMethod("%*%", signature(x = "matrix",  y = "adgeMatrix"), function(x, y) {
-  # x(k×m) %*% y(m×n): wrap x as adgeMatrix and use the standard matmul path.
-  matmul(new_adgeMatrix(x,
-    preferred_backend = y@preferred_backend,
-    policy            = y@policy,
-    precision         = y@precision), y)
-})
+setMethod("%*%", signature(x = "matrix", y = "adgeMatrix"), .amatrix_left_matmul)
 
 if (!isGeneric("t")) setGeneric("t", function(x) base::t(x))
 #' @noRd
@@ -199,10 +193,11 @@ setMethod("%*%", signature(x = "matrix",         y = "aTransposeView"),
     policy            = y@source@policy,
     precision         = y@source@precision), y@source))
 
-# t(A) %*% t(B) = tcrossprod(B, A)
+# Lower the left transpose to crossprod, preserving its dispatch policy.
+# The right view can still be transposed on device by resident backends.
 #' @noRd
 setMethod("%*%", signature(x = "aTransposeView", y = "aTransposeView"),
-  function(x, y) am_tcrossprod(y@source, x@source))
+  function(x, y) am_crossprod(x@source, y))
 
 # Arithmetic: materialize to adgeMatrix then delegate
 #' @noRd
@@ -257,19 +252,19 @@ setMethod("as.numeric", "aTransposeView", function(x, ...) as.numeric(as.matrix(
 setMethod("mean", "aTransposeView", function(x, ...) mean(as.matrix(x), ...))
 #' @noRd
 setMethod("rowSums", "aTransposeView", function(x, na.rm = FALSE, dims = 1L, ...) {
-  rowSums(.amatrix_view_concrete(x), na.rm = na.rm, dims = dims, ...)
+  colSums(x@source, na.rm = na.rm, dims = dims, ...)
 })
 #' @noRd
 setMethod("colSums", "aTransposeView", function(x, na.rm = FALSE, dims = 1L, ...) {
-  colSums(.amatrix_view_concrete(x), na.rm = na.rm, dims = dims, ...)
+  rowSums(x@source, na.rm = na.rm, dims = dims, ...)
 })
 #' @noRd
 setMethod("rowMeans", "aTransposeView", function(x, na.rm = FALSE, dims = 1L, ...) {
-  rowMeans(.amatrix_view_concrete(x), na.rm = na.rm, dims = dims, ...)
+  colMeans(x@source, na.rm = na.rm, dims = dims, ...)
 })
 #' @noRd
 setMethod("colMeans", "aTransposeView", function(x, na.rm = FALSE, dims = 1L, ...) {
-  colMeans(.amatrix_view_concrete(x), na.rm = na.rm, dims = dims, ...)
+  rowMeans(x@source, na.rm = na.rm, dims = dims, ...)
 })
 #' @noRd
 setMethod("diag", "aTransposeView", function(x = 1, nrow, ncol, names = TRUE) {
@@ -344,16 +339,16 @@ setMethod("isSymmetric", "adgeMatrix", function(object, ...) {
 #'
 #' @rdname crossprod-methods
 #' @aliases crossprod,adgeMatrix,ANY-method
-setMethod("crossprod", signature(x = "adgeMatrix", y = "ANY"), function(x, y = NULL, ...) am_crossprod(x, y = y, ...))
+setMethod("crossprod", signature(x = "adgeMatrix", y = "ANY"), am_crossprod)
 #' @rdname crossprod-methods
 #' @aliases crossprod,adgeMatrix,missing-method
-setMethod("crossprod", signature(x = "adgeMatrix", y = "missing"), function(x, y, ...) am_crossprod(x, y = NULL, ...))
+setMethod("crossprod", signature(x = "adgeMatrix", y = "missing"), am_crossprod)
 #' @rdname crossprod-methods
 #' @aliases tcrossprod,adgeMatrix,ANY-method
-setMethod("tcrossprod", signature(x = "adgeMatrix", y = "ANY"), function(x, y = NULL, ...) am_tcrossprod(x, y = y, ...))
+setMethod("tcrossprod", signature(x = "adgeMatrix", y = "ANY"), am_tcrossprod)
 #' @rdname crossprod-methods
 #' @aliases tcrossprod,adgeMatrix,missing-method
-setMethod("tcrossprod", signature(x = "adgeMatrix", y = "missing"), function(x, y, ...) am_tcrossprod(x, y = NULL, ...))
+setMethod("tcrossprod", signature(x = "adgeMatrix", y = "missing"), am_tcrossprod)
 
 #' Row and column summary methods for adgeMatrix
 #'
@@ -363,6 +358,7 @@ setMethod("tcrossprod", signature(x = "adgeMatrix", y = "missing"), function(x, 
 #' @param x An \code{adgeMatrix}.
 #' @param na.rm Logical; if \code{TRUE}, \code{NA} values are ignored.
 #' @param dims Integer; dimensions to sum over (passed to the backend).
+#' @param ... Additional \pkg{Matrix} arguments, including \code{sparseResult}.
 #'
 #' @return A numeric vector of length equal to the number of rows or columns.
 #'
@@ -373,16 +369,16 @@ setMethod("tcrossprod", signature(x = "adgeMatrix", y = "missing"), function(x, 
 #'
 #' @rdname rowcol-summary-methods
 #' @aliases rowSums,adgeMatrix-method
-setMethod("rowSums", "adgeMatrix", function(x, na.rm = FALSE, dims = 1L) rowsums(x, na.rm = na.rm, dims = dims))
+setMethod("rowSums", "adgeMatrix", .amatrix_rowSums)
 #' @rdname rowcol-summary-methods
 #' @aliases colSums,adgeMatrix-method
-setMethod("colSums", "adgeMatrix", function(x, na.rm = FALSE, dims = 1L) colsums(x, na.rm = na.rm, dims = dims))
+setMethod("colSums", "adgeMatrix", .amatrix_colSums)
 #' @rdname rowcol-summary-methods
 #' @aliases rowMeans,adgeMatrix-method
-setMethod("rowMeans", "adgeMatrix", function(x, na.rm = FALSE, dims = 1L) rowmeans(x, na.rm = na.rm))
+setMethod("rowMeans", "adgeMatrix", .amatrix_rowMeans)
 #' @rdname rowcol-summary-methods
 #' @aliases colMeans,adgeMatrix-method
-setMethod("colMeans", "adgeMatrix", function(x, na.rm = FALSE, dims = 1L) colmeans(x, na.rm = na.rm))
+setMethod("colMeans", "adgeMatrix", .amatrix_colMeans)
 
 #' @noRd
 setMethod("cbind2", signature(x = "aMatrix", y = "aMatrix"), function(x, y, ...) {
@@ -674,8 +670,9 @@ setReplaceMethod("[", signature(x = "adgeMatrix", i = "index", j = "missing", va
 #'   inversion.
 #' @param ... Further arguments passed to the backend.
 #'
-#' @return An \code{adgeMatrix} (or numeric vector when \code{b} is a
-#'   plain vector) containing the solution.
+#' @return An \code{adgeMatrix} containing the solution. For vector
+#'   right-hand sides, Matrix 1.6 and later return a numeric vector and
+#'   Matrix 1.5 returns a one-column matrix. The wrapper follows that choice.
 #'
 #' @examples
 #' A <- adgeMatrix(crossprod(matrix(rnorm(9), 3, 3)) + 3 * diag(3))
@@ -687,6 +684,21 @@ setMethod("solve", signature(a = "adgeMatrix", b = "missing"), function(a, b, ..
 #' @rdname solve-methods
 #' @aliases solve,adgeMatrix,ANY-method
 setMethod("solve", signature(a = "adgeMatrix", b = "ANY"), function(a, b, ...) am_solve(a, b = b, ...))
+
+# Matrix 1.5 defines dgeMatrix methods for numLike, matrix and Matrix.
+# They win over adgeMatrix,ANY, bypassing both materialization and dispatch.
+.amatrix_solve_vector <- function(a, b, ...) {
+  if (.amatrix_state$solve_rhs_names) b <- as.matrix(b)
+  am_solve(a, b = b, ...)
+}
+#' @rdname solve-methods
+setMethod("solve", signature(a = "adgeMatrix", b = "numeric"), .amatrix_solve_vector)
+#' @rdname solve-methods
+setMethod("solve", signature(a = "adgeMatrix", b = "logical"), .amatrix_solve_vector)
+#' @rdname solve-methods
+setMethod("solve", signature(a = "adgeMatrix", b = "matrix"), function(a, b, ...) am_solve(a, b = b, ...))
+#' @rdname solve-methods
+setMethod("solve", signature(a = "adgeMatrix", b = "Matrix"), function(a, b, ...) am_solve(a, b = b, ...))
 
 #' Determinant for adgeMatrix
 #'
@@ -721,6 +733,65 @@ setMethod("determinant", signature(x = "adgeMatrix", logarithm = "logical"),
 #' @noRd
 setMethod("determinant", signature(x = "adgeMatrix", logarithm = "missing"),
   function(x, logarithm, ...) determinant.adgeMatrix(x, logarithm = TRUE, ...))
+
+# These Matrix methods read @x directly. A deferred result or a write through
+# a shared handle can leave it pointing at a placeholder or an older value.
+# Give Matrix the current dgeMatrix and let the installed methods choose
+# packed storage, pivoting, defaults and return classes.
+setMethod("forceSymmetric", signature(x = "adgeMatrix", uplo = "missing"),
+  function(x, uplo) Matrix::forceSymmetric(amatrix_materialize_host(x)))
+setMethod("forceSymmetric", signature(x = "adgeMatrix", uplo = "character"),
+  function(x, uplo) Matrix::forceSymmetric(amatrix_materialize_host(x), uplo))
+setMethod("symmpart", "adgeMatrix", function(x) Matrix::symmpart(amatrix_materialize_host(x)))
+setMethod("skewpart", "adgeMatrix", function(x) Matrix::skewpart(amatrix_materialize_host(x)))
+setMethod("pack", "adgeMatrix", function(x, ...) Matrix::pack(amatrix_materialize_host(x), ...))
+setMethod("band", "adgeMatrix", function(x, k1, k2, ...) {
+  Matrix::band(amatrix_materialize_host(x), k1, k2, ...)
+})
+setMethod("triu", "adgeMatrix", function(x, k, ...) {
+  Matrix::triu(amatrix_materialize_host(x), k, ...)
+})
+setMethod("tril", "adgeMatrix", function(x, k, ...) {
+  Matrix::tril(amatrix_materialize_host(x), k, ...)
+})
+setMethod("isDiagonal", "adgeMatrix", function(object) {
+  Matrix::isDiagonal(amatrix_materialize_host(object))
+})
+setMethod("isTriangular", "adgeMatrix", function(object, upper, ...) {
+  Matrix::isTriangular(amatrix_materialize_host(object), upper, ...)
+})
+setMethod("rcond", signature(x = "adgeMatrix", norm = "character"),
+  function(x, norm, ...) {
+    # An initial square estimate can populate the input's LU cache.
+    # Matrix's dense method can reuse it on a plain view thereafter.
+    if (!length(x@factors) && x@Dim[1L] == x@Dim[2L] && !.amatrix_host_slot_stale(x)) {
+      tables <- .amatrix_state$factor_methods
+      method <- tables$rcond[["dgeMatrix#character"]]
+      if (is.null(method)) method <- methods::selectMethod(
+        "rcond", c("dgeMatrix", "character"), fdef = Matrix::rcond, doCache = TRUE)
+      if (identical(environment(method), tables$namespace)) return(method(x, norm, ...))
+    }
+    Matrix::rcond(amatrix_materialize_host(x), norm, ...)
+  })
+setMethod("expm", "adgeMatrix", function(x) Matrix::expm(amatrix_materialize_host(x)))
+setMethod("chol2inv", "adgeMatrix", function(x, ...) {
+  Matrix::chol2inv(amatrix_materialize_host(x), ...)
+})
+setMethod("lu", "adgeMatrix", function(x, ...) {
+  # Preserve Matrix's own repeated-factor cache on authoritative inputs.
+  if (!.amatrix_host_slot_stale(x)) {
+    tables <- .amatrix_state$factor_methods
+    method <- tables$lu$dgeMatrix
+    if (is.function(method) && identical(environment(method), tables$namespace))
+      return(method(x, ...))
+  }
+  Matrix::lu(amatrix_materialize_host(x), ...)
+})
+
+.amatrix_dense_schur <- function(x, vectors, ...) {
+  if (missing(vectors)) return(Matrix::Schur(amatrix_materialize_host(x), ...))
+  Matrix::Schur(amatrix_materialize_host(x), vectors, ...)
+}
 
 #' Cholesky factorization for adgeMatrix
 #'
@@ -815,9 +886,14 @@ setMethod("eigen", "matrix", function(x, symmetric, only.values = FALSE, EISPACK
 
 #' @noRd
 setMethod("diag", "adgeMatrix", function(x = 1, nrow, ncol, names = TRUE) {
-  if (missing(nrow) && missing(ncol)) am_diag(x, names = names)
-  else if (missing(ncol))             am_diag(x, nrow = nrow, names = names)
-  else                                am_diag(x, nrow = nrow, ncol = ncol, names = names)
+  if (missing(nrow) && missing(ncol)) {
+    if (!is.null(names)) {
+      value <- .Call(am_cpu_read, .amatrix_state, x, names)
+      if (!is.null(value)) return(value)
+    }
+    am_diag(x, names = names)
+  } else if (missing(ncol)) am_diag(x, nrow = nrow, names = names)
+  else am_diag(x, nrow = nrow, ncol = ncol, names = names)
 })
 
 #' @noRd
@@ -843,7 +919,7 @@ setReplaceMethod("diag", "adgeMatrix", function(x, value) {
 
 #' @noRd
 setMethod("Ops", signature(e1 = "adgeMatrix", e2 = "ANY"), function(e1, e2) {
-  ewise(.Generic, e1, e2)
+  am_ewise(.Generic, e1, e2)
 })
 
 # Explicit same-class and mixed-amatrix signatures prevent S4 from preferring
@@ -852,82 +928,82 @@ setMethod("Ops", signature(e1 = "adgeMatrix", e2 = "ANY"), function(e1, e2) {
 # ANY has distance > 2 for the second slot).
 #' @noRd
 setMethod("Ops", signature(e1 = "adgeMatrix", e2 = "adgeMatrix"), function(e1, e2) {
-  ewise(.Generic, e1, e2)
+  am_ewise(.Generic, e1, e2)
 })
 
 #' @noRd
 setMethod("Ops", signature(e1 = "adgeMatrix", e2 = "adgCMatrix"), function(e1, e2) {
-  ewise(.Generic, e1, e2)
+  am_ewise(.Generic, e1, e2)
 })
 
 #' @noRd
 setMethod("Ops", signature(e1 = "adgCMatrix", e2 = "adgeMatrix"), function(e1, e2) {
-  ewise(.Generic, e1, e2)
+  am_ewise(.Generic, e1, e2)
 })
 
 #' @noRd
 setMethod("Ops", signature(e1 = "adgeMatrix", e2 = "numeric"), function(e1, e2) {
-  ewise(.Generic, e1, e2)
+  am_ewise(.Generic, e1, e2)
 })
 
 #' @noRd
 setMethod("Ops", signature(e1 = "adgeMatrix", e2 = "integer"), function(e1, e2) {
-  ewise(.Generic, e1, e2)
+  am_ewise(.Generic, e1, e2)
 })
 
 #' @noRd
 setMethod("Ops", signature(e1 = "adgeMatrix", e2 = "logical"), function(e1, e2) {
-  ewise(.Generic, e1, e2)
+  am_ewise(.Generic, e1, e2)
 })
 
 #' @noRd
 setMethod("Ops", signature(e1 = "adgeMatrix", e2 = "matrix"), function(e1, e2) {
-  ewise(.Generic, e1, e2)
+  am_ewise(.Generic, e1, e2)
 })
 
 #' @noRd
 setMethod("Ops", signature(e1 = "adgeMatrix", e2 = "Matrix"), function(e1, e2) {
-  ewise(.Generic, e1, e2)
+  am_ewise(.Generic, e1, e2)
 })
 
 #' @noRd
 setMethod("Ops", signature(e1 = "adgeMatrix", e2 = "dgeMatrix"), function(e1, e2) {
-  ewise(.Generic, e1, e2)
+  am_ewise(.Generic, e1, e2)
 })
 
 #' @noRd
 setMethod("Ops", signature(e1 = "ANY", e2 = "adgeMatrix"), function(e1, e2) {
-  ewise(.Generic, e1, e2)
+  am_ewise(.Generic, e1, e2)
 })
 
 #' @noRd
 setMethod("Ops", signature(e1 = "numeric", e2 = "adgeMatrix"), function(e1, e2) {
-  ewise(.Generic, e1, e2)
+  am_ewise(.Generic, e1, e2)
 })
 
 #' @noRd
 setMethod("Ops", signature(e1 = "integer", e2 = "adgeMatrix"), function(e1, e2) {
-  ewise(.Generic, e1, e2)
+  am_ewise(.Generic, e1, e2)
 })
 
 #' @noRd
 setMethod("Ops", signature(e1 = "logical", e2 = "adgeMatrix"), function(e1, e2) {
-  ewise(.Generic, e1, e2)
+  am_ewise(.Generic, e1, e2)
 })
 
 #' @noRd
 setMethod("Ops", signature(e1 = "matrix", e2 = "adgeMatrix"), function(e1, e2) {
-  ewise(.Generic, e1, e2)
+  am_ewise(.Generic, e1, e2)
 })
 
 #' @noRd
 setMethod("Ops", signature(e1 = "Matrix", e2 = "adgeMatrix"), function(e1, e2) {
-  ewise(.Generic, e1, e2)
+  am_ewise(.Generic, e1, e2)
 })
 
 #' @noRd
 setMethod("Ops", signature(e1 = "dgeMatrix", e2 = "adgeMatrix"), function(e1, e2) {
-  ewise(.Generic, e1, e2)
+  am_ewise(.Generic, e1, e2)
 })
 
 #' @noRd

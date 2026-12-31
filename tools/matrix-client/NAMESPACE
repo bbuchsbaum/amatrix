@@ -1,0 +1,4 @@
+importClassesFrom(amatrix,Matrix,dgeMatrix,dgCMatrix)
+importMethodsFrom(amatrix,nnzero,lu)
+importFrom(amatrix,Matrix,sparseMatrix,.bdiag)
+export(check_imports)

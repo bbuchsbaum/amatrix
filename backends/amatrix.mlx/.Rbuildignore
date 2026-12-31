@@ -1,1 +1,4 @@
 ^\.omc$
+^inst/mlx$
+^src/mlx-build$
+^src/Makevars$

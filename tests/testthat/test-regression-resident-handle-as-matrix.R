@@ -29,9 +29,19 @@ test_that("resident_handle materializes through generic as.matrix in a fresh loa
   skip_if(is.na(package_root),
           "source tree not reachable (installed-pkg context)")
 
+  # Where load_all() cannot work, a fresh process with the installed package
+  # still checks the same dispatch.
+  installed <- if (.pkgload_loads_compiled_code()) NULL else {
+    dirname(getNamespaceInfo(asNamespace("amatrix"), "path"))
+  }
+
   result <- callr::r(
-    function(path) {
-      pkgload::load_all(path, quiet = TRUE)
+    function(path, installed) {
+      if (is.null(installed)) {
+        pkgload::load_all(path, quiet = TRUE)
+      } else {
+        library(amatrix, lib.loc = installed)
+      }
 
       store <- new.env(parent = emptyenv())
       backend <- list(
@@ -63,7 +73,7 @@ test_that("resident_handle materializes through generic as.matrix in a fresh loa
         generic_base = capture(base::as.matrix(h))
       )
     },
-    args = list(package_root),
+    args = list(package_root, installed),
     spinner = FALSE,
     show = FALSE
   )

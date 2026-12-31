@@ -1,0 +1,1 @@
+{"actor":"bbuchsbaum","entity":"bd-01MAZXZ9GPJGT1AE5CDV46091R","kind":"note","note_kind":"note","op":"20261229T034416.142066Z-p18200-c0001-ra4d9-he8f574","text":"24 serialization assertions passed with the existing inline methods. An isolated trial embedding native addresses in compiled closures broke restored workers and was rejected.","ts":"2026-12-29T03:44:16.142066Z","v":1}

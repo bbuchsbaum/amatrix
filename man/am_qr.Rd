@@ -12,12 +12,27 @@ am_qr(x, ...)
 \item{...}{Additional arguments passed to the underlying QR routine.}
 }
 \value{
-An object of class \code{amDenseQR} (or a wrapped sparse QR
-  for \code{adgCMatrix} input) containing the factorisation components.
+An \code{amQR} object containing the factorization components.
+  Dense factors also inherit from \code{amDenseQR}.
 }
 \description{
 Computes the QR decomposition of a matrix or \code{aMatrix}, routing to
 a backend-specific implementation when available.
+}
+\details{
+A dense CPU factor inherits from \code{qr} and retains the original
+field order, including the numeric matrix in \code{qr_obj$qr}. A sparse
+factor uses \code{Matrix::qr2rankMatrix} on the computed factor to
+estimate rank. This diagonal estimate can differ from an SVD near
+rank deficiency.
+
+Explicit backend factors normally store thin Q. Requesting full
+\code{qr.Q}, \code{qr.qy} or \code{qr.qty} on a tall factor can build
+and cache host reflectors for the additional directions. The signs and
+choice of orthogonal complement can depend on the backend. Dense QR
+options such as \code{tol} and \code{LAPACK} use the host routine.
+Use \code{\link{amatrix_materialize_host}} for a function that requires
+the original \code{qr} or \code{sparseQR} class.
 }
 \examples{
 m <- adgeMatrix(matrix(rnorm(12), 4, 3))

@@ -246,7 +246,7 @@ amatrix_compile_product <- function(
     value <- if (inherits(lhs_bound, "adgCMatrix")) {
       switch(
         op,
-        matmul = matmul(lhs_bound, y),
+        matmul = am_matmul(lhs_bound, y),
         crossprod = am_crossprod(lhs_bound, y),
         tcrossprod = am_tcrossprod(lhs_bound, y)
       )
@@ -264,7 +264,7 @@ amatrix_compile_product <- function(
 
       switch(
         op,
-        matmul = matmul(prep$x, prep$y),
+        matmul = am_matmul(prep$x, prep$y),
         crossprod = am_crossprod(prep$x, prep$y),
         tcrossprod = am_tcrossprod(prep$x, prep$y)
       )
@@ -291,7 +291,7 @@ amatrix_compile_product <- function(
   plan_fun
 }
 
-#' @export
+#' @exportS3Method print am_product_plan
 print.am_product_plan <- function(x, ...) {
   meta <- .amatrix_product_plan_meta(x)
   backend_label <- if (is.null(meta$backend)) "cpu/host" else meta$backend

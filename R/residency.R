@@ -1,67 +1,75 @@
-.amatrix_next_object_id <- function() {
-  # Double arithmetic: an integer counter overflows to NA after 2^31 objects,
-  # after which every object would share one id.
-  .amatrix_state$object_counter <- .amatrix_state$object_counter + 1
-  sprintf("%s:am:%.0f", .amatrix_state$session_id, .amatrix_state$object_counter)
-}
+.amatrix_next_object_id <- function() .Call(am_object_id, .amatrix_state)
+
+# Short-lived CPU temporaries have no resources to reclaim. Give them a
+# private environment, but register cleanup only when a factor is cached
+# or a device buffer is bound. The token is an environment so it loses
+# identity across serialization, just as R discards registered finalizers.
+.amatrix_cleanup_token <- new.env(hash = FALSE, parent = emptyenv())
 
 .amatrix_make_finalizer_env <- function(object_id) {
-  e <- new.env(parent = emptyenv())
+  e <- new.env(hash = FALSE, parent = emptyenv())
   e$object_id <- object_id
-  # cache_state holds the host_cache_valid flag in a child env that the
-  # residency registry can reference WITHOUT creating a cycle back to `e`.
-  # Previously the registry stored `finalizer_env = e` directly, which kept
-  # `e` alive forever and prevented its reg.finalizer from ever firing —
-  # causing residency entries to leak across GC cycles.
-  e$cache_state <- new.env(parent = emptyenv())
-  reg.finalizer(
-    e,
-    function(env) {
-      oid <- get0("object_id", envir = env, inherits = FALSE)
-      if (is.null(oid) || !nzchar(oid)) {
-        return(invisible(NULL))
-      }
-      # Cached factors (chol / QR / XtX / SVD) are keyed by this object's id.
-      # Once the object is unreachable no lookup can ever hit them again, so
-      # drop them here; otherwise the model cache grows without bound.
-      try(.amatrix_cache_invalidate_object(oid), silent = TRUE)
-      object_key <- paste0("obj:", oid)
-      entry <- get0(object_key, envir = .amatrix_state$residency, inherits = FALSE)
-      if (is.null(entry)) {
-        return(invisible(NULL))
-      }
-      backend_name <- entry$backend
-      resident_key <- entry$resident_key
-      rm(list = object_key, envir = .amatrix_state$residency)
-      backend <- tryCatch(
-        .amatrix_get_backend(backend_name),
-        error = function(e) NULL
-      )
-      if (!is.null(backend) && .amatrix_backend_residency_capable(backend)) {
-        if (isTRUE(entry$sparse) && is.function(backend$sparse_resident_drop)) {
-          try(backend$sparse_resident_drop(resident_key), silent = TRUE)
-        } else {
-          try(backend$resident_drop(resident_key), silent = TRUE)
-        }
-      } else if (identical(backend_name, "mlx") && requireNamespace("amatrix.mlx", quietly = TRUE)) {
-        ns <- asNamespace("amatrix.mlx")
-        drop_fun <- tryCatch(
-          get(
-            if (isTRUE(entry$sparse)) "amatrix_mlx_sparse_drop" else "amatrix_mlx_resident_drop",
-            envir = ns,
-            inherits = FALSE
-          ),
-          error = function(e) NULL
-        )
-        if (!is.null(drop_fun)) {
-          try(drop_fun(resident_key), silent = TRUE)
-        }
-      }
-      invisible(NULL)
-    },
-    onexit = TRUE
-  )
+  # Callers have just allocated a new id. A pre-existing device binding
+  # belongs to another object. The next upload invalidates this token.
+  generation <- .amatrix_state$residency_generation
+  if (!is.null(generation)) e$host_only <- generation
   e
+}
+
+.amatrix_register_cleanup <- function(x) {
+  e <- x@finalizer_env
+  if (!identical(e$cleanup_token, .amatrix_cleanup_token)) {
+    reg.finalizer(e, .amatrix_finalize_object, onexit = TRUE)
+    e$cleanup_token <- .amatrix_cleanup_token
+  }
+  invisible(NULL)
+}
+
+.amatrix_finalize_object <- function(env) {
+  oid <- get0("object_id", envir = env, inherits = FALSE)
+  if (is.null(oid) || !nzchar(oid)) {
+    return(invisible(NULL))
+  }
+  # Cached factors (chol / QR / XtX / SVD) are keyed by this object's id.
+  # Once the object is unreachable no lookup can ever hit them again, so
+  # drop them here; otherwise the model cache grows without bound.
+  if (length(.amatrix_state$model_cache)) {
+    try(.amatrix_cache_invalidate_object(oid), silent = TRUE)
+  }
+  if (!length(.amatrix_state$residency)) return(invisible(NULL))
+  object_key <- paste0("obj:", oid)
+  entry <- get0(object_key, envir = .amatrix_state$residency, inherits = FALSE)
+  if (is.null(entry)) {
+    return(invisible(NULL))
+  }
+  backend_name <- entry$backend
+  resident_key <- entry$resident_key
+  if (!.amatrix_forget_binding(object_key, entry)) return(invisible(NULL))
+  backend <- tryCatch(
+    .amatrix_get_backend(backend_name),
+    error = function(e) NULL
+  )
+  if (!is.null(backend) && .amatrix_backend_residency_capable(backend)) {
+    if (isTRUE(entry$sparse) && is.function(backend$sparse_resident_drop)) {
+      try(backend$sparse_resident_drop(resident_key), silent = TRUE)
+    } else {
+      try(backend$resident_drop(resident_key), silent = TRUE)
+    }
+  } else if (identical(backend_name, "mlx") && requireNamespace("amatrix.mlx", quietly = TRUE)) {
+    ns <- asNamespace("amatrix.mlx")
+    drop_fun <- tryCatch(
+      get(
+        if (isTRUE(entry$sparse)) "amatrix_mlx_sparse_drop" else "amatrix_mlx_resident_drop",
+        envir = ns,
+        inherits = FALSE
+      ),
+      error = function(e) NULL
+    )
+    if (!is.null(drop_fun)) {
+      try(drop_fun(resident_key), silent = TRUE)
+    }
+  }
+  invisible(NULL)
 }
 
 .amatrix_object_key <- function(x) {
@@ -86,11 +94,29 @@
 }
 
 .amatrix_resident_entry <- function(x) {
+  generation <- .amatrix_state$residency_generation
+  if (is.null(generation)) return(NULL)
   object_key <- .amatrix_object_key(x)
   if (is.null(object_key)) {
     return(NULL)
   }
-  get0(object_key, envir = .amatrix_state$residency, inherits = FALSE)
+  entry <- get0(object_key, envir = .amatrix_state$residency, inherits = FALSE)
+  if (is.null(entry)) {
+    # A miss stays valid until the next upload, even if unrelated entries
+    # are released. The token loses identity across serialization.
+    env <- x@finalizer_env
+    if (identical(env$object_id, x@object_id)) {
+      env$host_only <- generation
+    }
+  }
+  entry
+}
+
+# The slot is authoritative for ordinary and read-through vectors. Mutable
+# device handles can supersede either, including a previous host download.
+.amatrix_host_slot_stale <- function(x) {
+  env <- x@finalizer_env
+  isTRUE(env$host_deferred) || isTRUE(env$cache_state$modified)
 }
 
 .amatrix_is_dead_deferred <- function(x) {
@@ -123,48 +149,36 @@
   )
 }
 
-# Release the device buffer of a prior residency entry that is about to be
-# overwritten by a rebind. Only drops a key that is (a) still live on its
-# backend and (b) not referenced by any OTHER registry object (aliased keys are
-# shared and must survive). Returns TRUE only when it actually dropped a buffer.
-.amatrix_release_prior_resident_key <- function(current_object_key, prev) {
-  backend <- tryCatch(.amatrix_get_backend(prev$backend), error = function(e) NULL)
-  if (is.null(backend) || !.amatrix_backend_residency_capable(backend)) {
-    return(invisible(FALSE))
-  }
+# Keep a reverse index of object ids, never the objects or their finalizer
+# environments. Looking up the last owner or rotating a key then costs work
+# proportional to the number of aliases, independent of other live matrices.
+.amatrix_buffer_id <- function(backend, key, sparse) {
+  paste0(if (isTRUE(sparse)) "s" else "d", nchar(backend), ":", backend, key)
+}
 
-  # A dead key is already gone from device memory — nothing to leak.
-  live <- if (isTRUE(prev$sparse)) {
-    is.function(backend$sparse_resident_has) &&
-      isTRUE(backend$sparse_resident_has(prev$resident_key))
-  } else {
-    is.function(backend$resident_has) &&
-      isTRUE(backend$resident_has(prev$resident_key))
+# Remove one binding. TRUE means the caller now owns the last reference.
+.amatrix_forget_binding <- function(object_key, entry) {
+  owners <- .amatrix_state$resident_owners
+  id <- .amatrix_buffer_id(entry$backend, entry$resident_key, entry$sparse)
+  keys <- owners[[id]]
+  rest <- keys[keys != object_key]
+  rm(list = object_key, envir = .amatrix_state$residency)
+  # Check for an empty registry on removal, not on every host operation.
+  if (!length(.amatrix_state$residency)) .amatrix_state$residency_generation <- NULL
+  if (length(rest)) {
+    owners[[id]] <- rest
+    return(FALSE)
   }
-  if (!live) {
-    return(invisible(FALSE))
-  }
+  if (length(keys)) rm(list = id, envir = owners)
+  TRUE
+}
 
-  # Do not drop a key another registry entry still points at (alias).
-  for (rk in ls(envir = .amatrix_state$residency, all.names = TRUE)) {
-    if (identical(rk, current_object_key)) {
-      next
-    }
-    entry <- get0(rk, envir = .amatrix_state$residency, inherits = FALSE)
-    if (!is.null(entry) &&
-        identical(entry$backend, prev$backend) &&
-        identical(entry$resident_key, prev$resident_key) &&
-        identical(isTRUE(entry$sparse), isTRUE(prev$sparse))) {
-      return(invisible(FALSE))
-    }
-  }
-
-  drop_fn <- if (isTRUE(prev$sparse)) backend$sparse_resident_drop else backend$resident_drop
-  if (is.function(drop_fn)) {
-    try(drop_fn(prev$resident_key), silent = TRUE)
-    return(invisible(TRUE))
-  }
-  invisible(FALSE)
+# Benchmark workers also need to forget keys they have already dropped.
+.amatrix_drop_resident_binding <- function(x) {
+  entry <- .amatrix_resident_entry(x)
+  if (is.null(entry)) return(invisible(FALSE))
+  .amatrix_forget_binding(.amatrix_object_key(x), entry)
+  invisible(TRUE)
 }
 
 .amatrix_bind_resident <- function(x, backend, resident_key, sparse = FALSE) {
@@ -173,21 +187,38 @@
     return(x)
   }
 
-  # Rebinding to a new device buffer must not orphan the previous one. If a
-  # prior entry exists for this object pointing at a different (backend, key),
-  # release that buffer first (alias-safe) so it is not silently leaked.
+  # Do not drop the prior key while another Matrix still uses it.
   prev <- get0(object_key, envir = .amatrix_state$residency, inherits = FALSE)
-  if (!is.null(prev) &&
-      !(identical(prev$backend, backend) &&
-        identical(prev$resident_key, resident_key) &&
-        identical(isTRUE(prev$sparse), isTRUE(sparse)))) {
-    .amatrix_release_prior_resident_key(object_key, prev)
+  id <- .amatrix_buffer_id(backend, resident_key, sparse)
+  owners <- .amatrix_state$resident_owners
+  if (is.null(prev) || !identical(prev$backend, backend) ||
+      !identical(prev$resident_key, resident_key) ||
+      !identical(isTRUE(prev$sparse), isTRUE(sparse))) {
+    if (!is.null(prev) && .amatrix_forget_binding(object_key, prev)) {
+      .amatrix_release_resident_key(prev$backend, prev$resident_key, sparse = prev$sparse)
+    }
+    owners[[id]] <- c(owners[[id]], object_key)
   }
 
   # Store cache_state (a forward-only child env), NOT finalizer_env itself —
   # a direct ref to finalizer_env would form a cycle that prevents GC from
   # firing its finalizer, leaking residency entries.
-  cache_state <- if (inherits(x, "adgeMatrix")) x@finalizer_env$cache_state else NULL
+  .amatrix_register_cleanup(x)
+  cache_state <- NULL
+  if (inherits(x, "adgeMatrix")) {
+    e <- x@finalizer_env
+    if (is.null(e$cache_state)) {
+      e$cache_state <- new.env(hash = FALSE, parent = emptyenv())
+    }
+    cache_state <- e$cache_state
+    # The registry already interns this key. Keep only its name for
+    # checking eager host copies, never a reference to a device or owner.
+    cache_state$registry_key <- as.name(object_key)
+  }
+  # Invalidate all cached misses before a new binding becomes visible.
+  # Another copy can have the same object id and a different environment.
+  generation <- new.env(hash = FALSE, parent = emptyenv())
+  .amatrix_state$residency_generation <- generation
   assign(
     object_key,
     list(
@@ -198,58 +229,47 @@
     ),
     envir = .amatrix_state$residency
   )
+  # A finalizer may have released the last prior key during allocation.
+  if (is.null(.amatrix_state$residency_generation))
+    .amatrix_state$residency_generation <- generation
 
   if (inherits(x, "adgeMatrix") && !isTRUE(sparse) && !isTRUE(x@finalizer_env$host_deferred)) {
-    x@finalizer_env$cache_state$host_cache_valid <- TRUE
+    cache_state$host_cache_valid <- TRUE
   }
 
   x
 }
 
 .amatrix_update_resident_aliases <- function(backend, old_key, new_key = NULL, sparse = FALSE) {
-  registry_keys <- ls(envir = .amatrix_state$residency, all.names = TRUE)
-  updated <- 0L
-
-  for (registry_key in registry_keys) {
-    entry <- get0(registry_key, envir = .amatrix_state$residency, inherits = FALSE)
-    if (is.null(entry) ||
-        !identical(entry$backend, backend) ||
-        !identical(entry$resident_key, old_key) ||
-        !identical(isTRUE(entry$sparse), isTRUE(sparse))) {
-      next
-    }
-
-    if (!is.null(new_key)) {
+  owners <- .amatrix_state$resident_owners
+  id <- .amatrix_buffer_id(backend, old_key, sparse)
+  keys <- owners[[id]]
+  if (!length(keys)) return(0L)
+  rotate <- !is.null(new_key) && !identical(new_key, old_key)
+  if (rotate) {
+    next_id <- .amatrix_buffer_id(backend, new_key, sparse)
+    owners[[next_id]] <- c(owners[[next_id]], keys)
+    rm(list = id, envir = owners)
+  }
+  registry <- .amatrix_state$residency
+  for (key in keys) {
+    entry <- registry[[key]]
+    if (rotate) {
       entry$resident_key <- new_key
+      registry[[key]] <- entry
     }
-
     cs <- entry$cache_state
-    if (!is.null(cs) && is.environment(cs)) {
+    if (is.environment(cs)) {
       cs$host_cache_valid <- FALSE
+      cs$modified <- TRUE
     }
-
-    assign(registry_key, entry, envir = .amatrix_state$residency)
-    updated <- updated + 1L
+    if (length(.amatrix_state$model_cache))
+      .amatrix_cache_invalidate_object(substring(key, 5L))
   }
-
-  updated
+  length(keys)
 }
 
-.amatrix_drop_resident_binding <- function(x) {
-  object_key <- .amatrix_object_key(x)
-  if (is.null(object_key)) {
-    return(invisible(FALSE))
-  }
-
-  if (exists(object_key, envir = .amatrix_state$residency, inherits = FALSE)) {
-    rm(list = object_key, envir = .amatrix_state$residency)
-    return(invisible(TRUE))
-  }
-
-  invisible(FALSE)
-}
-
-.amatrix_release_resident <- function(x) {
+.amatrix_release_resident <- function(x, keep_view = FALSE) {
   if (!inherits(x, "aMatrix")) {
     return(invisible(FALSE))
   }
@@ -259,35 +279,21 @@
     return(invisible(FALSE))
   }
 
-  # A deferred adgeMatrix has no authoritative host copy (host @x is NaN
-  # placeholders); its only real data lives in the device buffer we are about
-  # to drop. Download the host copy first so amatrix_release_resident()'s
-  # documented contract holds — "the object remains fully usable afterwards:
-  # its data is served from the host copy". Without this the object becomes
-  # dead-deferred and later host access (including reuse through an
-  # am_product_plan) throws or reads NaN.
+  # Keep the binding live if a required download fails. An in-place
+  # operation can make even an initially eager object's host slot stale.
   if (inherits(x, "adgeMatrix")) {
     fenv <- x@finalizer_env
-    if (isTRUE(fenv$host_deferred) && is.null(fenv$host_x)) {
-      tryCatch(amatrix_materialize_dense(x), error = function(e) NULL)
+    if (isTRUE(fenv$cache_state$modified) ||
+        (isTRUE(fenv$host_deferred) && is.null(fenv$host_x))) {
+      amatrix_materialize_dense(x)
+    } else if (!keep_view && isTRUE(fenv$host_view)) {
+      .amatrix_force_host_view(x)
     }
   }
-
-  backend <- tryCatch(.amatrix_get_backend(entry$backend), error = function(e) NULL)
-  if (!is.null(backend) && .amatrix_backend_residency_capable(backend)) {
-    if (isTRUE(entry$sparse) &&
-        is.function(backend$sparse_resident_has) &&
-        isTRUE(backend$sparse_resident_has(entry$resident_key)) &&
-        is.function(backend$sparse_resident_drop)) {
-      try(backend$sparse_resident_drop(entry$resident_key), silent = TRUE)
-    } else if (is.function(backend$resident_has) &&
-               isTRUE(backend$resident_has(entry$resident_key)) &&
-               is.function(backend$resident_drop)) {
-      try(backend$resident_drop(entry$resident_key), silent = TRUE)
-    }
+  if (.amatrix_forget_binding(.amatrix_object_key(x), entry)) {
+    .amatrix_release_resident_key(entry$backend, entry$resident_key, sparse = entry$sparse)
   }
-
-  .amatrix_drop_resident_binding(x)
+  invisible(TRUE)
 }
 
 .amatrix_resident_backend <- function(x) {
@@ -298,7 +304,7 @@
   entry$backend
 }
 
-.amatrix_live_resident_backend <- function(x) {
+.amatrix_live_resident_entry <- function(x) {
   entry <- .amatrix_resident_entry(x)
   if (is.null(entry)) {
     return(NULL)
@@ -310,7 +316,11 @@
     return(NULL)
   }
 
-  entry$backend
+  entry
+}
+
+.amatrix_live_resident_backend <- function(x) {
+  .amatrix_live_resident_entry(x)$backend
 }
 
 .amatrix_resident_key <- function(x, backend = NULL) {
@@ -327,8 +337,9 @@
 }
 
 .amatrix_backend_residency_capable <- function(backend) {
-  required <- c("resident_store", "resident_has", "resident_drop")
-  all(vapply(required, function(field) is.function(backend[[field]]), logical(1)))
+  is.function(backend[["resident_store"]]) &&
+    is.function(backend[["resident_has"]]) &&
+    is.function(backend[["resident_drop"]])
 }
 
 .amatrix_backend_has_resident_key <- function(backend, resident_key, sparse = FALSE) {
@@ -366,6 +377,9 @@
 
 .amatrix_backend_supports_resident_op <- function(backend, method, x = NULL, y = NULL) {
   if (inherits(x, "adgCMatrix") && method %in% c("matmul", "crossprod", "tcrossprod")) {
+    # The resident SpMM interface takes a dense RHS and produces dense
+    # output. A sparse RHS must never go through its upload or host shim.
+    if (inherits(y, "sparseMatrix")) return(FALSE)
     sparse_fn <- if (identical(method, "matmul") && is.function(backend$spmm_resident_key)) {
       backend$spmm_resident_key
     } else if (is.function(backend$spmm_resident)) {
@@ -473,7 +487,7 @@ amatrix_residency_info <- function(x) {
 
 # ── Residency tripwire ──────────────────────────────────────────────────────
 #
-# Track 3 mechanism: every real GPU-to-host copy is routed through
+# Track 3 mechanism: transfers requested by the host materializer use
 # `.amatrix_tripwire_record()`. Tests that enable the tripwire (via the
 # `amatrix.residency.tripwire` option or the `AMATRIX_RESIDENCY_TRIPWIRE=1`
 # env var) assert that the counter is 0 after an op, which would mean S4
@@ -481,8 +495,8 @@ amatrix_residency_info <- function(x) {
 # resident tensor home. See planning_docs/quality-tracking.md §7 rule 6.
 #
 # The tripwire does NOT fire on host-only reads (e.g. an adgeMatrix that
-# was never pushed to GPU) — only on actual backend$resident_materialize()
-# calls.
+# was never pushed to GPU). Direct native reads of a Matrix slot bypass the
+# R materializer and are tested separately with R memory profiling.
 
 .amatrix_tripwire_enabled <- function() {
   opt <- getOption("amatrix.residency.tripwire")
@@ -524,11 +538,28 @@ amatrix_residency_info <- function(x) {
   invisible()
 }
 
-amatrix_materialize_dense <- function(x) {
-  stopifnot(inherits(x, "adgeMatrix"))
+.amatrix_force_host_view <- function(x) {
+  if (.Call(am_force_host, x@x) && .amatrix_tripwire_enabled()) {
+    entry <- .amatrix_resident_entry(x)
+    .amatrix_tripwire_record("materialize_dense.view", entry$backend,
+                             entry$resident_key, x@Dim)
+  }
+  invisible(NULL)
+}
 
-  # ── Deferred path: host data not yet downloaded ──────────────────────────
+amatrix_materialize_dense <- function(x) {
+  if (!inherits(x, "adgeMatrix")) stop("expected an adgeMatrix", call. = FALSE)
+
+  # In-place handle operations invalidate both an eager slot and any
+  # earlier download. Reuse the deferred path to keep the next host copy
+  # after release without modifying a shared R vector in place.
   fenv <- x@finalizer_env
+  if (isTRUE(fenv$cache_state$modified)) {
+    fenv$host_deferred <- TRUE
+    fenv$host_view <- NULL
+    fenv$host_x <- NULL
+    fenv$cache_state$modified <- FALSE
+  }
   if (isTRUE(fenv$host_deferred)) {
     if (.amatrix_is_dead_deferred(x)) {
       .amatrix_dead_deferred_error()
@@ -546,19 +577,28 @@ amatrix_materialize_dense <- function(x) {
             entry$backend, entry$resident_key, x@Dim
           )
           mat <- backend$resident_materialize(entry$resident_key)
-          host_mat <- if (is.matrix(mat)) mat else as.matrix(mat)
-          base::dimnames(host_mat) <- x@Dimnames
-          fenv$host_x <- host_mat
+          # Convert a base matrix only once. Updating dimnames on a shared
+          # base matrix would also copy the entire downloaded payload.
+          if (!is.matrix(mat) && !inherits(mat, "dgeMatrix")) mat <- as.matrix(mat)
+          host <- .amatrix_dense_base(mat)
+          if (!identical(unname(host@Dim), unname(x@Dim))) {
+            stop("resident backend returned unexpected dimensions", call. = FALSE)
+          }
+          fenv$host_x <- .amatrix_plain_dge(host@x, x@Dim, x@Dimnames)
         }
       }
       if (is.null(fenv$host_x)) {
         stop("deferred adgeMatrix lost its GPU resident data", call. = FALSE)
       }
     }
-    return(.amatrix_dense_base(fenv$host_x))
+    # Earlier serialized objects may still have a base matrix here.
+    host <- .amatrix_dense_base(fenv$host_x)
+    if (identical(host@Dimnames, x@Dimnames)) return(host)
+    return(.amatrix_plain_dge(host@x, x@Dim, x@Dimnames))
   }
 
   if (isTRUE(fenv$cache_state$host_cache_valid)) {
+    if (isTRUE(fenv$host_view)) .amatrix_force_host_view(x)
     return(.amatrix_plain_dge(x@x, x@Dim, x@Dimnames, x@factors))
   }
 
@@ -597,13 +637,19 @@ amatrix_materialize_dense <- function(x) {
 #' \code{Matrix}-package object on the host. For \code{adgeMatrix}
 #' inputs the result is a \code{dgeMatrix}; for \code{adgCMatrix}
 #' inputs the result is a \code{dgCMatrix}; for \code{aTransposeView}
-#' the transposed dense host matrix is returned. Host-only objects are
-#' returned unchanged.
+#' the transposed dense host matrix is returned. An \code{amQR} returns
+#' the CPU factor or reconstructs a host factor from the backend data.
+#' An \code{amChol} returns the upper-triangular class used by the
+#' installed version of \code{Matrix::chol}. An \code{amLU} returns its
+#' \code{denseLU} factor. For empty or missing-value LU inputs without
+#' a cached factor, \code{Matrix::lu} determines the result or error.
+#' Other host-only objects are returned unchanged.
 #'
 #' @param x An \code{aMatrix} object (\code{adgeMatrix},
-#'   \code{adgCMatrix}, or \code{aTransposeView}).
+#'   \code{adgCMatrix}, or \code{aTransposeView}) or a factor
+#'   (\code{amQR}, \code{amChol}, or \code{amLU}).
 #'
-#' @return A \code{dgeMatrix}, \code{dgCMatrix}, or the original object
+#' @return A host matrix, a host factorization, or the original object
 #'   if no materialization is needed.
 #'
 #' @examples
@@ -615,6 +661,8 @@ amatrix_materialize_dense <- function(x) {
 #'   \code{\link{amatrix_gc}}
 #' @export
 amatrix_materialize_host <- function(x) {
+  host <- .Call(am_cpu_materialize, .amatrix_state, x, FALSE)
+  if (!is.null(host)) return(host)
   if (inherits(x, "adgeMatrix")) {
     return(amatrix_materialize_dense(x))
   }
@@ -627,6 +675,9 @@ amatrix_materialize_host <- function(x) {
     return(.amatrix_plain_dgc(x))
   }
 
+  if (inherits(x, "amQR")) return(.amatrix_qr_host(x))
+  if (inherits(x, "amChol")) return(.amatrix_chol_host(x))
+  if (inherits(x, "amLU")) return(.amatrix_lu_host(x))
   x
 }
 

@@ -91,7 +91,7 @@ static af_array arrayfire_matrix_from_r(SEXP x) {
   float* buffer = (float*) arrayfire_xmalloc(size * sizeof(float));
   af_array out = 0;
 
-  copy_r_to_row_major_f32(buffer, REAL(x), nrow, ncol);
+  copy_r_to_row_major_f32(buffer, REAL_RO(x), nrow, ncol);
   af_create_array(&out, buffer, 2, dims, f32);
   free(buffer);
   return out;
@@ -114,7 +114,7 @@ static af_array amatrix_af_from_r(SEXP x) {
   SEXP dim = getAttrib(x, R_DimSymbol);
   int m = INTEGER(dim)[0], n = INTEGER(dim)[1];
   dim_t dims[2] = {(dim_t)m, (dim_t)n};
-  float *buf = amatrix_af_r_to_f32(REAL(x), m * n);
+  float *buf = amatrix_af_r_to_f32(REAL_RO(x), m * n);
   af_array out = 0;
   af_create_array(&out, buf, 2, dims, f32);
   free(buf);
@@ -790,6 +790,8 @@ SEXP amatrix_arrayfire_ewise_resident_bridge(SEXP lhs_key, SEXP rhs, SEXP op, SE
   else if (strcmp(op_name, "-") == 0) err = af_sub(&eout->array, elhs->array, arhs, false);
   else if (strcmp(op_name, "*") == 0) err = af_mul(&eout->array, elhs->array, arhs, false);
   else if (strcmp(op_name, "/") == 0) err = af_div(&eout->array, elhs->array, arhs, false);
+  else if (strcmp(op_name, "r-") == 0) err = af_sub(&eout->array, arhs, elhs->array, false);
+  else if (strcmp(op_name, "r/") == 0) err = af_div(&eout->array, arhs, elhs->array, false);
   else { if (own_arhs) af_release_array(arhs); error("unsupported ewise op: %s", op_name); }
 
   if (own_arhs) af_release_array(arhs);
@@ -1749,7 +1751,7 @@ static af_array af_dist_upload(SEXP x) {
   dim_t dims[2] = {(dim_t)nrow, (dim_t)ncol};
   size_t n = (size_t)nrow * (size_t)ncol;
   float* buf = (float*) arrayfire_xmalloc(n * sizeof(float));
-  const double* src = REAL(x);
+  const double* src = REAL_RO(x);
   for (size_t i = 0; i < n; i++) buf[i] = (float)src[i];
   af_array out = 0;
   af_create_array(&out, buf, 2, dims, f32);
@@ -2662,7 +2664,7 @@ SEXP amatrix_arrayfire_sparse_store_bridge(SEXP key_r, SEXP values_r,
   if (!e->values || !e->row_idx || !e->col_ptr)
     error("sparse_store: allocation failed");
 
-  memcpy(e->values,  REAL(values_r),    (size_t)nnz * sizeof(double));
+  memcpy(e->values,  REAL_RO(values_r), (size_t)nnz * sizeof(double));
   memcpy(e->row_idx, INTEGER(i_r),      (size_t)nnz * sizeof(int));
   memcpy(e->col_ptr, INTEGER(p_r),      (size_t)(ncol + 1) * sizeof(int));
 
@@ -2788,7 +2790,7 @@ SEXP amatrix_arrayfire_spmm_bridge(SEXP values_r, SEXP p_r, SEXP i_r,
   double *res   = REAL(out_r);
   for (int k = 0; k < out_nrow * B_ncol; k++) res[k] = 0.0;
 
-  const double *xdata = REAL(values_r);
+  const double *xdata = REAL_RO(values_r);
   const double *bdata = REAL(B_r);
   const int    *xi    = INTEGER(i_r);
   const int    *xp    = INTEGER(p_r);

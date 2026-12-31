@@ -27,9 +27,7 @@ dispatch_args <- commandArgs(trailingOnly = TRUE)
 expr <- sprintf(
   paste(
     "setwd(%s); source(%s, local = globalenv());",
-    "args <- parse_args(%s);",
-    "initialize_regression_benchmark_context();",
-    "if (isTRUE(args$worker)) run_worker(args) else run_master(args)"
+    "benchmark_regression_dispatch(%s, allow_relaunch = FALSE)"
   ),
   r_string_literal(repo_root),
   r_string_literal(script_target),

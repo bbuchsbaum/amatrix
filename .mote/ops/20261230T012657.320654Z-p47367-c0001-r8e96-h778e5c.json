@@ -1,0 +1,1 @@
+{"actor":"bbuchsbaum","entity":"bd-01MB289XD6MC2182S4M8TSW6FV","kind":"note","note_kind":"note","op":"20261230T012657.320654Z-p47367-c0001-r8e96-h778e5c","text":"Preserve explicit NULL in both short and retained scopes. NULL-specific Gram regression passed on all eight installed builds and checks operand order.","ts":"2026-12-30T01:26:57.320654Z","v":1}

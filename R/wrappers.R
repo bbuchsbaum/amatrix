@@ -8,6 +8,22 @@
   is.matrix(value) && is.logical(value)
 }
 
+# Adopt a computed Matrix result. Both its CSC slots and the template's
+# dispatch metadata have already been validated. Never inherit an object's
+# identity, residency, cached factors or user attributes from the template.
+.amatrix_wrap_computed <- function(template, value) {
+  if (inherits(value, "dgeMatrix") && !length(value@factors) &&
+      inherits(template, c("adgeMatrix", "adgCMatrix"))) {
+    return(.amatrix_adopt_dense(value@x, value@Dim, value@Dimnames,
+      template@preferred_backend, template@policy, template@precision,
+      .amatrix_next_object_id(), ""))
+  }
+  if (inherits(template, "adgCMatrix") && inherits(value, "dgCMatrix")) {
+    return(.amatrix_adopt_sparse(value, template@preferred_backend, template@policy, template@precision))
+  }
+  .amatrix_rewrap_like(template, value)
+}
+
 .amatrix_rewrap_like <- function(template, value) {
   if (inherits(template, "adlgeMatrix")) {
     if (inherits(value, "sparseMatrix") && inherits(value, "lsparseMatrix")) {
@@ -115,7 +131,7 @@
       ))
     }
     return(new_adgeMatrix(
-      as.matrix(value),
+      if (inherits(value, "dgeMatrix")) value else as.matrix(value),
       preferred_backend = template@preferred_backend,
       policy = template@policy,
       precision = template@precision
@@ -146,7 +162,7 @@
 }
 
 .amatrix_host_arg <- function(value) {
-  if (inherits(value, "aMatrix")) {
+  if (inherits(value, c("aMatrix", "aTransposeView"))) {
     return(amatrix_materialize_host(value))
   }
   value
@@ -264,7 +280,14 @@
 }
 
 .amatrix_sparse_rhs_lowerable <- function(x, y) {
-  inherits(y, "adgCMatrix") && (
+  # On CPU, Matrix handles dense by sparse directly. Lowering through
+  # transposes would allocate two extra dense matrices and a temporary id.
+  if (!inherits(y, "adgCMatrix")) return(FALSE)
+  if (inherits(x, "adgeMatrix") && .amatrix_cpu_first(x) && .amatrix_cpu_first(y) &&
+      is.null(.amatrix_resident_entry(x)) && is.null(.amatrix_resident_entry(y))) {
+    return(FALSE)
+  }
+  (
     inherits(x, "adgeMatrix") ||
       inherits(x, "aTransposeView") ||
       inherits(x, "denseMatrix") ||
@@ -275,6 +298,8 @@
 
 .amatrix_retarget_for_sparse_rhs <- function(x, y, vector_as = c("row", "col")) {
   stopifnot(inherits(y, "adgCMatrix"))
+  if (inherits(x, "adgeMatrix") && identical(x@preferred_backend, y@preferred_backend) &&
+      identical(x@policy, y@policy) && identical(x@precision, y@precision)) return(x)
   vector_as <- match.arg(vector_as)
 
   if (is.numeric(x) && is.null(dim(x))) {
@@ -306,13 +331,6 @@
   )
 }
 
-.amatrix_transpose_dimnames <- function(dn) {
-  if (is.null(dn) || length(dn) != 2L) {
-    return(list(NULL, NULL))
-  }
-  rev(dn)
-}
-
 .amatrix_transpose_dense_result <- function(value, template) {
   if (inherits(value, "adgeMatrix")) {
     backend_name <- .amatrix_live_resident_backend(value)
@@ -323,26 +341,20 @@
         source <- .amatrix_prepare_resident_arg(value, backend_name, promote_amatrix = FALSE)
         if (!is.null(source)) {
           out_key <- .amatrix_next_resident_key(backend_name)
+          host <- NULL
           ok <- tryCatch(
             {
               backend$transpose_resident(source$key, out_key)
-              TRUE
+              if (!.amatrix_defer_host_active(backend)) host <- backend$resident_materialize(out_key)
+              isTRUE(backend$resident_has(out_key))
             },
-            error = function(e) {
-              try(backend$resident_drop(out_key), silent = TRUE)
-              FALSE
-            }
+            error = function(e) FALSE
           )
           if (ok) {
-            obj <- new_adgeMatrix_deferred(
-              dim = rev(dim(value)),
-              dimnames = .amatrix_transpose_dimnames(value@Dimnames),
-              preferred_backend = template@preferred_backend,
-              policy = template@policy,
-              precision = template@precision
-            )
-            return(.amatrix_bind_resident(obj, backend_name, out_key))
+            result <- list(value = host, backend = backend_name, resident_key = out_key)
+            return(.amatrix_resident_wrap(template, result, out_dim = rev(dim(value))))
           }
+          try(backend$resident_drop(out_key), silent = TRUE)
         }
       }
     }
@@ -354,7 +366,16 @@
 .amatrix_lower_sparse_rhs_matmul <- function(x, y) {
   lhs <- .amatrix_retarget_for_sparse_rhs(x, y, vector_as = "row")
   if (inherits(y, "adgCMatrix")) {
-    choice <- .amatrix_backend_for(y, "matmul", y = lhs)
+    choice <- if (isTRUE(y@finalizer_env$auto_spmm)) {
+      plan <- .amatrix_backend_for(lhs, "matmul", y = y)
+      if (identical(plan$backend, .amatrix_state$builtin_cpu)) {
+        value <- .Call(am_cpu_planned_product, .amatrix_state, lhs, y, 0L)
+        if (!is.null(value)) return(value)
+      }
+      plan
+    } else {
+      .amatrix_backend_for(y, "matmul", y = lhs)
+    }
     resident <- .amatrix_try_dense_sparse_resident_matmul(lhs, y, choice$name)
     if (!is.null(resident)) {
       return(.amatrix_resident_wrap(lhs, resident, out_dim = c(nrow(lhs), ncol(y))))
@@ -383,10 +404,10 @@
   }
 
   if (inherits(value, "adgCMatrix") && is.function(backend$sparse_resident_store)) {
-    current_backend <- .amatrix_live_resident_backend(value)
-    resident_key <- .amatrix_resident_key(value, backend = backend_name)
-    if (!is.null(resident_key) && isTRUE(backend$sparse_resident_has(resident_key))) {
-      return(list(key = resident_key, temporary = FALSE, tracked = TRUE, sparse = TRUE))
+    entry <- .amatrix_live_resident_entry(value)
+    current_backend <- entry$backend
+    if (identical(current_backend, backend_name) && isTRUE(entry$sparse)) {
+      return(list(key = entry$resident_key, temporary = FALSE, tracked = TRUE, sparse = TRUE))
     }
     if (!isTRUE(promote_amatrix)) {
       return(NULL)
@@ -436,17 +457,17 @@
   }
 
   if (inherits(value, "adgeMatrix")) {
-    current_backend <- .amatrix_live_resident_backend(value)
-    resident_key <- .amatrix_resident_key(value, backend = backend_name)
-    if (!is.null(resident_key) && isTRUE(backend$resident_has(resident_key))) {
-      return(list(key = resident_key, temporary = FALSE, tracked = TRUE))
+    entry <- .amatrix_live_resident_entry(value)
+    current_backend <- entry$backend
+    if (identical(current_backend, backend_name) && !isTRUE(entry$sparse)) {
+      return(list(key = entry$resident_key, temporary = FALSE, tracked = TRUE))
     }
     if (!isTRUE(promote_amatrix)) {
       return(NULL)
     }
 
     resident_key <- .amatrix_next_resident_key(backend_name)
-    backend$resident_store(resident_key, amatrix_materialize_host(value))
+    .amatrix_store_dense(backend, resident_key, value)
     if (!is.null(current_backend) && !identical(current_backend, backend_name)) {
       return(list(key = resident_key, temporary = TRUE, tracked = FALSE))
     }
@@ -516,21 +537,22 @@
 }
 
 .amatrix_cleanup_temp_resident_safe <- function(args, backend_name) {
-  try(.amatrix_cleanup_temp_resident(args, backend_name), silent = TRUE)
+  for (arg in args) {
+    if (isTRUE(arg$temporary)) {
+      try(.amatrix_cleanup_temp_resident(args, backend_name), silent = TRUE)
+      break
+    }
+  }
   invisible(NULL)
 }
 
 # ── Deferred host materialization helpers ──────────────────────────────────
-# When active, resident ops skip the GPU→CPU download.  The result is wrapped
-# in a deferred adgeMatrix whose @x holds NaN until the first host access
-# triggers a transparent download via amatrix_materialize_dense().
-
-# Returns TRUE when the caller should skip host materialization.
-# Default remains FALSE for the public adgeMatrix path. Backends can opt into
-# the deferred resident result path by setting the global option during
-# benchmarks or fused pipelines.
-.amatrix_defer_host_active <- function() {
-  isTRUE(getOption("amatrix.defer_host", FALSE))
+# Automatic deferral requires a real, independently owned double vector
+# that Matrix methods can read and serialize. The explicit TRUE option
+# retains the older device-only contract for controlled pipelines.
+.amatrix_defer_host_active <- function(backend = NULL) {
+  setting <- getOption("amatrix.defer_host")
+  if (is.null(setting)) is.function(backend$resident_view) else isTRUE(setting)
 }
 
 # Wrap a resident op result as either a deferred or eager adgeMatrix.
@@ -553,13 +575,26 @@
     # Dims may have changed (e.g., crossprod changes shape) — only reuse
     # dimnames if they match the output shape.
     if (!identical(as.integer(out_dim), template@Dim)) dn <- list(NULL, NULL)
-    obj <- new_adgeMatrix_deferred(
-      dim      = out_dim,
-      dimnames = dn,
-      preferred_backend = template@preferred_backend,
-      policy    = template@policy,
-      precision = template@precision
-    )
+    if (is.null(getOption("amatrix.defer_host"))) {
+      view <- .amatrix_get_backend(resident$backend)$resident_view
+    } else {
+      view <- NULL
+    }
+    if (is.function(view)) {
+      data <- view(resident$resident_key, out_dim)
+      if (!is.double(data) || !is.null(dim(data)) || length(data) != prod(out_dim))
+        stop("invalid resident host view", call. = FALSE)
+      obj <- .amatrix_new_dense(data, out_dim, dn,
+                                preferred_backend = template@preferred_backend,
+                                policy = template@policy, precision = template@precision)
+      obj@finalizer_env$host_view <- TRUE
+    } else {
+      obj <- new_adgeMatrix_deferred(
+        dim = out_dim, dimnames = dn,
+        preferred_backend = template@preferred_backend,
+        policy = template@policy, precision = template@precision
+      )
+    }
     bound <- .amatrix_bind_resident(obj, resident$backend, resident$resident_key)
     release_output <- FALSE
     return(bound)
@@ -571,48 +606,59 @@
   bound
 }
 
-.amatrix_try_resident_matmul <- function(x, y, backend_name) {
-  backend <- .amatrix_get_backend(backend_name)
-
-  # Sparse resident path: LHS is adgCMatrix with spmm_resident support
-  if (inherits(x, "adgCMatrix")) {
-    if (!.amatrix_backend_supports_resident_op(backend, "matmul", x = x, y = y)) {
-      return(NULL)
+# A sparse product can consume the dense operand by key or from the
+# host. Keep temporary inputs alive through the retry, and never publish
+# a key for a partial or failed output. A successful deferred operation
+# returns NULL with a live output key.
+.amatrix_try_resident_spmm <- function(x, y, backend_name, backend, op) {
+  if (!.amatrix_backend_supports_resident_op(backend, op, x = x, y = y)) return(NULL)
+  trans_lhs <- op == "crossprod"
+  trans_rhs <- op == "tcrossprod"
+  lhs <- .amatrix_prepare_resident_arg(x, backend_name)
+  rhs <- out_key <- NULL
+  on.exit({
+    if (!is.null(out_key)) .amatrix_release_resident_key(backend_name, out_key)
+    if (isTRUE(lhs$temporary) || isTRUE(rhs$temporary)) {
+      .amatrix_cleanup_temp_resident_safe(list(lhs, rhs), backend_name)
     }
-    lhs <- .amatrix_prepare_resident_arg(x, backend_name, promote_amatrix = TRUE)
-    if (is.null(lhs) || !isTRUE(lhs$sparse)) return(NULL)
+  }, add = TRUE)
+  if (!isTRUE(lhs$sparse)) return(NULL)
 
-    if (is.function(backend$spmm_resident_key)) {
-      rhs <- .amatrix_prepare_resident_arg(y, backend_name, promote_amatrix = TRUE)
-      if (!is.null(rhs) && !isTRUE(rhs$sparse)) {
-        defer <- .amatrix_defer_host_active()
-        out_key <- .amatrix_next_resident_key(backend_name)
-        ok <- FALSE
-        value <- tryCatch(
-          {
-            ok <- TRUE
-            backend$spmm_resident_key(lhs$key, rhs$key, out_key, trans_lhs = FALSE, defer = defer)
-          },
-          error = function(e) {
-            try(backend$resident_drop(out_key), silent = TRUE)
-            NULL
-          }
-        )
-        .amatrix_cleanup_temp_resident(list(rhs), backend_name)
-        if (isTRUE(ok)) {
-          return(list(value = value, backend = backend_name, resident_key = out_key))
-        }
-      } else {
-        .amatrix_cleanup_temp_resident(list(rhs), backend_name)
+  if (is.function(backend$spmm_resident_key)) {
+    rhs <- .amatrix_prepare_resident_arg(if (trans_rhs) am_transpose(y) else y, backend_name)
+    if (!is.null(rhs) && !isTRUE(rhs$sparse)) {
+      defer <- .amatrix_defer_host_active(backend)
+      out_key <- .amatrix_next_resident_key(backend_name)
+      ok <- tryCatch({
+        value <- backend$spmm_resident_key(lhs$key, rhs$key, out_key,
+                                           trans_lhs = trans_lhs, defer = defer)
+        (!is.null(value) || defer) && isTRUE(backend$resident_has(out_key))
+      }, error = function(e) FALSE)
+      if (ok) {
+        result <- list(value = value, backend = backend_name, resident_key = out_key)
+        out_key <- NULL
+        return(result)
       }
     }
+  }
 
-    if (is.function(backend$spmm_resident)) {
-      rhs_mat <- if (is.matrix(y)) y else as.matrix(.amatrix_host_arg(y))
-      if (!is.double(rhs_mat)) storage.mode(rhs_mat) <- "double"
-      value <- backend$spmm_resident(lhs$key, rhs_mat, trans_lhs = FALSE)
+  if (is.function(backend$spmm_resident)) {
+    host <- if (is.matrix(y)) y else as.matrix(.amatrix_host_arg(y))
+    if (!is.double(host)) storage.mode(host) <- "double"
+    if (trans_rhs) host <- t(host)
+    value <- tryCatch(backend$spmm_resident(lhs$key, host, trans_lhs = trans_lhs),
+                      error = function(e) NULL)
+    if (!is.null(value)) {
       return(list(value = value, backend = NULL, resident_key = NULL, host_only = TRUE))
     }
+  }
+  NULL
+}
+
+.amatrix_try_resident_matmul <- function(x, y, backend_name) {
+  backend <- .amatrix_get_backend(backend_name)
+  if (inherits(x, "adgCMatrix")) {
+    return(.amatrix_try_resident_spmm(x, y, backend_name, backend, "matmul"))
   }
 
   if (!.amatrix_backend_supports_resident_op(backend, "matmul", x = x, y = y)) {
@@ -626,7 +672,7 @@
     return(NULL)
   }
 
-  defer <- .amatrix_defer_host_active()
+  defer <- .amatrix_defer_host_active(backend)
   out_key <- .amatrix_next_resident_key(backend_name)
   release_output <- TRUE
   on.exit({
@@ -635,11 +681,17 @@
     }
     .amatrix_cleanup_temp_resident_safe(list(lhs, rhs), backend_name)
   }, add = TRUE)
+  # With defer = TRUE a successful resident op returns NULL (the result stays
+  # on the device), so "NULL" alone must not be read as failure.
+  failed <- FALSE
   value <- tryCatch(
     backend$matmul_resident(lhs$key, rhs$key, out_key, defer = defer),
-    error = function(e) NULL
+    error = function(e) {
+      failed <<- TRUE
+      NULL
+    }
   )
-  if (is.null(value)) return(NULL)
+  if (failed || (is.null(value) && !isTRUE(defer))) return(NULL)
 
   release_output <- FALSE
   list(value = value, backend = backend_name, resident_key = out_key)
@@ -659,7 +711,7 @@
     return(NULL)
   }
 
-  defer <- .amatrix_defer_host_active()
+  defer <- .amatrix_defer_host_active(backend)
   out_key <- .amatrix_next_resident_key(backend_name)
   release_output <- TRUE
   on.exit({
@@ -668,13 +720,17 @@
     }
     .amatrix_cleanup_temp_resident_safe(list(lhs, rhs), backend_name)
   }, add = TRUE)
+  # With defer = TRUE a successful resident op returns NULL (the result stays
+  # on the device), so "NULL" alone must not be read as failure.
+  failed <- FALSE
   value <- tryCatch(
     backend$dense_sparse_matmul_resident_key(lhs$key, rhs$key, out_key, defer = defer),
-    error = function(e) NULL
+    error = function(e) {
+      failed <<- TRUE
+      NULL
+    }
   )
-  if (is.null(value)) {
-    return(NULL)
-  }
+  if (failed || (is.null(value) && !isTRUE(defer))) return(NULL)
 
   release_output <- FALSE
   list(value = value, backend = backend_name, resident_key = out_key)
@@ -682,48 +738,8 @@
 
 .amatrix_try_resident_crossprod <- function(x, y, backend_name) {
   backend <- .amatrix_get_backend(backend_name)
-
-  # Sparse resident path: crossprod(X, Y) = t(X) %*% Y → spmm_resident with trans_lhs=TRUE
   if (inherits(x, "adgCMatrix") && !is.null(y)) {
-    if (!.amatrix_backend_supports_resident_op(backend, "crossprod", x = x, y = y)) {
-      return(NULL)
-    }
-    lhs <- .amatrix_prepare_resident_arg(x, backend_name, promote_amatrix = TRUE)
-    if (is.null(lhs) || !isTRUE(lhs$sparse)) return(NULL)
-
-    if (is.function(backend$spmm_resident_key)) {
-      rhs <- .amatrix_prepare_resident_arg(y, backend_name, promote_amatrix = TRUE)
-      if (!is.null(rhs) && !isTRUE(rhs$sparse)) {
-        defer <- .amatrix_defer_host_active()
-        out_key <- .amatrix_next_resident_key(backend_name)
-        release_output <- TRUE
-        on.exit({
-          if (release_output) {
-            .amatrix_release_resident_key(backend_name, out_key)
-          }
-          .amatrix_cleanup_temp_resident_safe(list(lhs, rhs), backend_name)
-        }, add = TRUE)
-        value <- tryCatch(
-          backend$spmm_resident_key(lhs$key, rhs$key, out_key, trans_lhs = TRUE, defer = defer),
-          error = function(e) NULL
-        )
-        if (!is.null(value)) {
-          release_output <- FALSE
-          return(list(value = value, backend = backend_name, resident_key = out_key))
-        }
-      } else {
-        .amatrix_cleanup_temp_resident(list(lhs, rhs), backend_name)
-      }
-    }
-
-    if (is.function(backend$spmm_resident)) {
-      rhs_mat <- if (is.matrix(y)) y else as.matrix(.amatrix_host_arg(y))
-      if (!is.double(rhs_mat)) storage.mode(rhs_mat) <- "double"
-      value <- backend$spmm_resident(lhs$key, rhs_mat, trans_lhs = TRUE)
-      return(list(value = value, backend = NULL, resident_key = NULL, host_only = TRUE))
-    }
-
-    .amatrix_cleanup_temp_resident(list(lhs), backend_name)
+    return(.amatrix_try_resident_spmm(x, y, backend_name, backend, "crossprod"))
   }
 
   if (!.amatrix_backend_supports_resident_op(backend, "crossprod", x = x, y = y)) {
@@ -737,7 +753,7 @@
     return(NULL)
   }
 
-  defer <- .amatrix_defer_host_active()
+  defer <- .amatrix_defer_host_active(backend)
   out_key <- .amatrix_next_resident_key(backend_name)
   rhs_key <- if (is.null(rhs)) NULL else rhs$key
   release_output <- TRUE
@@ -747,11 +763,17 @@
     }
     .amatrix_cleanup_temp_resident_safe(list(lhs, rhs), backend_name)
   }, add = TRUE)
+  # With defer = TRUE a successful resident op returns NULL (the result stays
+  # on the device), so "NULL" alone must not be read as failure.
+  failed <- FALSE
   value <- tryCatch(
     backend$crossprod_resident(lhs$key, rhs_key, out_key, defer = defer),
-    error = function(e) NULL
+    error = function(e) {
+      failed <<- TRUE
+      NULL
+    }
   )
-  if (is.null(value)) return(NULL)
+  if (failed || (is.null(value) && !isTRUE(defer))) return(NULL)
 
   release_output <- FALSE
   list(value = value, backend = backend_name, resident_key = out_key)
@@ -759,49 +781,8 @@
 
 .amatrix_try_resident_tcrossprod <- function(x, y, backend_name) {
   backend <- .amatrix_get_backend(backend_name)
-
-  # Sparse resident path: tcrossprod(X, Y) = X %*% t(Y) → spmm_resident with
-  # the dense RHS transposed on the host side.
   if (inherits(x, "adgCMatrix") && !is.null(y)) {
-    if (!.amatrix_backend_supports_resident_op(backend, "tcrossprod", x = x, y = y)) {
-      return(NULL)
-    }
-    lhs <- .amatrix_prepare_resident_arg(x, backend_name, promote_amatrix = TRUE)
-    if (is.null(lhs) || !isTRUE(lhs$sparse)) return(NULL)
-
-    if (is.function(backend$spmm_resident_key)) {
-      rhs_t <- .amatrix_prepare_resident_arg(am_transpose(y), backend_name, promote_amatrix = TRUE)
-      if (!is.null(rhs_t) && !isTRUE(rhs_t$sparse)) {
-        defer <- .amatrix_defer_host_active()
-        out_key <- .amatrix_next_resident_key(backend_name)
-        release_output <- TRUE
-        on.exit({
-          if (release_output) {
-            .amatrix_release_resident_key(backend_name, out_key)
-          }
-          .amatrix_cleanup_temp_resident_safe(list(lhs, rhs_t), backend_name)
-        }, add = TRUE)
-        value <- tryCatch(
-          backend$spmm_resident_key(lhs$key, rhs_t$key, out_key, trans_lhs = FALSE, defer = defer),
-          error = function(e) NULL
-        )
-        if (!is.null(value)) {
-          release_output <- FALSE
-          return(list(value = value, backend = backend_name, resident_key = out_key))
-        }
-      } else {
-        .amatrix_cleanup_temp_resident(list(lhs, rhs_t), backend_name)
-      }
-    }
-
-    if (is.function(backend$spmm_resident)) {
-      rhs_mat <- if (is.matrix(y)) y else as.matrix(.amatrix_host_arg(y))
-      if (!is.double(rhs_mat)) storage.mode(rhs_mat) <- "double"
-      value <- backend$spmm_resident(lhs$key, t(rhs_mat), trans_lhs = FALSE)
-      return(list(value = value, backend = NULL, resident_key = NULL, host_only = TRUE))
-    }
-
-    .amatrix_cleanup_temp_resident(list(lhs), backend_name)
+    return(.amatrix_try_resident_spmm(x, y, backend_name, backend, "tcrossprod"))
   }
 
   if (!.amatrix_backend_supports_resident_op(backend, "tcrossprod", x = x, y = y)) {
@@ -815,7 +796,7 @@
     return(NULL)
   }
 
-  defer <- .amatrix_defer_host_active()
+  defer <- .amatrix_defer_host_active(backend)
   out_key <- .amatrix_next_resident_key(backend_name)
   rhs_key <- if (is.null(rhs)) NULL else rhs$key
   release_output <- TRUE
@@ -825,11 +806,17 @@
     }
     .amatrix_cleanup_temp_resident_safe(list(lhs, rhs), backend_name)
   }, add = TRUE)
+  # With defer = TRUE a successful resident op returns NULL (the result stays
+  # on the device), so "NULL" alone must not be read as failure.
+  failed <- FALSE
   value <- tryCatch(
     backend$tcrossprod_resident(lhs$key, rhs_key, out_key, defer = defer),
-    error = function(e) NULL
+    error = function(e) {
+      failed <<- TRUE
+      NULL
+    }
   )
-  if (is.null(value)) return(NULL)
+  if (failed || (is.null(value) && !isTRUE(defer))) return(NULL)
 
   release_output <- FALSE
   list(value = value, backend = backend_name, resident_key = out_key)
@@ -846,11 +833,21 @@
     return(NULL)
   }
 
-  lhs <- if (inherits(e1, "adgeMatrix")) {
-    .amatrix_prepare_resident_arg(e1, backend_name, promote_amatrix = TRUE)
+  # A matrix key goes first in the resident interface. Keep two matrices
+  # in expression order. A scalar on the left needs explicit support for
+  # noncommutative operators, including subtraction and division.
+  method <- backend$ewise_resident
+  left <- e1
+  if (.amatrix_is_dense_matrix_like(e1)) {
+    rhs_arg <- e2
   } else {
-    .amatrix_prepare_resident_arg(e2, backend_name, promote_amatrix = TRUE)
+    left <- e2
+    if (!op %in% c("+", "*")) {
+      method <- backend[["ewise_resident_left"]]
+      if (!op %in% c("-", "/") || !is.function(method)) return(NULL)
+    }
   }
+  lhs <- .amatrix_prepare_resident_arg(left, backend_name, promote_amatrix = TRUE)
   if (is.null(lhs)) {
     return(NULL)
   }
@@ -872,7 +869,7 @@
     return(NULL)
   }
 
-  defer <- .amatrix_defer_host_active()
+  defer <- .amatrix_defer_host_active(backend)
   out_key <- .amatrix_next_resident_key(backend_name)
   release_output <- TRUE
   on.exit({
@@ -881,12 +878,17 @@
     }
     .amatrix_cleanup_temp_resident_safe(list(lhs, rhs), backend_name)
   }, add = TRUE)
+  failed <- FALSE
   value <- tryCatch(
-    backend$ewise_resident(lhs$key, rhs_payload, op, out_key, defer = defer),
-    error = function(e) NULL
+    method(lhs$key, rhs_payload, op, out_key, defer = defer),
+    error = function(e) {
+      failed <<- TRUE
+      NULL
+    }
   )
 
-  if (is.null(value)) {
+  # NULL with defer = TRUE is a deferred success, not a failure.
+  if (failed || (is.null(value) && !isTRUE(defer))) {
     return(NULL)
   }
 
@@ -898,29 +900,32 @@
 .amatrix_try_resident_rowSums <- function(x, na.rm, dims, backend_name) {
   backend <- .amatrix_get_backend(backend_name)
   if (!.amatrix_backend_supports_resident_op(backend, "rowSums", x = x)) return(NULL)
-  lhs <- .amatrix_prepare_resident_arg(x, backend_name, promote_amatrix = FALSE)
+  lhs <- .amatrix_prepare_resident_arg(x, backend_name,
+                                      promote_amatrix = .amatrix_reusable_view(backend, x))
   if (is.null(lhs)) return(NULL)
-  result <- backend$rowSums_resident(lhs$key, na.rm, dims)
-  .amatrix_cleanup_temp_resident(list(lhs), backend_name)
-  result
+  on.exit(.amatrix_cleanup_temp_resident_safe(list(lhs), backend_name))
+  backend$rowSums_resident(lhs$key, na.rm, dims)
 }
 
 .amatrix_try_resident_colSums <- function(x, na.rm, dims, backend_name) {
   backend <- .amatrix_get_backend(backend_name)
   if (!.amatrix_backend_supports_resident_op(backend, "colSums", x = x)) return(NULL)
-  lhs <- .amatrix_prepare_resident_arg(x, backend_name, promote_amatrix = FALSE)
+  lhs <- .amatrix_prepare_resident_arg(x, backend_name,
+                                      promote_amatrix = .amatrix_reusable_view(backend, x))
   if (is.null(lhs)) return(NULL)
-  result <- backend$colSums_resident(lhs$key, na.rm, dims)
-  .amatrix_cleanup_temp_resident(list(lhs), backend_name)
-  result
+  on.exit(.amatrix_cleanup_temp_resident_safe(list(lhs), backend_name))
+  backend$colSums_resident(lhs$key, na.rm, dims)
 }
 
 # am_solve: output is a matrix; store at out_key and bind resident.
 .amatrix_try_resident_solve <- function(a, b, backend_name) {
   backend <- .amatrix_get_backend(backend_name)
   if (!.amatrix_backend_supports_resident_op(backend, "solve", x = a, y = b)) return(NULL)
-  lhs <- .amatrix_prepare_resident_arg(a, backend_name, promote_amatrix = TRUE)
-  if (is.null(lhs)) return(NULL)
+  # A hybrid solver can factor the original double coefficients on the
+  # host without a float round trip and apply the factor to a resident RHS.
+  host_lhs <- !is.null(b) && is.function(backend$solve_host_resident)
+  lhs <- if (!host_lhs) .amatrix_prepare_resident_arg(a, backend_name, promote_amatrix = TRUE)
+  if (!host_lhs && is.null(lhs)) return(NULL)
   out_key <- .amatrix_next_resident_key(backend_name)
   release_output <- TRUE
   if (is.null(b)) {
@@ -948,7 +953,8 @@
       .amatrix_cleanup_temp_resident_safe(list(lhs, rhs), backend_name)
     }, add = TRUE)
     value <- tryCatch(
-      backend$solve_resident(lhs$key, rhs$key, out_key),
+      if (host_lhs) backend$solve_host_resident(amatrix_materialize_host(a), rhs$key, out_key)
+      else backend$solve_resident(lhs$key, rhs$key, out_key),
       error = function(e) NULL
     )
   }
@@ -980,26 +986,16 @@
   list(value = value, backend = backend_name, resident_key = out_key)
 }
 
-#' Matrix multiplication
-#'
-#' Multiplies two matrices, routing to an accelerated backend when available.
-#' Plain numeric vectors supplied as \code{y} are promoted to a column matrix
-#' and the result is dropped back to a vector.
-#'
-#' @param x A matrix or \code{aMatrix} object.
-#' @param y A matrix, \code{aMatrix} object, or numeric vector.
-#'
-#' @return A matrix (or numeric vector when \code{y} was a vector) of
-#'   dimensions \code{nrow(x)} by \code{ncol(y)}.
-#'
-#' @examples
-#' A <- adgeMatrix(matrix(1:6, 2, 3))
-#' B <- adgeMatrix(matrix(1:6, 3, 2))
-#' matmul(A, B)
-#'
-#' @export
-matmul <- function(x, y) {
+.amatrix_plain_csc <- function(y) {
+  isS4(y) && identical(class(y)[[1L]], "dgCMatrix")
+}
+
+.am_matmul_impl <- function(x, y) {
   x <- .amatrix_promote_arg(x)
+  if (inherits(x, "adgeMatrix") && .amatrix_plain_csc(y)) {
+    y <- .amatrix_wrap_for_rhs(y, x, "row")
+    on.exit(amatrix_release_resident(y))
+  }
   if (.amatrix_sparse_rhs_lowerable(x, y)) {
     return(.amatrix_lower_sparse_rhs_matmul(x, y))
   }
@@ -1009,10 +1005,17 @@ matmul <- function(x, y) {
   # resident path silently fails: _try_resident_matmul returns NULL,
   # amatrix_dispatch_op drops the resident binding, and A is re-uploaded on
   # every Lanczos step.  Promoting to a column matrix fixes that.
-  y_vec <- is.numeric(y) && is.null(dim(y))
-  y_eff <- if (y_vec) matrix(y, ncol = 1L) else y
+  y_eff <- y
+  if ((is.numeric(y) || is.logical(y)) && is.null(dim(y))) {
+    y_eff <- if (ncol(x) == 1L && length(y) != 1L) matrix(y, nrow = 1L) else matrix(y, ncol = 1L)
+  }
 
   choice <- .amatrix_backend_for(x, "matmul", y = y_eff)
+  if (identical(choice$backend, .amatrix_state$builtin_cpu)) {
+    value <- .Call(am_cpu_planned_product, .amatrix_state, x, y, 0L)
+    if (!is.null(value)) return(value)
+    return(.amatrix_wrap_computed(x, choice$backend$matmul(x, y_eff)))
+  }
   resident <- .amatrix_try_resident_matmul(x, y_eff, choice$name)
   if (!is.null(resident)) {
     if (isTRUE(resident$host_only)) {
@@ -1033,14 +1036,18 @@ matmul <- function(x, y) {
       x = x,
       op = "matmul",
       method = "matmul",
-      y = y,
-      args = list(y = .amatrix_host_arg(y)),
-      fallback = function() amatrix_materialize_host(x) %*% .amatrix_host_arg(y)
+      y = y_eff,
+      args = list(y = .amatrix_host_arg(y_eff)),
+      fallback = function() amatrix_materialize_host(x) %*% .amatrix_host_arg(y_eff)
     )
   )
 }
 
-am_crossprod <- function(x, y = NULL, ...) {
+.am_crossprod_impl <- function(x, y = NULL, ...) {
+  if (inherits(x, "adgeMatrix") && .amatrix_plain_csc(y)) {
+    y <- .amatrix_wrap_for_rhs(y, x, "row")
+    on.exit(amatrix_release_resident(y))
+  }
   if (.amatrix_sparse_rhs_lowerable(x, y)) {
     return(.amatrix_lower_sparse_rhs_crossprod(x, y, ...))
   }
@@ -1050,6 +1057,13 @@ am_crossprod <- function(x, y = NULL, ...) {
     return(base::crossprod(x, y = y, ...))
   }
   choice <- .amatrix_backend_for(x, "crossprod", y = y)
+  if (identical(choice$backend, .amatrix_state$builtin_cpu)) {
+    if (!...length()) {
+      value <- .Call(am_cpu_planned_product, .amatrix_state, x, y, 1L)
+      if (!is.null(value)) return(value)
+    }
+    return(.amatrix_wrap_computed(x, choice$backend$crossprod(x, y = y, ...)))
+  }
   resident <- .amatrix_try_resident_crossprod(x, y, choice$name)
   if (!is.null(resident)) {
     if (isTRUE(resident$host_only)) {
@@ -1081,7 +1095,11 @@ am_crossprod <- function(x, y = NULL, ...) {
   )
 }
 
-am_tcrossprod <- function(x, y = NULL, ...) {
+.am_tcrossprod_impl <- function(x, y = NULL, ...) {
+  if (inherits(x, "adgeMatrix") && .amatrix_plain_csc(y)) {
+    y <- .amatrix_wrap_for_rhs(y, x, "row")
+    on.exit(amatrix_release_resident(y))
+  }
   if (.amatrix_sparse_rhs_lowerable(x, y)) {
     return(.amatrix_lower_sparse_rhs_tcrossprod(x, y, ...))
   }
@@ -1091,6 +1109,13 @@ am_tcrossprod <- function(x, y = NULL, ...) {
     return(base::tcrossprod(x, y = y, ...))
   }
   choice <- .amatrix_backend_for(x, "tcrossprod", y = y)
+  if (identical(choice$backend, .amatrix_state$builtin_cpu)) {
+    if (!...length()) {
+      value <- .Call(am_cpu_planned_product, .amatrix_state, x, y, 2L)
+      if (!is.null(value)) return(value)
+    }
+    return(.amatrix_wrap_computed(x, choice$backend$tcrossprod(x, y = y, ...)))
+  }
   resident <- .amatrix_try_resident_tcrossprod(x, y, choice$name)
   if (!is.null(resident)) {
     if (isTRUE(resident$host_only)) {
@@ -1147,30 +1172,30 @@ am_tcrossprod <- function(x, y = NULL, ...) {
 #' @examples
 #' A <- adgeMatrix(matrix(1:6, 2, 3))
 #' B <- adgeMatrix(matrix(1:6, 2, 3))
-#' gemm(A, B, transA = TRUE)          # t(A) %*% B
-#' gemm(A, B, transB = TRUE)          # A %*% t(B)
+#' am_gemm(A, B, transA = TRUE)          # t(A) %*% B
+#' am_gemm(A, B, transB = TRUE)          # A %*% t(B)
 #'
 #' @export
-gemm <- function(A, B, C = NULL, alpha = 1.0, beta = 1.0,
+am_gemm <- function(A, B, C = NULL, alpha = 1.0, beta = 1.0,
                     transA = FALSE, transB = FALSE) {
   A <- .amatrix_promote_arg(A)
   if (!is.null(C)) C <- .amatrix_promote_arg(C)
   AB <- if (transA && transB) {
     # t(A) %*% t(B) = t(B %*% A): use identity to avoid materialising t(B) to host.
-    am_transpose(matmul(B, A))
+    am_transpose(am_matmul(B, A))
   } else if (transA) {
     am_crossprod(A, B)
   } else if (transB) {
     am_tcrossprod(A, B)
   } else {
-    matmul(A, B)
+    am_matmul(A, B)
   }
 
-  if (alpha != 1.0) AB <- ewise("*", AB, alpha)
+  if (alpha != 1.0) AB <- am_ewise("*", AB, alpha)
 
   if (!is.null(C)) {
-    C_scaled <- if (beta != 1.0) ewise("*", C, beta) else C
-    ewise("+", AB, C_scaled)
+    C_scaled <- if (beta != 1.0) am_ewise("*", C, beta) else C
+    am_ewise("+", AB, C_scaled)
   } else {
     AB
   }
@@ -1185,45 +1210,73 @@ gemm <- function(A, B, C = NULL, alpha = 1.0, beta = 1.0,
 #' @param na.rm Logical; if \code{TRUE}, missing values are removed before
 #'   summing. Default \code{FALSE}.
 #' @param dims Integer; the number of dimensions to regard as rows
-#'   (for \code{rowsums}) or columns (for \code{colsums}). Default \code{1L}.
+#'   (for \code{am_rowsums}) or columns (for \code{am_colsums}). Default \code{1L}.
 #'
-#' @return A numeric vector of length \code{nrow(x)} (\code{rowsums}) or
-#'   \code{ncol(x)} (\code{colsums}).
+#' @return A numeric vector of length \code{nrow(x)} (\code{am_rowsums}) or
+#'   \code{ncol(x)} (\code{am_colsums}).
 #'
 #' @examples
 #' m <- adgeMatrix(matrix(1:12, 3, 4))
-#' rowsums(m)
-#' colsums(m)
+#' am_rowsums(m)
+#' am_colsums(m)
 #'
 #' @export
-rowsums <- function(x, na.rm = FALSE, dims = 1L) {
+am_rowsums <- function(x, na.rm = FALSE, dims = 1L) {
+  if (nargs() == 1L) return(.Call(am_default_rowSums, x))
+  value <- .Call(am_margin_options, .amatrix_state, x, 0L, na.rm, dims)
+  if (!is.null(value)) return(value)
+  .am_rowsums_impl(x, na.rm, dims)
+}
+
+.am_rowsums_impl <- function(x, na.rm = FALSE, dims = 1L) {
   x <- .amatrix_promote_arg(x)
   choice <- .amatrix_backend_for(x, "rowSums")
+  if (identical(choice$backend, .amatrix_state$builtin_cpu)) {
+    return(Matrix::rowSums(amatrix_materialize_host(x), na.rm = na.rm, dims = dims))
+  }
   resident <- .amatrix_try_resident_rowSums(x, na.rm, dims, choice$name)
-  if (!is.null(resident)) return(resident)
-  amatrix_dispatch_op(
+  if (is.null(resident)) resident <- amatrix_dispatch_op(
     x = x,
     op = "rowSums",
     method = "rowSums",
     args = list(na.rm = na.rm, dims = dims),
     fallback = function() Matrix::rowSums(amatrix_materialize_host(x), na.rm = na.rm, dims = dims)
   )
+  # A float NaN alone cannot distinguish a missing input from Inf - Inf.
+  # Resolve ambiguous margins with the installed version of Matrix.
+  if (anyNA(resident) && !isTRUE(na.rm))
+    return(Matrix::rowSums(amatrix_materialize_host(x), na.rm = na.rm, dims = dims))
+  if (inherits(x, "aMatrix") && length(resident) == nrow(x)) names(resident) <- x@Dimnames[[1L]]
+  resident
 }
 
-#' @rdname rowsums
+#' @rdname am_rowsums
 #' @export
-colsums <- function(x, na.rm = FALSE, dims = 1L) {
+am_colsums <- function(x, na.rm = FALSE, dims = 1L) {
+  if (nargs() == 1L) return(.Call(am_default_colSums, x))
+  value <- .Call(am_margin_options, .amatrix_state, x, 1L, na.rm, dims)
+  if (!is.null(value)) return(value)
+  .am_colsums_impl(x, na.rm, dims)
+}
+
+.am_colsums_impl <- function(x, na.rm = FALSE, dims = 1L) {
   x <- .amatrix_promote_arg(x)
   choice <- .amatrix_backend_for(x, "colSums")
+  if (identical(choice$backend, .amatrix_state$builtin_cpu)) {
+    return(Matrix::colSums(amatrix_materialize_host(x), na.rm = na.rm, dims = dims))
+  }
   resident <- .amatrix_try_resident_colSums(x, na.rm, dims, choice$name)
-  if (!is.null(resident)) return(resident)
-  amatrix_dispatch_op(
+  if (is.null(resident)) resident <- amatrix_dispatch_op(
     x = x,
     op = "colSums",
     method = "colSums",
     args = list(na.rm = na.rm, dims = dims),
     fallback = function() Matrix::colSums(amatrix_materialize_host(x), na.rm = na.rm, dims = dims)
   )
+  if (anyNA(resident) && !isTRUE(na.rm))
+    return(Matrix::colSums(amatrix_materialize_host(x), na.rm = na.rm, dims = dims))
+  if (inherits(x, "aMatrix") && length(resident) == ncol(x)) names(resident) <- x@Dimnames[[2L]]
+  resident
 }
 
 am_transpose <- function(x) {
@@ -1232,8 +1285,7 @@ am_transpose <- function(x) {
   }
   if (inherits(x, "adgCMatrix")) {
     host <- amatrix_materialize_host(x)   # dgCMatrix
-    return(new_adgCMatrix(t(host), preferred_backend = x@preferred_backend,
-                          precision = x@precision, policy = x@policy))
+    return(.amatrix_wrap_computed(x, t(host)))
   }
   .amatrix_rewrap_like(x, t(as.matrix(amatrix_materialize_host(x))))
 }
@@ -1242,6 +1294,10 @@ am_transpose <- function(x) {
 # calling S4 method detects with nargs(). It selects elements in column-major
 # order, exactly as for a base matrix, rather than rows.
 am_subset <- function(x, i, j, ..., drop = TRUE, .linear = FALSE) {
+  if (missing(i) && !missing(j) && !...length()) {
+    value <- .Call(am_cpu_columns, .amatrix_state, x, j, drop)
+    if (!is.null(value)) return(value)
+  }
   host_x <- amatrix_materialize_host(x)
   i_arg <- if (!missing(i)) .amatrix_subscript_arg(i) else NULL
   j_arg <- if (!missing(j)) .amatrix_subscript_arg(j) else NULL
@@ -1258,6 +1314,7 @@ am_subset <- function(x, i, j, ..., drop = TRUE, .linear = FALSE) {
   } else {
     host_x[i_arg, j_arg, ..., drop = drop]
   }
+  if (inherits(value, c("dgeMatrix", "dgCMatrix"))) return(.amatrix_wrap_computed(x, value))
   .amatrix_rewrap_value(x, value)
 }
 
@@ -1285,6 +1342,10 @@ am_subassign <- function(x, i, j, ..., value, .linear = FALSE) {
 
 am_solve <- function(a, b = NULL, ...) {
   b_arg <- if (missing(b)) NULL else b
+  if (!...length()) {
+    value <- .Call(am_cpu_solve, .amatrix_state, a, b_arg, FALSE)
+    if (!is.null(value)) return(value)
+  }
   if (!inherits(a, "aMatrix")) {
     if (is.null(b_arg)) return(base::solve(a, ...))
     return(base::solve(a, b = b_arg, ...))
@@ -1301,36 +1362,43 @@ am_solve <- function(a, b = NULL, ...) {
     if (inherits(result, "sparseMatrix")) return(new_adgCMatrix(result, preferred_backend = a@preferred_backend, precision = a@precision, policy = a@policy))
     return(as_adgeMatrix(as.matrix(result), preferred_backend = a@preferred_backend, precision = a@precision, policy = a@policy))
   }
-  b_was_vector <- !is.null(b_arg) && is.numeric(b_arg) && is.null(dim(b_arg))
+  b_was_vector <- !is.null(b_arg) && (is.numeric(b_arg) || is.logical(b_arg)) && is.null(dim(b_arg))
   choice <- .amatrix_backend_for(a, "solve", y = b_arg)
-  resident <- .amatrix_try_resident_solve(a, b_arg, choice$name)
-  if (!is.null(resident)) {
-    if (b_was_vector) return(as.vector(resident$value))
-    value <- .amatrix_rewrap_value(a, resident$value)
-    return(.amatrix_bind_resident(value, resident$backend, resident$resident_key))
+  # Key-only kernels have no way to receive a user-supplied tolerance.
+  cpu <- identical(choice$backend, .amatrix_state$builtin_cpu)
+  resident <- if (!cpu && !...length()) .amatrix_try_resident_solve(a, b_arg, choice$name)
+  if (cpu) {
+    if (!...length() && !.amatrix_cpu_first(a)) {
+      value <- .Call(am_cpu_solve, .amatrix_state, a, b_arg, TRUE)
+      if (!is.null(value)) return(value)
+    }
+    result <- choice$backend$solve(amatrix_materialize_host(a), .amatrix_host_arg(b_arg), ...)
+  } else if (!is.null(resident)) {
+    # A vector has no binding to own the result key. Also release it if
+    # conversion, naming or attachment fails before ownership transfers.
+    bound <- FALSE
+    on.exit({
+      if (!bound) .amatrix_release_resident_key(resident$backend, resident$resident_key)
+    }, add = TRUE)
+    result <- resident$value
+  } else if (is.null(b_arg)) {
+    result <- amatrix_dispatch_op(
+      x = a,
+      op = "solve",
+      method = "solve",
+      args = list(...),
+      fallback = function() base::solve(as.matrix(amatrix_materialize_host(a)), ...)
+    )
+  } else {
+    result <- amatrix_dispatch_op(
+      x = a,
+      op = "solve",
+      method = "solve",
+      y = b_arg,
+      args = list(b = .amatrix_host_arg(b_arg), ...),
+      fallback = function() base::solve(as.matrix(amatrix_materialize_host(a)), as.matrix(.amatrix_host_arg(b_arg)), ...)
+    )
   }
-
-  if (is.null(b_arg)) {
-    return(.amatrix_rewrap_value(
-      a,
-      amatrix_dispatch_op(
-        x = a,
-        op = "solve",
-        method = "solve",
-        args = list(...),
-        fallback = function() base::solve(as.matrix(amatrix_materialize_host(a)), ...)
-      )
-    ))
-  }
-
-  result <- amatrix_dispatch_op(
-    x = a,
-    op = "solve",
-    method = "solve",
-    y = b_arg,
-    args = list(b = .amatrix_host_arg(b_arg), ...),
-    fallback = function() base::solve(as.matrix(amatrix_materialize_host(a)), as.matrix(.amatrix_host_arg(b_arg)), ...)
-  )
   # When b was a plain vector, base::solve() returns a named numeric vector.
   # Preserve that contract: don't wrap back to adgeMatrix.
   if (b_was_vector) {
@@ -1338,7 +1406,21 @@ am_solve <- function(a, b = NULL, ...) {
     names(out) <- colnames(a)
     return(out)
   }
-  .amatrix_rewrap_value(a, result)
+  value <- .amatrix_rewrap_value(a, result)
+  if (inherits(value, "adgeMatrix")) {
+    if (is.null(b_arg)) {
+      value@Dimnames <- if (.amatrix_state$unnamed_inverse) list(NULL, NULL) else rev(a@Dimnames)
+    } else if (.amatrix_state$solve_rhs_names) {
+      value@Dimnames <- dimnames(b_arg) %||% list(NULL, NULL)
+    } else {
+      value <- .amatrix_with_product_dimnames(value, a, 2L, b_arg, 2L, labels = TRUE)
+    }
+  }
+  if (!is.null(resident) && inherits(value, "aMatrix")) {
+    value <- .amatrix_bind_resident(value, resident$backend, resident$resident_key)
+    bound <- TRUE
+  }
+  value
 }
 
 am_chol <- function(x, ...) {
@@ -1349,12 +1431,18 @@ am_chol <- function(x, ...) {
     return(result)
   }
   choice <- .amatrix_backend_for(x, "chol")
-  resident <- .amatrix_try_resident_chol(x, choice$name)
+  if (identical(choice$backend, .amatrix_state$builtin_cpu)) {
+    return(.amatrix_rewrap_value(x, choice$backend$chol(amatrix_materialize_host(x), ...)))
+  }
+  resident <- if (!...length()) .amatrix_try_resident_chol(x, choice$name)
   if (!is.null(resident)) {
     value <- .amatrix_rewrap_value(x, resident$value)
+    # Device buffers carry no axis names. A non-pivoted Cholesky factor
+    # retains both source axes, including the names of the axes themselves.
+    if (inherits(value, "adgeMatrix")) value@Dimnames <- x@Dimnames
     return(.amatrix_bind_resident(value, resident$backend, resident$resident_key))
   }
-  .amatrix_rewrap_value(
+  value <- .amatrix_rewrap_value(
     x,
     amatrix_dispatch_op(
       x = x,
@@ -1364,6 +1452,8 @@ am_chol <- function(x, ...) {
       fallback = function() base::chol(as.matrix(amatrix_materialize_host(x)), ...)
     )
   )
+  if (!...length() && inherits(value, "adgeMatrix")) value@Dimnames <- x@Dimnames
+  value
 }
 
 .amatrix_qr_arg <- function(x) {
@@ -1401,11 +1491,25 @@ am_chol <- function(x, ...) {
 #' Computes the QR decomposition of a matrix or \code{aMatrix}, routing to
 #' a backend-specific implementation when available.
 #'
+#' A dense CPU factor inherits from \code{qr} and retains the original
+#' field order, including the numeric matrix in \code{qr_obj$qr}. A sparse
+#' factor uses \code{Matrix::qr2rankMatrix} on the computed factor to
+#' estimate rank. This diagonal estimate can differ from an SVD near
+#' rank deficiency.
+#'
+#' Explicit backend factors normally store thin Q. Requesting full
+#' \code{qr.Q}, \code{qr.qy} or \code{qr.qty} on a tall factor can build
+#' and cache host reflectors for the additional directions. The signs and
+#' choice of orthogonal complement can depend on the backend. Dense QR
+#' options such as \code{tol} and \code{LAPACK} use the host routine.
+#' Use \code{\link{amatrix_materialize_host}} for a function that requires
+#' the original \code{qr} or \code{sparseQR} class.
+#'
 #' @param x A matrix or \code{aMatrix} object.
 #' @param ... Additional arguments passed to the underlying QR routine.
 #'
-#' @return An object of class \code{amDenseQR} (or a wrapped sparse QR
-#'   for \code{adgCMatrix} input) containing the factorisation components.
+#' @return An \code{amQR} object containing the factorization components.
+#'   Dense factors also inherit from \code{amDenseQR}.
 #'
 #' @examples
 #' m <- adgeMatrix(matrix(rnorm(12), 4, 3))
@@ -1417,8 +1521,21 @@ am_qr <- function(x, ...) {
   x <- .amatrix_qr_arg(x)
 
   if (inherits(x, "adgCMatrix")) {
-    host <- amatrix_materialize_host(x)
-    return(.amatrix_wrap_sparse_qr(Matrix::qr(host, ...), x, method = "cpu"))
+    return(.amatrix_sparse_qr(x, ...))
+  }
+  # Native device QR implements an unpivoted thin decomposition. In
+  # particular it cannot implement LINPACK's tol or LAPACK's pivoting.
+  # Host-only CPU matrices can skip planning after the registry, health
+  # and residency checks made by am_cpu_read.
+  if (inherits(x, "adgeMatrix") &&
+      (...length() || x@preferred_backend == "cpu" || x@policy == "cpu")) {
+    host <- .Call(am_cpu_read, .amatrix_state, x, NULL)
+    if (is.null(host) && ...length()) host <- as.matrix(amatrix_materialize_host(x))
+    if (!is.null(host)) {
+      f <- if (!...length()) .Call(am_qr_factor, host)
+      if (is.null(f)) f <- base::qr(host, ...)
+      return(.amatrix_wrap_qr(f, x))
+    }
   }
   qr_value <- amatrix_dispatch_op(
     x = x,
@@ -1532,12 +1649,12 @@ am_eigen <- function(x, symmetric = NULL, only.values = FALSE, EISPACK = FALSE) 
 #'
 #' @examples
 #' S <- crossprod(matrix(rnorm(25), nrow = 5))
-#' ev <- eigh(adgeMatrix(S))
+#' ev <- am_eigh(adgeMatrix(S))
 #' length(ev$values)
 #'
-#' @seealso \code{\link{rsvd}}
+#' @seealso \code{\link{am_rsvd}}
 #' @export
-eigh <- function(x) {
+am_eigh <- function(x) {
   am_eigen(.amatrix_promote_arg(x), symmetric = TRUE)
 }
 
@@ -1557,12 +1674,12 @@ eigh <- function(x) {
 #' @examples
 #' X <- matrix(rnorm(20), nrow = 5)
 #' w <- runif(5)
-#' crossprod_weighted(X, w)
+#' am_crossprod_weighted(X, w)
 #'
-#' @seealso \code{\link{tcrossprod_weighted}}, \code{\link{xty_weighted}}
+#' @seealso \code{\link{am_tcrossprod_weighted}}, \code{\link{am_xty_weighted}}
 #' @export
 # X' diag(w) X  (p x p)
-crossprod_weighted <- function(X, w) {
+am_crossprod_weighted <- function(X, w) {
   X_arg <- .amatrix_model_dense_arg(X)
   w <- as.double(w)
   if (length(w) != nrow(X_arg)) {
@@ -1627,12 +1744,12 @@ crossprod_weighted <- function(X, w) {
 #' @examples
 #' X <- matrix(rnorm(20), nrow = 5)
 #' w <- runif(5)
-#' tcrossprod_weighted(X, w)
+#' am_tcrossprod_weighted(X, w)
 #'
-#' @seealso \code{\link{crossprod_weighted}}, \code{\link{xty_weighted}}
+#' @seealso \code{\link{am_crossprod_weighted}}, \code{\link{am_xty_weighted}}
 #' @export
 # X diag(w) X'  (n x n)
-tcrossprod_weighted <- function(X, w) {
+am_tcrossprod_weighted <- function(X, w) {
   X_arg <- .amatrix_model_dense_arg(X)
   w <- as.double(w)
   if (length(w) != nrow(X_arg)) {
@@ -1700,13 +1817,13 @@ tcrossprod_weighted <- function(X, w) {
 #' X <- matrix(rnorm(20), nrow = 5)
 #' w <- runif(5)
 #' y <- rnorm(5)
-#' xty_weighted(X, w, y)
+#' am_xty_weighted(X, w, y)
 #'
-#' @seealso \code{\link{crossprod_weighted}},
-#'   \code{\link{tcrossprod_weighted}}
+#' @seealso \code{\link{am_crossprod_weighted}},
+#'   \code{\link{am_tcrossprod_weighted}}
 #' @export
 # X' diag(w) y  (p x k)
-xty_weighted <- function(X, w, y) {
+am_xty_weighted <- function(X, w, y) {
   X_arg <- .amatrix_model_dense_arg(X)
   w <- as.double(w)
   if (length(w) != nrow(X_arg)) {
@@ -1785,23 +1902,23 @@ xty_weighted <- function(X, w, y) {
 #'
 #' Scale each row or column of a matrix by a numeric vector, equivalent to
 #' left- or right-multiplying by a diagonal matrix.
-#' \code{rowscale} computes \code{diag(d) \%*\% X} (row \eqn{i} scaled by
-#' \code{d[i]}); \code{colscale} computes \code{X \%*\% diag(d)} (column
+#' \code{am_rowscale} computes \code{diag(d) \%*\% X} (row \eqn{i} scaled by
+#' \code{d[i]}); \code{am_colscale} computes \code{X \%*\% diag(d)} (column
 #' \eqn{j} scaled by \code{d[j]}).
 #'
 #' @param X A matrix or \code{aMatrix} object.
 #' @param d Numeric vector of scale factors. Length must equal \code{nrow(X)}
-#'   for \code{rowscale} and \code{ncol(X)} for \code{colscale}.
+#'   for \code{am_rowscale} and \code{ncol(X)} for \code{am_colscale}.
 #'
 #' @return A matrix or \code{aMatrix} of the same dimensions as \code{X}.
 #'
 #' @examples
 #' m <- matrix(1:6, 2, 3)
-#' rowscale(m, c(2, 0.5))
-#' colscale(m, c(1, 2, 3))
+#' am_rowscale(m, c(2, 0.5))
+#' am_colscale(m, c(1, 2, 3))
 #'
 #' @export
-rowscale <- function(X, d) {
+am_rowscale <- function(X, d) {
   if (inherits(X, c("adgCMatrix", "sparseMatrix"))) {
     if (length(d) != nrow(X)) stop("length(d) must equal nrow(X)", call. = FALSE)
     return(.amatrix_sparse_scale(X, 1, d, "*"))   # stays sparse
@@ -1815,9 +1932,9 @@ rowscale <- function(X, d) {
   .amatrix_rewrap_like(X_arg, x_host * d)
 }
 
-#' @rdname rowscale
+#' @rdname am_rowscale
 #' @export
-colscale <- function(X, d) {
+am_colscale <- function(X, d) {
   if (inherits(X, c("adgCMatrix", "sparseMatrix"))) {
     if (length(d) != ncol(X)) stop("length(d) must equal ncol(X)", call. = FALSE)
     return(.amatrix_sparse_scale(X, 2, d, "*"))   # stays sparse
@@ -1878,12 +1995,12 @@ am_diag <- function(x, nrow, ncol, names = TRUE) {
 #'
 #' @examples
 #' X <- matrix(rnorm(20), nrow = 5)
-#' crossprod_add_diag(X, lambda = 0.1)
+#' am_crossprod_add_diag(X, lambda = 0.1)
 #'
-#' @seealso \code{\link{crossprod_weighted}}
+#' @seealso \code{\link{am_crossprod_weighted}}
 #' @export
 # X'X + lambda*I  or  X'X + diag(d)
-crossprod_add_diag <- function(X, lambda) {
+am_crossprod_add_diag <- function(X, lambda) {
   X_arg  <- .amatrix_model_dense_arg(X)
   xtx    <- am_crossprod(X_arg)
   p      <- ncol(X_arg)
@@ -1902,7 +2019,7 @@ crossprod_add_diag <- function(X, lambda) {
 
 .mat_fun <- function(X, f, check_positive = TRUE) {
   X_arg <- .amatrix_model_dense_arg(X)
-  res   <- eigh(X_arg)
+  res   <- am_eigh(X_arg)
   lam   <- res$values
   if (isTRUE(check_positive) && any(lam <= 0))
     warning("matrix has non-positive eigenvalues; result may be complex or NaN",
@@ -1924,29 +2041,29 @@ crossprod_add_diag <- function(X, lambda) {
 #'
 #' @param X Symmetric positive definite numeric matrix or
 #'   \code{adgeMatrix} of shape \code{[p, p]}.
-#' @param p Numeric scalar exponent (used by \code{mat_pow} only).
+#' @param p Numeric scalar exponent (used by \code{am_powm} only).
 #'
 #' @return An \code{adgeMatrix} of shape \code{[p, p]}: the matrix
 #'   function applied to \code{X}.
 #'
 #' @examples
 #' S <- crossprod(matrix(rnorm(16), 4)) + diag(4)
-#' mat_sqrt(S)
-#' mat_log(S)
-#' mat_pow(S, -1)
+#' am_sqrtm(S)
+#' am_logm(S)
+#' am_powm(S, -1)
 #'
-#' @name mat_fun
-#' @rdname mat_fun
+#' @name am_matfun
+#' @rdname am_matfun
 #' @export
-mat_sqrt <- function(X) .mat_fun(X, sqrt)
+am_sqrtm <- function(X) .mat_fun(X, sqrt)
 
-#' @rdname mat_fun
+#' @rdname am_matfun
 #' @export
-mat_pow  <- function(X, p) .mat_fun(X, function(lam) lam^p)
+am_powm  <- function(X, p) .mat_fun(X, function(lam) lam^p)
 
-#' @rdname mat_fun
+#' @rdname am_matfun
 #' @export
-mat_log  <- function(X) .mat_fun(X, log)
+am_logm  <- function(X) .mat_fun(X, log)
 
 # ── Stochastic trace estimator (Hutchinson) ───────────────────────────────────
 
@@ -1971,10 +2088,10 @@ mat_log  <- function(X) .mat_fun(X, log)
 #'
 #' @examples
 #' A <- crossprod(matrix(rnorm(25), 5, 5)) + 5 * diag(5)
-#' trace_estim(A, k = 50L, seed = 1L)
+#' am_trace_estim(A, k = 50L, seed = 1L)
 #'
 #' @export
-trace_estim <- function(A = NULL, k = 30L, seed = NULL,
+am_trace_estim <- function(A = NULL, k = 30L, seed = NULL,
                         solve_fn = NULL, n = NULL) {
   if (!is.null(seed)) {
     # Seed only this call: restore the caller's RNG state on exit.
@@ -2014,40 +2131,91 @@ trace_estim <- function(A = NULL, k = 30L, seed = NULL,
 #' @param na.rm Logical; if \code{TRUE}, \code{NA} values are excluded before
 #'   averaging. Default \code{FALSE}.
 #'
-#' @return A numeric vector of length \code{nrow(x)} (\code{rowmeans}) or
-#'   \code{ncol(x)} (\code{colmeans}).
+#' @return A numeric vector of length \code{nrow(x)} (\code{am_rowmeans}) or
+#'   \code{ncol(x)} (\code{am_colmeans}).
 #'
 #' @examples
 #' m <- matrix(1:12, 3, 4)
-#' rowmeans(m)
-#' colmeans(m)
+#' am_rowmeans(m)
+#' am_colmeans(m)
 #'
 #' @export
-rowmeans <- function(x, na.rm = FALSE) {
+am_rowmeans <- function(x, na.rm = FALSE) {
+  if (nargs() == 1L) return(.Call(am_default_rowMeans, x))
+  value <- .Call(am_margin_options, .amatrix_state, x, 2L, na.rm, 1L)
+  if (!is.null(value)) return(value)
+  .am_rowmeans_impl(x, na.rm)
+}
+
+# A resident mean needs a separate count for each output. Reuse an existing
+# device input only when its driver supplies that operation. Cold matrices
+# and nonstandard flags continue through the installed Matrix methods.
+.amatrix_mean_omit <- function(x, margin) {
+  host <- if (margin == 1L) Matrix::rowMeans else Matrix::colMeans
+  fallback <- function() host(amatrix_materialize_host(x), na.rm = TRUE)
+  if (!identical(x@precision, "fast") || any(x@Dim == 0L)) return(fallback())
+  op <- if (margin == 1L) "rowSums" else "colSums"
+  choice <- .amatrix_backend_for(x, op)
+  backend <- choice$backend
+  fn <- backend[["mean_omit_resident"]]
+  if (!is.function(fn) || !.amatrix_backend_supports_resident_op(backend, op, x = x))
+    return(fallback())
+  lhs <- .amatrix_prepare_resident_arg(x, choice$name,
+                                        promote_amatrix = .amatrix_reusable_view(backend, x))
+  if (is.null(lhs)) return(fallback())
+  on.exit(.amatrix_cleanup_temp_resident_safe(list(lhs), choice$name))
+  result <- tryCatch({
+    value <- fn(lhs$key, margin, .amatrix_state$empty_mean)
+    if (!is.double(value) || length(value) != x@Dim[margin] || !is.null(dim(value)))
+      stop("invalid resident mean result")
+    value
+  }, error = function(e) {
+    reason <- paste("resident mean error", conditionMessage(e))
+    .amatrix_log_fallback(op, choice$name, reason, from_backend = choice$name)
+    value <- fallback()
+    .amatrix_backend_health_mark(choice$name, "unhealthy", reason)
+    value
+  })
+  names(result) <- x@Dimnames[[margin]]
+  result
+}
+
+.am_rowmeans_impl <- function(x, na.rm = FALSE) {
   if (inherits(x, "adgCMatrix")) {
     return(Matrix::rowMeans(amatrix_materialize_host(x), na.rm = na.rm))
   }
   if (inherits(x, "adgeMatrix")) {
-    if (isTRUE(na.rm)) {
-      return(base::rowMeans(as.matrix(amatrix_materialize_host(x)), na.rm = TRUE))
+    if (identical(na.rm, TRUE)) return(.amatrix_mean_omit(x, 1L))
+    # Older Matrix accepts some non-logical flags as TRUE. Only divide
+    # by the full dimension when the flag really is FALSE.
+    if (!identical(na.rm, FALSE) || !ncol(x)) {
+      return(Matrix::rowMeans(amatrix_materialize_host(x), na.rm = na.rm))
     }
-    return(rowsums(x, na.rm = na.rm) / ncol(x))
+    return(am_rowsums(x, na.rm = na.rm) / ncol(x))
   }
   x_host <- as.matrix(amatrix_materialize_host(x))
   base::rowMeans(x_host, na.rm = na.rm)
 }
 
-#' @rdname rowmeans
+#' @rdname am_rowmeans
 #' @export
-colmeans <- function(x, na.rm = FALSE) {
+am_colmeans <- function(x, na.rm = FALSE) {
+  if (nargs() == 1L) return(.Call(am_default_colMeans, x))
+  value <- .Call(am_margin_options, .amatrix_state, x, 3L, na.rm, 1L)
+  if (!is.null(value)) return(value)
+  .am_colmeans_impl(x, na.rm)
+}
+
+.am_colmeans_impl <- function(x, na.rm = FALSE) {
   if (inherits(x, "adgCMatrix")) {
     return(Matrix::colMeans(amatrix_materialize_host(x), na.rm = na.rm))
   }
   if (inherits(x, "adgeMatrix")) {
-    if (isTRUE(na.rm)) {
-      return(base::colMeans(as.matrix(amatrix_materialize_host(x)), na.rm = TRUE))
+    if (identical(na.rm, TRUE)) return(.amatrix_mean_omit(x, 2L))
+    if (!identical(na.rm, FALSE) || !nrow(x)) {
+      return(Matrix::colMeans(amatrix_materialize_host(x), na.rm = na.rm))
     }
-    return(colsums(x, na.rm = na.rm) / nrow(x))
+    return(am_colsums(x, na.rm = na.rm) / nrow(x))
   }
   x_host <- as.matrix(amatrix_materialize_host(x))
   base::colMeans(x_host, na.rm = na.rm)
@@ -2065,10 +2233,10 @@ colmeans <- function(x, na.rm = FALSE) {
 #' @return A single numeric scalar equal to the sum of diagonal elements.
 #'
 #' @examples
-#' mat_trace(diag(1:4))
+#' am_trace(diag(1:4))
 #'
 #' @export
-mat_trace <- function(x) {
+am_trace <- function(x) {
   host <- amatrix_materialize_host(x)
   if (inherits(host, "sparseMatrix")) return(sum(Matrix::diag(host)))
   sum(base::diag(as.matrix(host)))
@@ -2088,10 +2256,10 @@ mat_trace <- function(x) {
 #'
 #' @examples
 #' m <- matrix(c(1, 2, 3, 4), 2, 2)
-#' sym(m)
+#' am_sym(m)
 #'
 #' @export
-sym <- function(x) {
+am_sym <- function(x) {
   if (inherits(x, "adgCMatrix")) {
     host <- amatrix_materialize_host(x)
     result <- (host + Matrix::t(host)) / 2
@@ -2117,10 +2285,10 @@ sym <- function(x) {
 #' @return A single numeric scalar.
 #'
 #' @examples
-#' dot(1:4, 4:1)
+#' am_dot(1:4, 4:1)
 #'
 #' @export
-dot <- function(x, y) {
+am_dot <- function(x, y) {
   x_host <- .amatrix_host_arg(x)
   y_host <- .amatrix_host_arg(y)
   sum(x_host * y_host)
@@ -2207,11 +2375,11 @@ dot <- function(x, y) {
 #' @examples
 #' x <- matrix(1:12, 6, 2)
 #' labels <- c(1L, 2L, 1L, 3L, 2L, 1L)
-#' segment_sum(x, labels, K = 3L)
+#' am_segment_sum(x, labels, K = 3L)
 #'
-#' @seealso \code{\link{segment_mean}}, \code{\link{am_scatter_mean}}
+#' @seealso \code{\link{am_segment_mean}}, \code{\link{am_scatter_mean}}
 #' @export
-segment_sum <- function(x, labels, K) {
+am_segment_sum <- function(x, labels, K) {
   labels <- as.integer(labels)
   K      <- as.integer(K)
   if (inherits(x, "adgCMatrix")) {
@@ -2249,11 +2417,11 @@ segment_sum <- function(x, labels, K) {
 #' @examples
 #' x <- matrix(1:12, 6, 2)
 #' labels <- c(1L, 2L, 1L, 3L, 2L, 1L)
-#' segment_mean(x, labels, K = 3L)
+#' am_segment_mean(x, labels, K = 3L)
 #'
-#' @seealso \code{\link{segment_sum}}, \code{\link{am_scatter_mean}}
+#' @seealso \code{\link{am_segment_sum}}, \code{\link{am_scatter_mean}}
 #' @export
-segment_mean <- function(x, labels, K) {
+am_segment_mean <- function(x, labels, K) {
   labels <- as.integer(labels)
   K      <- as.integer(K)
   if (inherits(x, "adgCMatrix")) {
@@ -2316,7 +2484,7 @@ rowsum.adgeMatrix <- function(x, group, reorder = TRUE, na.rm = FALSE, ...) {
   }
   labels <- as.integer(grp)
   K      <- nlevels(grp)
-  result <- segment_sum(x, labels, K)
+  result <- am_segment_sum(x, labels, K)
   if (is.matrix(result)) dimnames(result) <- list(lvls, colnames(x))
   result
 }
@@ -2344,7 +2512,7 @@ rowsum.adgCMatrix <- function(x, group, reorder = TRUE, na.rm = FALSE, ...) {
   # Map each row to 1-based group index
   labels <- match(group, ugrp)
 
-  result <- .Call("am_sparse_segment_sum_c", PACKAGE = "amatrix",
+  result <- .Call(am_sparse_segment_sum_c,
                   as.double(host@x), as.integer(host@p), as.integer(host@i),
                   as.integer(host@Dim), as.integer(labels), as.integer(K))
   rownames(result) <- as.character(ugrp)
@@ -2361,7 +2529,8 @@ rowsum.adgCMatrix <- function(x, group, reorder = TRUE, na.rm = FALSE, ...) {
 # dense input and the O(nnz) path for sparse input.
 
 # Scale the rows (MARGIN = 1) or columns (MARGIN = 2) of a sparse matrix by
-# multiplying or dividing its stored values: O(nnz) and sparsity preserving.
+# multiplying or dividing its stored values. Expand only affected margins
+# when an operation also changes implicit zeros.
 # Returns NULL when the request is not of that form.
 .amatrix_sparse_scale <- function(x, MARGIN, STATS, FUN) {
   if (!is.character(FUN) || length(FUN) != 1L || !FUN %in% c("*", "/")) return(NULL)
@@ -2374,13 +2543,22 @@ rowsum.adgCMatrix <- function(x, group, reorder = TRUE, na.rm = FALSE, ...) {
   }
   if (length(STATS) != dim(host)[MARGIN]) return(NULL)
   STATS <- as.double(STATS)
+  multiply <- FUN == "*"
+  fill <- if (multiply) which(!is.finite(STATS)) else which(is.na(STATS) | STATS == 0)
+  if (length(fill) && all(dim(host) > 0L)) {
+    block <- if (MARGIN == 1) host[fill, , drop = FALSE] else host[, fill, drop = FALSE]
+    replacement <- base::sweep(as.matrix(block), MARGIN, STATS[fill], FUN)
+  } else fill <- integer()
   factor <- if (MARGIN == 1) {
     STATS[host@i + 1L]                 # @i holds 0-based row indices
   } else {
     rep.int(STATS, diff(host@p))       # one entry per stored value, by column
   }
-  host@x <- if (identical(FUN, "*")) host@x * factor else host@x / factor
+  host@x <- if (multiply) host@x * factor else host@x / factor
   host@factors <- list()
+  if (length(fill)) {
+    if (MARGIN == 1) host[fill, ] <- replacement else host[, fill] <- replacement
+  }
   if (inherits(x, "adgCMatrix")) {
     new_adgCMatrix(host, preferred_backend = x@preferred_backend,
                    precision = x@precision, policy = x@policy)
@@ -2394,7 +2572,7 @@ setGeneric("sweep")
 
 #' @noRd
 setMethod("sweep", "adgeMatrix", function(x, MARGIN, STATS, FUN = "-", check.margin = TRUE, ...) {
-  if (...length() > 0L) {
+  if (...length() > 0L || (!missing(check.margin) && !isTRUE(check.margin))) {
     return(.amatrix_rewrap_value(
       x, base::sweep(as.matrix(amatrix_materialize_host(x)), MARGIN, STATS, FUN, check.margin, ...)
     ))
@@ -2451,10 +2629,10 @@ setMethod("sweep", "adgCMatrix", function(x, MARGIN, STATS, FUN = "-", check.mar
 #' B <- matrix(1:12, 3, 4)
 #' C <- matrix(1, 2, 4)
 #' # 2 * (A %*% B) + 0.5 * C
-#' addmm(A, B, C, alpha = 2, beta = 0.5)
+#' am_addmm(A, B, C, alpha = 2, beta = 0.5)
 #'
 #' @export
-addmm <- function(A, B, C = NULL, alpha = 1.0, beta = 1.0) {
+am_addmm <- function(A, B, C = NULL, alpha = 1.0, beta = 1.0) {
   B_mat <- as.matrix(B); storage.mode(B_mat) <- "double"
   C_mat <- if (!is.null(C)) { m <- as.matrix(C); storage.mode(m) <- "double"; m } else NULL
 
@@ -2552,10 +2730,10 @@ addmm <- function(A, B, C = NULL, alpha = 1.0, beta = 1.0) {
 #' X <- matrix(rnorm(40), 10, 4)
 #' centroids <- X[c(1, 5, 9), ]
 #' # Centroids go in COLUMNS: pass t(centroids)
-#' pairwise_sqdist_argmin(X, t(centroids))
+#' am_pairwise_sqdist_argmin(X, t(centroids))
 #'
 #' @export
-pairwise_sqdist_argmin <- function(X, Ct, x_norms = NULL, c_norms = NULL) {
+am_pairwise_sqdist_argmin <- function(X, Ct, x_norms = NULL, c_norms = NULL) {
   Ct_mat  <- as.matrix(Ct);  storage.mode(Ct_mat) <- "double"
   if (ncol(X) != nrow(Ct_mat))
     stop(sprintf(
@@ -2672,11 +2850,16 @@ am_scatter_mean <- function(x, labels, K) {
   if (!.amatrix_backend_supports_resident_op(backend, "broadcast_ewise", x = x)) return(NULL)
   lhs <- .amatrix_prepare_resident_arg(x, backend_name)
   if (is.null(lhs)) return(NULL)
-  defer <- .amatrix_defer_host_active()
+  defer <- .amatrix_defer_host_active(backend)
   out_key <- .amatrix_next_resident_key(backend_name)
+  release_output <- TRUE
+  on.exit({
+    if (release_output) .amatrix_release_resident_key(backend_name, out_key)
+    .amatrix_cleanup_temp_resident_safe(list(lhs), backend_name)
+  }, add = TRUE)
   value <- backend$broadcast_ewise_resident(lhs$key, v, margin, op, out_key,
-                                             defer = defer)
-  .amatrix_cleanup_temp_resident(list(lhs), backend_name)
+                                            defer = defer)
+  release_output <- FALSE
   list(value = value, backend = backend_name, resident_key = out_key)
 }
 
@@ -2708,19 +2891,24 @@ am_sweep <- function(x, MARGIN, STATS, FUN = "-") {
     return(base::sweep(as.matrix(x), MARGIN = MARGIN, STATS = STATS, FUN = FUN))
   }
   op <- if (is.character(FUN) && length(FUN) == 1L) FUN else NULL
-  if (is.null(op) || !op %in% c("+", "-", "*", "/")) {
+  # Let sweep handle recycling, warnings, array dimensions and named margins.
+  if (is.null(op) || !op %in% c("+", "-", "*", "/") ||
+      !is.numeric(STATS) || !is.null(dim(STATS))) {
     return(base::sweep(as.matrix(amatrix_materialize_host(x)), MARGIN = MARGIN,
                        STATS = STATS, FUN = FUN))
   }
-  if (!is.numeric(STATS) || is.matrix(STATS)) {
-    return(base::sweep(as.matrix(amatrix_materialize_host(x)), MARGIN = MARGIN,
-                       STATS = STATS, FUN = FUN))
+  if (!is.numeric(MARGIN) || length(MARGIN) != 1L || !MARGIN %in% 1:2 ||
+      (length(STATS) != 1L && length(STATS) != x@Dim[[MARGIN]])) {
+    return(.amatrix_rewrap_value(x, base::sweep(as.matrix(amatrix_materialize_host(x)),
+                                               MARGIN, STATS, FUN)))
   }
   v <- as.double(STATS)
   choice <- .amatrix_backend_for(x, "broadcast_ewise")
+  if (length(v) == 1L && x@Dim[[MARGIN]] != 1L && !identical(choice$name, "mlx"))
+    v <- rep.int(v, x@Dim[[MARGIN]])
   resident <- .amatrix_try_resident_broadcast_ewise(x, v, MARGIN, op, choice$name)
   if (!is.null(resident)) {
-    return(.amatrix_resident_wrap(x, resident, out_dim = dim(x)))
+    return(.amatrix_ewise_names(.amatrix_resident_wrap(x, resident, out_dim = dim(x)), x))
   }
   result <- amatrix_dispatch_op(
     x = x,
@@ -2731,7 +2919,7 @@ am_sweep <- function(x, MARGIN, STATS, FUN = "-") {
     fallback = function() base::sweep(as.matrix(amatrix_materialize_host(x)),
                                       MARGIN = MARGIN, STATS = STATS, FUN = FUN)
   )
-  .amatrix_rewrap_value(x, result)
+  .amatrix_ewise_names(.amatrix_rewrap_value(x, result), x)
 }
 
 .amatrix_try_resident_argreduce <- function(x, kind, backend_name) {
@@ -2806,23 +2994,48 @@ am_colargmin <- function(x) .am_argreduce(x, "colargmin")
 #'
 #' @examples
 #' x <- adgeMatrix(matrix(1:6, 2, 3))
-#' ewise("+", x, 1)
-#' ewise("*", x, x)
-#' ewise("exp", x)
+#' am_ewise("+", x, 1)
+#' am_ewise("*", x, x)
+#' am_ewise("exp", x)
 #'
 #' @export
-ewise <- function(op, e1, e2 = NULL) {
+am_ewise <- function(op, e1, e2 = NULL) {
+  value <- .Call(am_cpu_arith, .amatrix_state, e1, e2, op)
+  if (!is.null(value)) return(value)
   if (!inherits(e1, "aMatrix") && !inherits(e2, "aMatrix")) {
     e1 <- .amatrix_promote_arg(e1)
   }
   template <- .amatrix_template(e1, e2)
 
-  # Try GPU resident path FIRST — no host materialization needed
+  # Try the resident path before requesting a host pointer. Different
+  # shapes or labels need Matrix's conformance and dimname rules. Some
+  # drivers would otherwise broadcast or read past the shorter operand.
   if (!is.null(template)) {
-    choice <- .amatrix_backend_for(template, "ewise", y = e2)
+    other <- if (inherits(e1, "aMatrix")) e2 else e1
+    if (inherits(template, "adgeMatrix") && .amatrix_is_dense_matrix_like(other) &&
+        (!identical(dim(other), template@Dim) ||
+         !identical(dimnames(other) %||% list(NULL, NULL), template@Dimnames))) {
+      return(.amatrix_rewrap_value(template, do.call(op, list(.amatrix_host_arg(e1),
+                                                              .amatrix_host_arg(e2)))))
+    }
+    choice <- .amatrix_backend_for(template, "ewise", y = other)
+    if (identical(choice$backend, .amatrix_state$builtin_cpu)) {
+      value <- choice$backend$ewise(template, .amatrix_host_arg(e1), .amatrix_host_arg(e2), op)
+      if (inherits(value, c("dgeMatrix", "dgCMatrix"))) {
+        return(.amatrix_wrap_computed(template, value))
+      }
+      return(.amatrix_rewrap_value(template, value))
+    }
     resident <- .amatrix_try_resident_ewise(op, e1, e2, choice$name)
     if (!is.null(resident)) {
-      return(.amatrix_resident_wrap(template, resident, out_dim = dim(template)))
+      result <- .amatrix_resident_wrap(template, resident, out_dim = dim(template))
+      return(.amatrix_ewise_names(result, template))
+    }
+    # A legacy driver may support only matrix-first operations. Its
+    # scalar-left call must not be retried as matrix minus/divided by scalar.
+    if (inherits(e2, "adgeMatrix") && is.numeric(e1) && is.null(dim(e1)) &&
+        !op %in% c("+", "*")) {
+      return(.amatrix_rewrap_value(template, do.call(op, list(e1, .amatrix_host_arg(e2)))))
     }
   }
 
@@ -2848,7 +3061,16 @@ ewise <- function(op, e1, e2 = NULL) {
     return(value)
   }
 
-  .amatrix_rewrap_value(template, value)
+  .amatrix_ewise_names(.amatrix_rewrap_value(template, value), template)
+}
+
+.amatrix_ewise_names <- function(result, template) {
+  # Native eager results can omit both axes. Set only the label slot so
+  # the resident binding and any unread device view remain intact.
+  if (inherits(result, "adgeMatrix") && inherits(template, "adgeMatrix") &&
+      identical(result@Dim, template@Dim) && !identical(result@Dimnames, template@Dimnames))
+    result@Dimnames <- template@Dimnames
+  result
 }
 
 am_set_dimnames <- function(x, value) {
@@ -2863,8 +3085,6 @@ am_set_dimnames <- function(x, value) {
   if (!(inherits(x, c("aMatrix", "Matrix")) || is.matrix(x))) {
     stop("x must be a matrix-like object", call. = FALSE)
   }
-  if (inherits(x, c("adgeMatrix", "adgCMatrix")))
-    x <- amatrix_materialize_host(x)
   if (!is.matrix(x)) x <- as.matrix(x)
   if (length(dim(x)) != 2L) {
     stop("x must be a matrix-like object", call. = FALSE)
@@ -2878,7 +3098,7 @@ am_set_dimnames <- function(x, value) {
 
 .am_metric_checked_matrix <- function(x, name) {
   mat <- .am_as_double_matrix(x)
-  if (anyNA(mat) || any(!is.finite(mat))) {
+  if (!.amatrix_all_finite(mat)) {
     stop(sprintf("%s must contain only finite non-missing values", name), call. = FALSE)
   }
   mat
@@ -2901,48 +3121,48 @@ am_set_dimnames <- function(x, value) {
 
 .am_af_ok <- function() {
   tryCatch(
-    requireNamespace("amatrix.arrayfire", quietly = TRUE) &&
+    .amatrix_arrayfire_loadable() &&
+      .amatrix_backend_package_usable("amatrix.arrayfire") &&
       amatrix.arrayfire::amatrix_arrayfire_is_available(),
     error = function(e) FALSE
   )
 }
 .am_mlx_ok <- function() {
   tryCatch(
-    requireNamespace("amatrix.mlx", quietly = TRUE) &&
+    .amatrix_backend_package_usable("amatrix.mlx") &&
       amatrix.mlx::amatrix_mlx_is_available(),
     error = function(e) FALSE
   )
 }
 
 .am_metric_backend_spec <- function(X, Y = NULL, preferred_backend = NULL) {
-  if (!is.null(preferred_backend)) {
-    return(list(
-      name = preferred_backend,
-      precision = amatrix_default_precision(),
-      policy = amatrix_default_policy()
-    ))
+  left <- inherits(X, "aMatrix")
+  right <- inherits(Y, "aMatrix")
+  if (!left && !right) {
+    precision <- amatrix_default_precision()
+    policy <- amatrix_default_policy()
+    name <- if (is.null(preferred_backend)) policy else preferred_backend
+  } else {
+    template <- if (left) X else Y
+    policy <- template@policy
+    precision <- template@precision
+    if (left && right) {
+      if (identical(Y@policy, "cpu")) policy <- "cpu"
+      if (identical(Y@precision, "strict")) precision <- "strict"
+    }
+    name <- preferred_backend
   }
 
-  template <- NULL
-  if (inherits(X, "aMatrix")) {
-    template <- X
-  } else if (!is.null(Y) && inherits(Y, "aMatrix")) {
-    template <- Y
+  # Both direct bridges compute in float32. A device preference cannot
+  # relax either operand's precision or an explicit CPU policy.
+  if (identical(precision, "strict") || identical(policy, "cpu")) {
+    name <- "cpu"
+  } else if (is.null(name)) {
+    name <- .amatrix_backend_for(template, "tcrossprod", y = if (left) Y else X)$name
+  } else if (!.amatrix_backend_health_eligible(name)) {
+    name <- "cpu"
   }
-
-  if (is.null(template)) {
-    return(list(
-      name = "auto",
-      precision = amatrix_default_precision(),
-      policy = amatrix_default_policy()
-    ))
-  }
-
-  list(
-    name = template@preferred_backend,
-    precision = template@precision,
-    policy = template@policy
-  )
+  list(name = name, precision = precision, policy = policy)
 }
 
 .am_metric_wrap_dense_operand <- function(x, spec) {
@@ -3140,7 +3360,7 @@ am_set_dimnames <- function(x, value) {
 #' @param method One of \code{"euclidean"} (default), \code{"sqeuclidean"},
 #'   or \code{"cosine"} (cosine distance,
 #'   \eqn{1 - x^\top y / (\|x\| \|y\|)}; for the similarity itself use
-#'   \code{\link{kernel_matrix}(kernel = "cosine")}).
+#'   \code{\link{am_kernel_matrix}(kernel = "cosine")}).
 #' @param tile_size Integer row-block size for tiled computation, or \code{NULL}
 #'   (default) to auto-tile when \code{nrow(X) > 50000} (self-distance only).
 #'   Set explicitly to process any size in row-blocks; useful when GPU memory
@@ -3149,12 +3369,12 @@ am_set_dimnames <- function(x, value) {
 #'
 #' @examples
 #' X <- matrix(rnorm(30), nrow = 6)
-#' D <- dist_matrix(X)
+#' D <- am_dist_matrix(X)
 #' dim(D)
 #'
-#' @seealso \code{\link{kernel_matrix}}
+#' @seealso \code{\link{am_kernel_matrix}}
 #' @export
-dist_matrix <- function(X, Y = NULL,
+am_dist_matrix <- function(X, Y = NULL,
                     method = c("euclidean", "sqeuclidean", "cosine"),
                     tile_size = NULL) {
   method <- match.arg(method)
@@ -3175,7 +3395,7 @@ dist_matrix <- function(X, Y = NULL,
 
   if (method == "cosine") {
     # Cosine distance = 1 - cosine similarity (the similarity itself is
-    # kernel_matrix(kernel = "cosine")). Clamp rounding noise into [0, 2] and
+    # am_kernel_matrix(kernel = "cosine")). Clamp rounding noise into [0, 2] and
     # make self-distances exactly zero.
     sim <- .am_kernel_gpu(X, Y, "cosine", 1.0, 2L, 0.0, spec = spec)
     D <- 1 - as.matrix(sim)
@@ -3214,7 +3434,8 @@ dist_matrix <- function(X, Y = NULL,
 #' @param degree Polynomial degree for \code{"polynomial"}.
 #' @param coef Constant term for \code{"polynomial"}: \eqn{(\mathrm{coef} + x^\top y)^{\mathrm{degree}}}.
 #' @param preferred_backend Optional backend name to override the default
-#'   dispatch (e.g., \code{"mlx"}, \code{"opencl"}).
+#'   dispatch (e.g., \code{"mlx"}, \code{"opencl"}). An explicit CPU policy or
+#'   strict precision on either operand keeps the calculation on the CPU.
 #' @param zero_diag When \code{TRUE} and \code{Y} is \code{NULL}, set the
 #'   diagonal of the kernel matrix to zero.
 #' @return Numeric matrix [m, n] of kernel values.
@@ -3222,14 +3443,14 @@ dist_matrix <- function(X, Y = NULL,
 #' @examples
 #' set.seed(1)
 #' X <- matrix(rnorm(20), 5, 4)
-#' K <- kernel_matrix(X, kernel = "rbf", sigma = 1.5)
+#' K <- am_kernel_matrix(X, kernel = "rbf", sigma = 1.5)
 #' dim(K)
 #' # Cross-kernel between two sets of rows
-#' kernel_matrix(X, X[1:2, ], kernel = "linear")
+#' am_kernel_matrix(X, X[1:2, ], kernel = "linear")
 #'
-#' @seealso \code{\link{dist_matrix}}
+#' @seealso \code{\link{am_dist_matrix}}
 #' @export
-kernel_matrix <- function(X, Y = NULL,
+am_kernel_matrix <- function(X, Y = NULL,
                       kernel = c("linear", "rbf", "polynomial",
                                  "cosine", "laplacian"),
                       sigma = 1.0, degree = 2L, coef = 0.0,
@@ -3250,17 +3471,23 @@ kernel_matrix <- function(X, Y = NULL,
   # Resident path: compute on GPU and store directly, skipping CPU round-trip.
   # Returns an adgeMatrix with a live resident key bound, so the next GPU op
   # uses the in-device array without re-uploading.
-  if (!is.null(preferred_backend)) {
-    backend <- .amatrix_get_backend(preferred_backend)
-    if (!is.null(backend) && is.function(backend[["kernel_resident"]])) {
-      out_key    <- .amatrix_next_resident_key(preferred_backend)
+  if (!is.null(preferred_backend) && !spec$name %in% c("auto", "cpu")) {
+    backend <- .amatrix_get_backend(spec$name)
+    if (is.function(backend[["kernel_resident"]]) && .amatrix_backend_available_safe(backend) &&
+        spec$precision %in% backend$precision_modes()) {
+      out_key    <- .amatrix_next_resident_key(spec$name)
+      bound <- FALSE
+      on.exit(if (!bound) try(backend$resident_drop(out_key), silent = TRUE), add = TRUE)
       result_mat <- backend$kernel_resident(
         out_key, X_mat, Y_mat, kernel,
         as.double(sigma), as.integer(degree), as.double(coef),
         isTRUE(zero_diag) && is.null(Y_mat)
       )
-      obj <- new_adgeMatrix(result_mat, preferred_backend = preferred_backend)
-      return(.amatrix_bind_resident(obj, preferred_backend, out_key))
+      obj <- new_adgeMatrix(result_mat, preferred_backend = spec$name,
+                            policy = spec$policy, precision = spec$precision)
+      result <- .amatrix_bind_resident(obj, spec$name, out_key)
+      bound <- TRUE
+      return(result)
     }
   }
 
@@ -3290,8 +3517,10 @@ kernel_matrix <- function(X, Y = NULL,
 #   "M"     - max absolute entry
 #   "2"     - spectral norm (largest singular value), computed exactly
 #
-# For numeric vector inputs (which base::norm rejects), "2"/"F"/"E" return the
-# Euclidean norm (the default), "O"/"1" return sum(|x|), "I"/"M" max(|x|).
+# For numeric vector inputs, "2"/"F"/"E" return the Euclidean norm (the
+# default), "O"/"1" return sum(|x|), "I"/"M" max(|x|). base::norm accepts only
+# type "2" there. These methods are visible to every caller of Matrix::norm,
+# so that type must keep returning what base::norm returns.
 #
 # norm() is an S4 generic that dispatches on (x, type), and S4 ignores default
 # values in method definitions, so each class needs an explicit
@@ -3306,7 +3535,9 @@ kernel_matrix <- function(X, Y = NULL,
   if (!nzchar(key) || !key %in% c("O", "1", "I", "F", "E", "M", "2")) {
     stop(sprintf("invalid 'type' for norm(): \"%s\"", type), call. = FALSE)
   }
-  switch(key, "1" = "O", "E" = "F", key)
+  if (key == "1") return("O")
+  if (key == "E") return("F")
+  key
 }
 
 .amatrix_dense_norm <- function(x, type) {
@@ -3314,13 +3545,10 @@ kernel_matrix <- function(X, Y = NULL,
 }
 
 .amatrix_vector_norm <- function(x, type) {
-  switch(.norm_type(type),
-    "2" = ,
-    "F" = sqrt(sum(x^2)),
-    "O" = sum(abs(x)),
-    "I" = ,
-    "M" = max(abs(x))
-  )
+  type <- .norm_type(type)
+  if (type == "2") return(base::norm(x, "2"))
+  # LAPACK scales the sum of squares, so large and tiny values are safe.
+  base::norm(matrix(as.double(x), ncol = 1L), type)
 }
 
 #' @noRd
@@ -3374,7 +3602,7 @@ setMethod("norm", signature(x = "numeric", type = "character"), function(x, type
 #' Batch Cholesky factorization
 #'
 #' Factorize B symmetric positive-definite matrices in parallel.  Each matrix
-#' is dispatched through the same backend as \code{\link{chol_factor}}, so MLX
+#' is dispatched through the same backend as \code{\link{am_chol_factor}}, so MLX
 #' GPU acceleration applies to every element when available.
 #'
 #' @param A A list of square numeric matrices, or a 3-D array \code{[n, n, B]}.
@@ -3382,41 +3610,41 @@ setMethod("norm", signature(x = "numeric", type = "character"), function(x, type
 #'
 #' @examples
 #' mats <- lapply(1:3, function(i) crossprod(matrix(rnorm(12), 4, 3)) + diag(3))
-#' facs <- batch_chol(mats)
+#' facs <- am_batch_chol(mats)
 #' length(facs)
 #'
-#' @seealso \code{\link{chol_factor}}, \code{\link{batch_solve}}
+#' @seealso \code{\link{am_chol_factor}}, \code{\link{am_batch_solve}}
 #' @export
-batch_chol <- function(A) {
+am_batch_chol <- function(A) {
   mats <- .am_batch_to_list(A, "A")
   lapply(mats, function(m) {
     X <- adgeMatrix(m)
-    chol_factor(X)
+    am_chol_factor(X)
   })
 }
 
 #' Batch triangular solve
 #'
 #' Solve B linear systems \code{A_b x_b = B_b} where each \code{A_b} is
-#' represented by its Cholesky factor from \code{\link{batch_chol}}.
+#' represented by its Cholesky factor from \code{\link{am_batch_chol}}.
 #'
-#' @param Ls A list of \code{amChol} objects (output of \code{batch_chol}).
+#' @param Ls A list of \code{amChol} objects (output of \code{am_batch_chol}).
 #' @param B A list of right-hand-side matrices/vectors, or a 3-D array
 #'   \code{[n, k, B]}.  Length / third dimension must match \code{Ls}.
 #' @return A list of solution matrices (or vectors when each rhs is a vector).
 #'
 #' @examples
 #' mats <- lapply(1:2, function(i) crossprod(matrix(rnorm(12), 4, 3)) + diag(3))
-#' facs <- batch_chol(mats)
+#' facs <- am_batch_chol(mats)
 #' rhs <- lapply(1:2, function(i) rnorm(3))
-#' sols <- batch_solve(facs, rhs)
+#' sols <- am_batch_solve(facs, rhs)
 #' all.equal(sols[[1]], solve(mats[[1]], rhs[[1]]))
 #'
-#' @seealso \code{\link{batch_chol}}, \code{\link{chol_solve}}
+#' @seealso \code{\link{am_batch_chol}}, \code{\link{am_chol_solve}}
 #' @export
-batch_solve <- function(Ls, B) {
+am_batch_solve <- function(Ls, B) {
   if (!is.list(Ls) || !all(vapply(Ls, inherits, logical(1L), "amChol"))) {
-    stop("Ls must be a list of amChol objects from batch_chol()", call. = FALSE)
+    stop("Ls must be a list of amChol objects from am_batch_chol()", call. = FALSE)
   }
 
   rhs_list <- if (is.list(B)) {
@@ -3432,7 +3660,7 @@ batch_solve <- function(Ls, B) {
     stop("Ls and B must have the same batch size", call. = FALSE)
   }
 
-  Map(chol_solve, Ls, rhs_list)
+  Map(am_chol_solve, Ls, rhs_list)
 }
 
 #' Eager Kronecker product
@@ -3448,11 +3676,11 @@ batch_solve <- function(Ls, B) {
 #' @examples
 #' A <- matrix(1:4, 2, 2)
 #' B <- diag(2)
-#' kron(A, B)
+#' am_kron(A, B)
 #'
 #' @seealso \code{\link{kron_matrix}}
 #' @export
-kron <- function(A, B) {
+am_kron <- function(A, B) {
   A_mat <- .am_as_double_matrix(A)
   B_mat <- .am_as_double_matrix(B)
   adgeMatrix(base::kronecker(A_mat, B_mat))
@@ -3467,12 +3695,45 @@ kron <- function(A, B) {
 #'
 #' @examples
 #' mats <- lapply(1:3, function(i) matrix(rnorm(12), 4, 3))
-#' xtx <- batch_crossprod(mats)
+#' xtx <- am_batch_crossprod(mats)
 #' dim(xtx[[1]])
 #'
-#' @seealso \code{\link{batch_chol}}
+#' @seealso \code{\link{am_batch_chol}}
 #' @export
-batch_crossprod <- function(A) {
+am_batch_crossprod <- function(A) {
   mats <- .am_batch_to_list(A, "A")
   lapply(mats, function(m) crossprod(m))
+}
+
+# ── Dimnames of products ─────────────────────────────────────────────────────
+#
+# base R and Matrix give a product the row names of its left operand and the
+# column names of its right one. Results computed on a device come back
+# without any, so the same code returned named results on the CPU and unnamed
+# ones on an accelerator. These thin wrappers restore the base behaviour for
+# every path (CPU, cold backend, resident and deferred) without touching data.
+
+.amatrix_with_product_dimnames <- function(result, x, i, y, j,
+                                           labels = .amatrix_state$product_labels) {
+  left <- if (inherits(x, c("aMatrix", "Matrix"))) x@Dimnames else dimnames(x)
+  right <- if (inherits(y, c("aMatrix", "Matrix"))) y@Dimnames else dimnames(y)
+  dn <- list(left[[i]], right[[j]])
+  if (inherits(x, "adgCMatrix") && is.null(right) && is.null(dim(y)) &&
+      length(y) == ncol(result) && !is.null(names(y))) {
+    dn[2L] <- list(.amatrix_sparse_outer_names(y))
+  }
+  if (isTRUE(labels) &&
+      (!is.null(names(left)) || !is.null(names(right)))) {
+    names(dn) <- c(names(left)[i] %||% "", names(right)[j] %||% "")
+  }
+  if (!is.null(dn[[1L]]) && length(dn[[1L]]) != nrow(result) ||
+      !is.null(dn[[2L]]) && length(dn[[2L]]) != ncol(result)) return(result)
+  # An equal-shaped deferred result can inherit the wrong inner margin.
+  # Assigning only its Dimnames slot keeps the data on the device.
+  if (inherits(result, c("aMatrix", "dgeMatrix"))) {
+    if (!identical(result@Dimnames, dn)) result@Dimnames <- dn
+  } else if (is.matrix(result) && !identical(dn, list(NULL, NULL))) {
+    dimnames(result) <- dn
+  }
+  result
 }

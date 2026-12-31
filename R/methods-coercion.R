@@ -4,6 +4,11 @@
 #' objects to base R \code{matrix}, numeric vector, or array by
 #' materializing the host copy.
 #'
+#' For a large dense result, \code{as.matrix()} finishes any pending
+#' download and can share the host values for reading. A request for
+#' writable storage gets a private copy. Editing the returned matrix
+#' leaves the original object unchanged.
+#'
 #' @param x An \code{adgeMatrix}, \code{adgCMatrix}, or
 #'   \code{aTransposeView}.
 #' @param ... Further arguments passed to the corresponding base R
@@ -19,18 +24,20 @@
 #'
 #' @rdname coerce-methods
 #' @aliases as.matrix,adgeMatrix-method
-#' @exportMethod as.matrix
-setMethod("as.matrix", "adgeMatrix", function(x, ...) {
-  host <- amatrix_materialize_host(x)
-  base::as.matrix(host, ...)
-})
-#' @rdname coerce-methods
 #' @usage \method{as.matrix}{adgeMatrix}(x, ...)
 #' @export
 as.matrix.adgeMatrix <- function(x, ...) {
+  if (!...length()) {
+    value <- .Call(am_cpu_read, .amatrix_state, x, NULL)
+    if (!is.null(value)) return(value)
+  }
   host <- amatrix_materialize_host(x)
+  if (!...length()) return(.Call(am_host_matrix, host@x, host@Dim, host@Dimnames))
   base::as.matrix(host, ...)
 }
+#' @rdname coerce-methods
+#' @exportMethod as.matrix
+setMethod("as.matrix", "adgeMatrix", as.matrix.adgeMatrix)
 #' @rdname coerce-methods
 #' @aliases as.matrix,adgCMatrix-method
 setMethod("as.matrix", "adgCMatrix", function(x, ...) {
@@ -75,7 +82,7 @@ setMethod("as.numeric", "adgeMatrix", function(x, ...) {
   as.numeric(host, ...)
 })
 #' @rdname coerce-methods
-#' @aliases as.vector,adgeMatrix-method
+#' @aliases as.vector,adgeMatrix-method as.vector,aTransposeView-method
 setMethod("as.vector",  "adgeMatrix", function(x, mode = "any") {
   host <- as.matrix(amatrix_materialize_host(x))
   as.vector(host, mode)

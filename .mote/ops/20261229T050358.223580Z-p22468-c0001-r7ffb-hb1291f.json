@@ -1,0 +1,1 @@
+{"actor":"bbuchsbaum","entity":"bd-01MB02491ATA6ZVNGR79F52KGN","kind":"note","note_kind":"note","op":"20261229T050358.223580Z-p22468-c0001-r7ffb-hb1291f","text":"test-regression-matrix-qr-solve.R reproduced the visible helper mask. Scoped QR uses the current caller and passes on R 4.3.2 Matrix 1.5-0 and R 4.5.1 1.7-3.","ts":"2026-12-29T05:03:58.223580Z","v":1}

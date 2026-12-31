@@ -970,7 +970,9 @@ amatrix_arrayfire_backend <- function() {
   precision_modes <- amatrix_arrayfire_precision_modes()
   thresholds <- .amatrix_arrayfire_product_thresholds()
 
-  list(
+  sparse_min_nnz <- c(amatrix.arrayfire.spmv_min_nnz = Inf,
+                      amatrix.arrayfire.spmm_min_nnz = Inf)
+  backend <- list(
     capabilities = function() {
       capabilities
     },
@@ -995,11 +997,8 @@ amatrix_arrayfire_backend <- function() {
         # shape-aware thresholds.
         nnz <- length(x@x)
         rhs_width <- .amatrix_arrayfire_rhs_width(y)
-        min_nnz <- if (!is.na(rhs_width) && rhs_width <= 1L) {
-          getOption("amatrix.arrayfire.spmv_min_nnz", Inf)
-        } else {
-          getOption("amatrix.arrayfire.spmm_min_nnz", Inf)
-        }
+        idx <- if (!is.na(rhs_width) && rhs_width <= 1L) 1L else 2L
+        min_nnz <- getOption(names(sparse_min_nnz)[idx], sparse_min_nnz[[idx]])
         return(nnz >= min_nnz)
       }
 
@@ -1193,6 +1192,9 @@ amatrix_arrayfire_backend <- function() {
     ewise_resident = function(lhs_key, rhs, op, out_key, defer = FALSE) {
       amatrix_arrayfire_ewise_resident(lhs_key, rhs, op, out_key, defer = defer)
     },
+    ewise_resident_left = function(key, scalar, op, out_key, defer = FALSE) {
+      amatrix_arrayfire_ewise_resident(key, scalar, paste0("r", op), out_key, defer = defer)
+    },
     rowSums_resident = function(x_key, na.rm = FALSE, dims = 1L) {
       amatrix_arrayfire_rowSums_resident(x_key, na.rm = na.rm, dims = dims)
     },
@@ -1236,6 +1238,20 @@ amatrix_arrayfire_backend <- function() {
       amatrix_arrayfire_spmm_resident(sp_key, B, trans_lhs = trans_lhs)
     }
   )
+  # Publish the same lower bounds used by supports. A positive match
+  # still requires full planning, including availability and calibration.
+  attr(backend$supports, "amatrix.dense_min_dim") <- list(
+    override = quote(amatrix.arrayfire.available),
+    matmul = min(thresholds$matmul_min_dim, thresholds$gemv_min_dim),
+    crossprod = thresholds$crossprod_min_dim,
+    tcrossprod = thresholds$tcrossprod_min_dim,
+    ewise = thresholds$ewise_min_dim,
+    rowSums = thresholds$sum_min_dim, colSums = thresholds$sum_min_dim
+  )
+  # Cold sparse support is limited to binary products above these bounds.
+  attr(backend$supports, "amatrix.sparse_min_nnz") <- sparse_min_nnz
+  attr(backend$resident_store, "amatrix.base_matrix") <- TRUE
+  backend
 }
 
 amatrix_arrayfire_register <- function(overwrite = TRUE) {

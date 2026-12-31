@@ -1,0 +1,8 @@
+name,median_us,median_bytes,rounds
+dense_host,0.5740439519,0,7
+sparse_host,0.6150221452,0,7
+dense_as,19.14706081,280,7
+sparse_as,19.14706081,280,7
+dense_labelled,19.31103179,280,7
+sparse_labelled,19.51598097,280,7
+sparse_named_summary,5.45301009,0,7

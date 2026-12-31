@@ -33,7 +33,9 @@ arrayfire_regression_context <- function() {
 skip_if_arrayfire_backend_unloadable <- function(output) {
   build_failed <- any(grepl("load_all('backends/amatrix.arrayfire') failed", output, fixed = TRUE))
   testthat::skip_if(
-    build_failed && !nzchar(system.file(package = "amatrix.arrayfire")),
+    # system.file() would also find a source copy that another test loaded.
+    build_failed &&
+      !length(find.package("amatrix.arrayfire", lib.loc = .libPaths(), quiet = TRUE)),
     "amatrix.arrayfire cannot be built or loaded on this host (no native ArrayFire library)"
   )
 }

@@ -7,12 +7,14 @@
 amatrix_backend_plan(x, op, y = NULL)
 }
 \arguments{
-\item{x}{An \code{aMatrix} object.}
+\item{x}{An \code{aMatrix} object. For matrix multiplication and binary
+cross-products one operand may be an ordinary numeric matrix,
+\code{dgeMatrix} or \code{dgCMatrix}.}
 
 \item{op}{Character string naming the operation, e.g.
 \code{"matmul"}, \code{"crossprod"}, \code{"svd"}.}
 
-\item{y}{Right-hand-side \code{aMatrix} or \code{NULL}. Used for
+\item{y}{Right-hand-side matrix or \code{NULL}. Used for
 binary operations such as \code{"matmul"} to check compatibility
 and calibration workload.}
 }

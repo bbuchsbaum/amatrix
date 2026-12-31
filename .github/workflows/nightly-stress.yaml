@@ -1,8 +1,8 @@
 # Nightly stress gate for amatrix. Runs daily at 07:00 UTC and on manual
 # dispatch. Informational (continue-on-error) — the nightly is a status report
 # of whether the hardening contract is holding, not a merge blocker. The
-# release gate (.github/workflows/release-gate.yaml) is what enforces the
-# 7-consecutive-green requirement.
+# release gate (.github/workflows/release-gate.yaml) is what requires a green
+# run for the core, and seven in a row for a supported GPU backend.
 #
 # Track 2 of the hardening plan.
 #
@@ -210,8 +210,8 @@ jobs:
             echo "| fallback log snapshot | ${{ steps.fallback-log.outcome }} |"
             echo ""
             echo "All gates are informational (continue-on-error). The release gate"
-            echo "(.github/workflows/release-gate.yaml) is what enforces the"
-            echo "7-consecutive-green contract."
+            echo "(.github/workflows/release-gate.yaml) requires a green run for the"
+            echo "core, and seven in a row for a supported GPU backend."
           } >> "$GITHUB_STEP_SUMMARY"
 
       # The job's final status is: failure iff the full-test step failed.

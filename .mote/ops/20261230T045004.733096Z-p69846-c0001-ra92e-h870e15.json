@@ -1,0 +1,1 @@
+{"actor":"bbuchsbaum","entity":"bd-01MB2M7DSNE9CQF055WKV4Y51P","kind":"note","note_kind":"note","op":"20261230T045004.733096Z-p69846-c0001-ra92e-h870e15","text":"The fallback preflight now checks the raw double payload with am_all_finite, preserving custom factor methods and avoiding packed logical allocations.","ts":"2026-12-30T04:50:04.733096Z","v":1}

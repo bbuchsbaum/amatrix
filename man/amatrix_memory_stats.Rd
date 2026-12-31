@@ -2,13 +2,12 @@
 % Please edit documentation in R/memory-stats.R
 \name{amatrix_memory_stats}
 \alias{amatrix_memory_stats}
-\title{Report GPU residency and model cache usage}
+\title{Report GPU residency, CPU workspace and model cache usage}
 \usage{
 amatrix_memory_stats()
 }
 \value{
-An object of class \code{amatrix_memory_stats}, which is a
-  list with two components:
+An object of class \code{amatrix_memory_stats} with components
   \describe{
     \item{residency}{data.frame with one row per registered backend
       and columns \code{backend} (character), \code{resident_objects}
@@ -19,6 +18,11 @@ An object of class \code{amatrix_memory_stats}, which is a
     \item{model_cache}{List with \code{n_entries} (integer, number
       of cached matrix factors) and \code{max_size} (integer or
       \code{Inf}, the cache size limit).}
+    \item{cpu_workspace}{List giving the number of idle buffers,
+      their total \code{bytes}, the \code{max_bytes} limit and the
+      cumulative number of \code{reuses} in this session.}
+    \item{cpu_solve}{Order of the last cached linear system and its
+      total storage in bytes, both zero when the cache is empty.}
   }
 }
 \description{
@@ -26,6 +30,20 @@ Returns a snapshot of GPU device memory usage and model cache
 occupancy for the current session. Backends that expose a
 \code{memory_usage()} method contribute device byte counts;
 backends without that method show \code{NA} for byte fields.
+}
+\details{
+On Apple Silicon, x86-64 Linux and x86-64 Windows, amatrix can reuse up to 64 MiB of idle storage for
+dense results between 512 KiB and 8 MiB. Other platforms default to
+zero. Set \code{options(amatrix.cpu_workspace_mb = 0)} to disable reuse
+or choose a limit in MiB up to 64. The limit is applied on the next
+eligible allocation, memory report or \code{amatrix_gc()} call.
+A buffer becomes eligible only after R collects its last owner.
+
+Dense CPU solves can reuse one double-precision LU factorization up to
+order 2048. A private copy of the coefficients is checked before every
+reuse. The two arrays use at most 64 MiB plus 8 KiB of pivots. Set
+\code{options(amatrix.cache_lu = FALSE)} to disable this cache. Call
+\code{amatrix_gc()} to release it immediately.
 }
 \examples{
 stats <- amatrix_memory_stats()

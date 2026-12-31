@@ -6,27 +6,39 @@
 # adgeMatrix to a plain matrix, silently destroying GPU residency.
 #
 # Covered gaps:
-#   crossprod(matrix,  adgeMatrix) — x(k×m) → t(x)(m×k), result = m×k %*% m×n = k×n
+#   crossprod(matrix,  adgeMatrix) — x(m×k), y(m×n), result k×n
 #   tcrossprod(matrix, adgeMatrix) — x(k×m) %*% t(y)(n×m) = k×n
 #   crossprod(numeric, adgeMatrix) — treat numeric as column vector, result = 1×n
 #
-# Implementation strategy: wrap the plain-matrix argument in a temporary
-# adgeMatrix sharing y's preferred_backend so the resident path is available.
-# The temporary object is short-lived (no object_id binding needed beyond the
-# call) and carries no resident key, so no residency leak occurs.
+# A CPU kernel can borrow an ordinary argument for the duration of the
+# call. The full planner needs a temporary object with the same preferences
+# as the wrapped operand. Preserve compressed storage on either path.
 
-.amatrix_wrap_for_sparse_rhs <- function(x, y, vector_as = c("row", "col")) {
-  stopifnot(inherits(y, "adgCMatrix"))
-  vector_as <- match.arg(vector_as)
+# Older Matrix methods keep names on the free axis of a sparse outer
+# product. Probe the running installation once, only for named vectors.
+# Do not read either operand back from a device to determine its labels.
+.amatrix_sparse_outer_names <- function(v) {
+  if (length(v) == 1L || is.null(names(v))) return(NULL)
+  keep <- .amatrix_state$sparse_outer_names
+  if (is.null(keep)) {
+    probe <- new("dgCMatrix", Dim = c(2L, 1L), p = 0:1, i = 0L, x = 1)
+    keep <- !is.null(colnames(probe %*% c(a = 1, b = 2)))
+    .amatrix_state$sparse_outer_names <- keep
+  }
+  if (keep) names(v)
+}
 
+.amatrix_wrap_for_rhs <- function(x, y, vector_as) {
   if (inherits(x, "aMatrix")) {
     return(x)
   }
 
+  rows <- NULL
   if (is.numeric(x) && is.null(dim(x))) {
     x <- if (identical(vector_as, "row")) {
       matrix(x, nrow = 1L)
     } else {
+      if (inherits(y, "adgCMatrix")) rows <- .amatrix_sparse_outer_names(x)
       matrix(x, ncol = 1L)
     }
   }
@@ -36,170 +48,105 @@
       x,
       preferred_backend = y@preferred_backend,
       policy = y@policy,
-      precision = y@precision
+      precision = y@precision,
+      automatic = isTRUE(y@finalizer_env$auto_spmm)
     ))
   }
 
-  new_adgeMatrix(
-    as.matrix(x),
+  wrapped <- new_adgeMatrix(
+    if (inherits(x, "dgeMatrix")) x else as.matrix(x),
     preferred_backend = y@preferred_backend,
     policy = y@policy,
     precision = y@precision
   )
+  if (!is.null(rows)) wrapped@Dimnames[[1L]] <- rows
+  wrapped
 }
 
-# ── crossprod(matrix, adgeMatrix) ─────────────────────────────────────────────
-# crossprod(A, B) = t(A) %*% B
-# A: k×m plain matrix   B: m×n adgeMatrix   result: k×n
-#' @noRd
-setMethod("crossprod",
-  signature(x = "matrix", y = "adgeMatrix"),
-  function(x, y, ...) {
-    x_wrapped <- new_adgeMatrix(x, preferred_backend = y@preferred_backend,
-                                policy = y@policy, precision = y@precision)
-    crossprod(x_wrapped, y, ...)
-  }
-)
-
-# ── tcrossprod(matrix, adgeMatrix) ────────────────────────────────────────────
-# tcrossprod(A, B) = A %*% t(B)
-# A: k×m plain matrix   B: n×m adgeMatrix   result: k×n
-#' @noRd
-setMethod("tcrossprod",
-  signature(x = "matrix", y = "adgeMatrix"),
-  function(x, y, ...) {
-    x_wrapped <- new_adgeMatrix(x, preferred_backend = y@preferred_backend,
-                                policy = y@policy, precision = y@precision)
-    tcrossprod(x_wrapped, y, ...)
-  }
-)
-
-# ── crossprod(numeric, adgeMatrix) ────────────────────────────────────────────
-# Treats the numeric vector as a column vector (n×1), so t(v) %*% B = 1×p.
-# This mirrors what base::crossprod does with a numeric y: crossprod(v, B)
-# = t(as.matrix(v)) %*% B.
-#' @noRd
-setMethod("crossprod",
-  signature(x = "numeric", y = "adgeMatrix"),
-  function(x, y, ...) {
-    x_mat <- matrix(x, ncol = 1L)
-    x_wrapped <- new_adgeMatrix(x_mat, preferred_backend = y@preferred_backend,
-                                policy = y@policy, precision = y@precision)
-    crossprod(x_wrapped, y, ...)
-  }
-)
-
-# ── Sparse RHS dispatch hardening ────────────────────────────────────────────
-# Without these, `matrix %*% adgCMatrix` etc. fall through to Matrix/base,
-# silently returning unwrapped dgeMatrix and losing GPU residency.
-
-#' @noRd
-setMethod("%*%", signature(x = "matrix",     y = "adgCMatrix"), function(x, y) {
-  matmul(.amatrix_wrap_for_sparse_rhs(x, y, vector_as = "row"), y)
-})
-#' @noRd
-setMethod("%*%", signature(x = "numeric",    y = "adgCMatrix"), function(x, y) {
-  matmul(.amatrix_wrap_for_sparse_rhs(x, y, vector_as = "row"), y)
-})
-#' @noRd
-setMethod("%*%", signature(x = "dgeMatrix",  y = "adgCMatrix"), function(x, y) {
-  matmul(.amatrix_wrap_for_sparse_rhs(x, y, vector_as = "row"), y)
-})
-#' @noRd
-setMethod("%*%", signature(x = "dgCMatrix",  y = "adgCMatrix"), function(x, y) {
-  matmul(.amatrix_wrap_for_sparse_rhs(x, y, vector_as = "row"), y)
-})
-#' @noRd
-setMethod("crossprod",  signature(x = "matrix",  y = "adgCMatrix"), function(x, y, ...) {
-  am_crossprod(.amatrix_wrap_for_sparse_rhs(x, y, vector_as = "col"), y, ...)
-})
-#' @noRd
-setMethod("crossprod",  signature(x = "numeric", y = "adgCMatrix"), function(x, y, ...) {
-  am_crossprod(.amatrix_wrap_for_sparse_rhs(x, y, vector_as = "col"), y, ...)
-})
-#' @noRd
-setMethod("crossprod",  signature(x = "dgeMatrix", y = "adgCMatrix"), function(x, y, ...) {
-  am_crossprod(.amatrix_wrap_for_sparse_rhs(x, y, vector_as = "col"), y, ...)
-})
-#' @noRd
-setMethod("crossprod",  signature(x = "dgCMatrix", y = "adgCMatrix"), function(x, y, ...) {
-  am_crossprod(.amatrix_wrap_for_sparse_rhs(x, y, vector_as = "col"), y, ...)
-})
-#' @noRd
-setMethod("tcrossprod", signature(x = "matrix",  y = "adgCMatrix"), function(x, y, ...) {
-  am_tcrossprod(.amatrix_wrap_for_sparse_rhs(x, y, vector_as = "row"), y, ...)
-})
-#' @noRd
-setMethod("tcrossprod", signature(x = "numeric", y = "adgCMatrix"), function(x, y, ...) {
-  am_tcrossprod(.amatrix_wrap_for_sparse_rhs(x, y, vector_as = "row"), y, ...)
-})
-#' @noRd
-setMethod("tcrossprod", signature(x = "dgeMatrix", y = "adgCMatrix"), function(x, y, ...) {
-  am_tcrossprod(.amatrix_wrap_for_sparse_rhs(x, y, vector_as = "row"), y, ...)
-})
-#' @noRd
-setMethod("tcrossprod", signature(x = "dgCMatrix", y = "adgCMatrix"), function(x, y, ...) {
-  am_tcrossprod(.amatrix_wrap_for_sparse_rhs(x, y, vector_as = "row"), y, ...)
-})
-
-# ── Dense RHS dispatch hardening (Matrix-family LHS × adgeMatrix RHS) ────────
-# Without these, `dgeMatrix %*% adgeMatrix` and friends fall through to the
-# Matrix package's dispatch and silently coerce the adgeMatrix to a base
-# matrix, destroying GPU residency. Pattern mirrors the sparse block above.
-# Found by tools/audit-dispatch.R — do not remove without updating that script.
-
-.amatrix_wrap_for_dense_rhs <- function(x, y, vector_as = c("row", "col")) {
-  stopifnot(inherits(y, "adgeMatrix"))
-  vector_as <- match.arg(vector_as)
-
-  if (inherits(x, "aMatrix")) {
-    return(x)
-  }
-
-  if (is.numeric(x) && is.null(dim(x))) {
-    x <- if (identical(vector_as, "row")) {
-      matrix(x, nrow = 1L)
-    } else {
-      matrix(x, ncol = 1L)
-    }
-  }
-
-  new_adgeMatrix(
-    as.matrix(x),
-    preferred_backend = y@preferred_backend,
-    policy = y@policy,
-    precision = y@precision
-  )
+.amatrix_left_matmul <- function(x, y) {
+  value <- .Call(am_cpu_product, .amatrix_state, x, y, 0L)
+  if (!is.null(value)) return(value)
+  orientation <- if (nrow(y) == 1L) "col" else "row"
+  lhs <- .amatrix_wrap_for_rhs(x, y, orientation)
+  # The caller cannot reuse a temporary upload. Release it on both
+  # success and failure, without disturbing an existing wrapper.
+  if (!inherits(x, "aMatrix")) on.exit(amatrix_release_resident(lhs))
+  am_matmul(lhs, y)
 }
 
+.amatrix_left_crossprod <- function(x, y, ...) {
+  if (!...length()) {
+    value <- .Call(am_cpu_product, .amatrix_state, x, y, 1L)
+    if (!is.null(value)) return(value)
+  }
+  # Some Matrix releases interpret a long vector against a one-row
+  # sparse matrix as an outer product, others reject it.
+  if (inherits(y, "adgCMatrix") && is.numeric(x) && is.null(dim(x)) &&
+      y@Dim[1L] == 1L && length(x) != 1L && .amatrix_cpu_first(y) &&
+      is.null(.amatrix_resident_entry(y))) {
+    return(.amatrix_wrap_computed(y, Matrix::crossprod(x, amatrix_materialize_host(y), ...)))
+  }
+  lhs <- .amatrix_wrap_for_rhs(x, y, "col")
+  if (!inherits(x, "aMatrix")) on.exit(amatrix_release_resident(lhs))
+  am_crossprod(lhs, y, ...)
+}
+
+.amatrix_left_tcrossprod <- function(x, y, ...) {
+  if (!...length()) {
+    value <- .Call(am_cpu_product, .amatrix_state, x, y, 2L)
+    if (!is.null(value)) return(value)
+  }
+  orientation <- if (ncol(y) == 1L) "col" else "row"
+  lhs <- .amatrix_wrap_for_rhs(x, y, orientation)
+  if (!inherits(x, "aMatrix")) on.exit(amatrix_release_resident(lhs))
+  am_tcrossprod(lhs, y, ...)
+}
+
+# Keep the signatures explicit for tools/audit-dispatch.R.
 #' @noRd
-setMethod("%*%", signature(x = "dgeMatrix", y = "adgeMatrix"), function(x, y) {
-  matmul(.amatrix_wrap_for_dense_rhs(x, y, vector_as = "row"), y)
-})
+setMethod("crossprod", signature(x = "matrix", y = "adgeMatrix"), .amatrix_left_crossprod)
 #' @noRd
-setMethod("%*%", signature(x = "dgCMatrix", y = "adgeMatrix"), function(x, y) {
-  matmul(.amatrix_wrap_for_dense_rhs(x, y, vector_as = "row"), y)
-})
+setMethod("tcrossprod", signature(x = "matrix", y = "adgeMatrix"), .amatrix_left_tcrossprod)
 #' @noRd
-setMethod("crossprod", signature(x = "dgeMatrix", y = "adgeMatrix"), function(x, y, ...) {
-  am_crossprod(.amatrix_wrap_for_dense_rhs(x, y, vector_as = "col"), y, ...)
-})
+setMethod("crossprod", signature(x = "numeric", y = "adgeMatrix"), .amatrix_left_crossprod)
 #' @noRd
-setMethod("crossprod", signature(x = "dgCMatrix", y = "adgeMatrix"), function(x, y, ...) {
-  am_crossprod(.amatrix_wrap_for_dense_rhs(x, y, vector_as = "col"), y, ...)
-})
+setMethod("%*%", signature(x = "matrix", y = "adgCMatrix"), .amatrix_left_matmul)
 #' @noRd
-setMethod("tcrossprod", signature(x = "numeric", y = "adgeMatrix"), function(x, y, ...) {
-  am_tcrossprod(.amatrix_wrap_for_dense_rhs(x, y, vector_as = "row"), y, ...)
-})
+setMethod("%*%", signature(x = "numeric", y = "adgCMatrix"), .amatrix_left_matmul)
 #' @noRd
-setMethod("tcrossprod", signature(x = "dgeMatrix", y = "adgeMatrix"), function(x, y, ...) {
-  am_tcrossprod(.amatrix_wrap_for_dense_rhs(x, y, vector_as = "row"), y, ...)
-})
+setMethod("%*%", signature(x = "dgeMatrix", y = "adgCMatrix"), .amatrix_left_matmul)
 #' @noRd
-setMethod("tcrossprod", signature(x = "dgCMatrix", y = "adgeMatrix"), function(x, y, ...) {
-  am_tcrossprod(.amatrix_wrap_for_dense_rhs(x, y, vector_as = "row"), y, ...)
-})
+setMethod("%*%", signature(x = "dgCMatrix", y = "adgCMatrix"), .amatrix_left_matmul)
+#' @noRd
+setMethod("crossprod", signature(x = "matrix", y = "adgCMatrix"), .amatrix_left_crossprod)
+#' @noRd
+setMethod("crossprod", signature(x = "numeric", y = "adgCMatrix"), .amatrix_left_crossprod)
+#' @noRd
+setMethod("crossprod", signature(x = "dgeMatrix", y = "adgCMatrix"), .amatrix_left_crossprod)
+#' @noRd
+setMethod("crossprod", signature(x = "dgCMatrix", y = "adgCMatrix"), .amatrix_left_crossprod)
+#' @noRd
+setMethod("tcrossprod", signature(x = "matrix", y = "adgCMatrix"), .amatrix_left_tcrossprod)
+#' @noRd
+setMethod("tcrossprod", signature(x = "numeric", y = "adgCMatrix"), .amatrix_left_tcrossprod)
+#' @noRd
+setMethod("tcrossprod", signature(x = "dgeMatrix", y = "adgCMatrix"), .amatrix_left_tcrossprod)
+#' @noRd
+setMethod("tcrossprod", signature(x = "dgCMatrix", y = "adgCMatrix"), .amatrix_left_tcrossprod)
+#' @noRd
+setMethod("%*%", signature(x = "dgeMatrix", y = "adgeMatrix"), .amatrix_left_matmul)
+#' @noRd
+setMethod("%*%", signature(x = "dgCMatrix", y = "adgeMatrix"), .amatrix_left_matmul)
+#' @noRd
+setMethod("crossprod", signature(x = "dgeMatrix", y = "adgeMatrix"), .amatrix_left_crossprod)
+#' @noRd
+setMethod("crossprod", signature(x = "dgCMatrix", y = "adgeMatrix"), .amatrix_left_crossprod)
+#' @noRd
+setMethod("tcrossprod", signature(x = "numeric", y = "adgeMatrix"), .amatrix_left_tcrossprod)
+#' @noRd
+setMethod("tcrossprod", signature(x = "dgeMatrix", y = "adgeMatrix"), .amatrix_left_tcrossprod)
+#' @noRd
+setMethod("tcrossprod", signature(x = "dgCMatrix", y = "adgeMatrix"), .amatrix_left_tcrossprod)
 
 # ── Signatures that Matrix otherwise wins ────────────────────────────────────
 #
@@ -215,18 +162,16 @@ setMethod("tcrossprod", signature(x = "dgCMatrix", y = "adgeMatrix"), function(x
 # Matrix's class on the other, which makes the amatrix method strictly closer.
 
 for (.cls in c("adgeMatrix", "adgCMatrix")) {
-  setMethod("%*%", signature(x = .cls, y = "vector"), function(x, y) matmul(x, y))
-  setMethod("crossprod", signature(x = .cls, y = "vector"),
-            function(x, y = NULL, ...) am_crossprod(x, y = y, ...))
-  setMethod("tcrossprod", signature(x = .cls, y = "vector"),
-            function(x, y = NULL, ...) am_tcrossprod(x, y = y, ...))
+  setMethod("%*%", signature(x = .cls, y = "vector"), am_matmul)
+  setMethod("crossprod", signature(x = .cls, y = "vector"), am_crossprod)
+  setMethod("tcrossprod", signature(x = .cls, y = "vector"), am_tcrossprod)
 }
 
-for (.ycls in c("matrix", "denseMatrix", "CsparseMatrix")) {
-  setMethod("crossprod", signature(x = "adgeMatrix", y = .ycls),
-            function(x, y = NULL, ...) am_crossprod(x, y = y, ...))
-  setMethod("tcrossprod", signature(x = "adgeMatrix", y = .ycls),
-            function(x, y = NULL, ...) am_tcrossprod(x, y = y, ...))
+# Early Matrix releases have an exact dgeMatrix,dgeMatrix method, which
+# can win over adgeMatrix,denseMatrix even with a wrapped left operand.
+for (.ycls in c("matrix", "denseMatrix", "dgeMatrix", "CsparseMatrix", "adgeMatrix", "adgCMatrix")) {
+  setMethod("crossprod", signature(x = "adgeMatrix", y = .ycls), am_crossprod)
+  setMethod("tcrossprod", signature(x = "adgeMatrix", y = .ycls), am_tcrossprod)
 }
 
 for (.pair in list(c("adgeMatrix", "denseMatrix"), c("denseMatrix", "adgeMatrix"),

@@ -1,18 +1,36 @@
 #include <R.h>
+#include <float.h>
 #include <Rinternals.h>
+#include <R_ext/Altrep.h>
+#include <R_ext/Rdynload.h>
 #include <stdbool.h>
+#include <stdint.h>
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
 #include <time.h>
 
 #ifdef HAVE_MLXC
+#include <R_ext/Lapack.h>
 #include <mlx/c/mlx.h>
 #include <mlx/c/linalg.h>
+#include <unistd.h>
+#if defined(__APPLE__) && defined(__aarch64__)
+#include <dispatch/dispatch.h>
+#include <arm_neon.h>
+#define MLX_PARALLEL_COPY
+static pid_t mlx_owner;
+static SEXP mlx_threads;
+#endif
+
+extern bool amatrix_mlx_has_device(void);
 
 typedef struct {
   char* key;
   mlx_array array;
+  SEXP na_bits; /* NULL on an ordinary array, otherwise a preserved missing-value map */
+  SEXP sum_bits[2]; /* NA positions for each axis of this immutable array */
   bool in_use;
 } amatrix_mlx_resident_entry;
 
@@ -20,6 +38,20 @@ static amatrix_mlx_resident_entry* amatrix_mlx_registry = NULL;
 static size_t amatrix_mlx_registry_capacity = 0;
 
 static void amatrix_mlx_free_array_if_needed(mlx_array arr);
+
+/* A cast to float loses R's NA payload. Only operations with known
+ * missing positions transfer this map. Reusing a key never does. */
+static void clear_na_bits(amatrix_mlx_resident_entry *entry) {
+  for (int axis = 0; axis < 2; ++axis) {
+    if (entry->sum_bits[axis] && entry->sum_bits[axis] != R_NilValue)
+      R_ReleaseObject(entry->sum_bits[axis]);
+    entry->sum_bits[axis] = NULL;
+  }
+  if (entry->na_bits) {
+    R_ReleaseObject(entry->na_bits);
+    entry->na_bits = NULL;
+  }
+}
 
 static void amatrix_mlx_registry_init(void) {
   if (amatrix_mlx_registry != NULL) {
@@ -48,26 +80,33 @@ static amatrix_mlx_resident_entry* amatrix_mlx_registry_find(const char* key) {
 static amatrix_mlx_resident_entry* amatrix_mlx_registry_reserve(const char* key) {
   amatrix_mlx_resident_entry* existing = amatrix_mlx_registry_find(key);
   if (existing != NULL) {
+    clear_na_bits(existing);
     amatrix_mlx_free_array_if_needed(existing->array);
     existing->array = mlx_array_new();
     return existing;
   }
 
-  amatrix_mlx_registry_init();
-  for (size_t idx = 0; idx < amatrix_mlx_registry_capacity; ++idx) {
-    if (!amatrix_mlx_registry[idx].in_use) {
-      amatrix_mlx_registry[idx].in_use = true;
-      amatrix_mlx_registry[idx].key = strdup(key);
-      amatrix_mlx_registry[idx].array = mlx_array_new();
-      if (amatrix_mlx_registry[idx].key == NULL) {
-        error("failed to allocate mlx resident key");
-      }
-      return &amatrix_mlx_registry[idx];
-    }
+  size_t idx = 0;
+  while (idx < amatrix_mlx_registry_capacity && amatrix_mlx_registry[idx].in_use)
+    ++idx;
+  if (idx == amatrix_mlx_registry_capacity) {
+    /* Operations hold MLX handles by value. No entry pointer survives a
+     * subsequent reserve, so the table itself can grow without copying data. */
+    if (idx > SIZE_MAX / (2 * sizeof(*amatrix_mlx_registry)))
+      error("mlx residency registry is too large");
+    amatrix_mlx_resident_entry* table =
+      realloc(amatrix_mlx_registry, 2 * idx * sizeof(*table));
+    if (!table) error("failed to grow mlx residency registry");
+    memset(table + idx, 0, idx * sizeof(*table));
+    amatrix_mlx_registry = table;
+    amatrix_mlx_registry_capacity = 2 * idx;
   }
-
-  error("mlx residency registry is full");
-  return NULL;
+  amatrix_mlx_resident_entry* slot = &amatrix_mlx_registry[idx];
+  slot->key = strdup(key);
+  if (!slot->key) error("failed to allocate mlx resident key");
+  slot->array = mlx_array_new();
+  slot->in_use = true;
+  return slot;
 }
 
 static void amatrix_mlx_registry_drop(const char* key) {
@@ -80,6 +119,7 @@ static void amatrix_mlx_registry_drop(const char* key) {
     free(entry->key);
     entry->key = NULL;
   }
+  clear_na_bits(entry);
   amatrix_mlx_free_array_if_needed(entry->array);
   entry->array = mlx_array_new();
   entry->in_use = false;
@@ -222,20 +262,268 @@ static void amatrix_mlx_sparse_registry_drop(const char* key) {
     amatrix_mlx_sparse_entry_free_data(entry);
 }
 
-static void copy_r_to_row_major_float(float* out, const double* in, int nrow, int ncol) {
-  for (int j = 0; j < ncol; ++j) {
-    for (int i = 0; i < nrow; ++i) {
-      out[i * ncol + j] = (float)in[i + nrow * j];
+/* Transpose and cast together, in short strips. Accessing an entire
+ * column of a row-major array at once thrashes caches on wide matrices. */
+static void copy_r_to_row_major_float(float* restrict out, const double* in, int nrow, int ncol) {
+  for (size_t base = 0; base < nrow; base += 16) {
+    size_t end = base + 16 < nrow ? base + 16 : nrow;
+    for (size_t j = 0; j < ncol; ++j)
+      for (size_t i = base; i < end; ++i)
+        out[i * ncol + j] = (float)in[i + (size_t)nrow * j];
+  }
+}
+
+/* Test the running R's encoding, including sign and quiet variants,
+ * on the main thread. Workers can then pack ordinary missing values
+ * without R calls. Other NaN payloads request a serial check. */
+static uint64_t na_marker(void) {
+  uint64_t bits;
+  double na = NA_REAL;
+  memcpy(&bits, &na, sizeof(bits));
+  bits &= UINT64_C(0x7ff7ffffffffffff);
+  return ISNA(-na) && ISNA(na + 0.0) && bits > UINT64_C(0x7ff0000000000000) ? bits : 0;
+}
+
+enum { MAP_EMPTY = 0, MAP_NA = 1, MAP_CHECK = 2 };
+static int narrow_range(float *restrict dst, const double *restrict src, size_t count,
+                        unsigned char *restrict mask, uint64_t marker) {
+  if (!mask) {
+    for (size_t i = 0; i < count; ++i) dst[i] = (float)src[i];
+    return MAP_EMPTY;
+  }
+  int status = MAP_EMPTY;
+  size_t i = 0;
+#ifdef MLX_PARALLEL_COPY
+  const uint32x4_t weights = {1, 2, 4, 8};
+  const uint64x2_t keep = vdupq_n_u64(UINT64_C(0x7ff7ffffffffffff));
+  const uint64x2_t limit = vdupq_n_u64(UINT64_C(0x7ff0000000000000));
+  const uint64x2_t na = vdupq_n_u64(marker);
+  for (; i + 32 <= count; i += 32) {
+    uint32x4_t valid = vdupq_n_u32(UINT32_MAX);
+    for (size_t k = i; k < i + 32; k += 4) {
+      float32x4_t v = vcvt_high_f32_f64(vcvt_f32_f64(vld1q_f64(src + k)),
+                                        vld1q_f64(src + k + 2));
+      vst1q_f32(dst + k, v);
+      valid = vandq_u32(valid, vceqq_f32(v, v));
+    }
+    if (vminvq_u32(valid)) {
+      memset(mask + i / 8, 0, 4);
+      continue;
+    }
+    uint64x2_t other = vdupq_n_u64(0);
+    for (size_t k = i; k < i + 32; k += 8) {
+      uint32x4_t missing[4];
+      for (int j = 0; j < 4; ++j) {
+        uint64x2_t x = vandq_u64(vreinterpretq_u64_f64(vld1q_f64(src + k + 2 * j)), keep);
+        uint64x2_t eq = vceqq_u64(x, na);
+        other = vorrq_u64(other, vbicq_u64(vcgtq_u64(x, limit), eq));
+        missing[j] = vreinterpretq_u32_u64(eq);
+      }
+      uint32x4_t lo = vuzp1q_u32(missing[0], missing[1]);
+      uint32x4_t hi = vuzp1q_u32(missing[2], missing[3]);
+      unsigned byte = vaddvq_u32(vorrq_u32(vandq_u32(lo, weights),
+                                           vandq_u32(hi, vshlq_n_u32(weights, 4))));
+      if (byte) status |= MAP_NA;
+      mask[k / 8] = (unsigned char)byte;
+    }
+    if (!marker || vmaxvq_u32(vreinterpretq_u32_u64(other))) status |= MAP_CHECK;
+  }
+#endif
+  /* Scalar tail, or the whole range without NEON. Do not call R here. */
+  for (; i < count; ++i) {
+    dst[i] = (float)src[i];
+    if (!(i % 8)) mask[i / 8] = 0;
+    if (isnan(src[i])) {
+      uint64_t bits;
+      memcpy(&bits, src + i, sizeof(bits));
+      bits &= UINT64_C(0x7ff7ffffffffffff);
+      if (marker && bits == marker) {
+        mask[i / 8] |= 1u << (i % 8);
+        status |= MAP_NA;
+      } else if (bits != UINT64_C(0x7ff0000000000000)) status |= MAP_CHECK;
+    }
+  }
+  return status;
+}
+
+/* R distinguishes a signalling NA from the quiet NA returned by an
+ * arithmetic operation when the other operand is NaN. A raw map means
+ * all NA values are signalling. A pair adds a subset of quiet positions
+ * (NULL for all quiet). Scalar operations can share the original bytes. */
+static SEXP na_positions(SEXP map) {
+  return TYPEOF(map) == VECSXP ? VECTOR_ELT(map, 0) : map;
+}
+
+static SEXP quiet_positions(SEXP map) {
+  if (TYPEOF(map) != VECSXP) return R_NilValue;
+  SEXP subset = VECTOR_ELT(map, 1);
+  return subset == R_NilValue ? VECTOR_ELT(map, 0) : subset;
+}
+
+static SEXP quiet_map(SEXP positions, SEXP subset) {
+  SEXP map = PROTECT(allocVector(VECSXP, 2));
+  SET_VECTOR_ELT(map, 0, positions);
+  SET_VECTOR_ELT(map, 1, subset);
+  UNPROTECT(1);
+  return map;
+}
+
+/* Only examine marked cells. The common finite upload never enters here. */
+static SEXP uploaded_map(SEXP positions, const double *values) {
+  R_xlen_t len = XLENGTH(positions);
+  const unsigned char *mask = RAW(positions);
+  SEXP subset = R_NilValue;
+  for (R_xlen_t j = 0; j < len; ++j) {
+    for (unsigned byte = mask[j]; byte; byte &= byte - 1) {
+      unsigned bit = (unsigned)__builtin_ctz(byte);
+      uint64_t word;
+      memcpy(&word, values + 8 * j + bit, sizeof(word));
+      if (word & UINT64_C(0x0008000000000000)) {
+        if (subset == R_NilValue) {
+          subset = PROTECT(allocVector(RAWSXP, len));
+          memset(RAW(subset), 0, len);
+        }
+        RAW(subset)[j] |= 1u << bit;
+      }
+    }
+  }
+  if (subset == R_NilValue) return positions;
+  SEXP map = quiet_map(positions, memcmp(mask, RAW(subset), len) ? subset : R_NilValue);
+  UNPROTECT(1);
+  return map;
+}
+
+/* The map is in host column-major order, even after a transpose.
+ * Each worker restores only its own complete bytes. */
+static void restore_range(double *restrict dst, const unsigned char *mask,
+                          size_t n, double na) {
+  if (!mask) return;
+  for (size_t j = 0; j < (n + 7) / 8; ++j) {
+    unsigned byte = mask[j];
+    while (byte) {
+      unsigned bit = (unsigned)__builtin_ctz(byte);
+      if (8 * j + bit < n) dst[8 * j + bit] = na;
+      byte &= byte - 1;
     }
   }
 }
 
-static void copy_row_major_float_to_r(double* out, const float* in, int nrow, int ncol) {
-  for (int j = 0; j < ncol; ++j) {
-    for (int i = 0; i < nrow; ++i) {
-      out[i + nrow * j] = (double)in[i * ncol + j];
+#ifdef MLX_PARALLEL_COPY
+#define MLX_COPY_STRIPES 8
+/* Resolve the MLX/R buffers on the main thread before dispatch. Workers
+ * convert only their own contiguous stripe. dispatch_apply_f returns
+ * after the last write, before either buffer changes ownership. */
+struct copy_range {
+  const void *from;
+  void *to;
+  size_t n, parts;
+  unsigned char *bits;
+  uint64_t marker;
+  int status[MLX_COPY_STRIPES];
+  double na;
+};
+
+/* Align worker boundaries to a vector block and a complete mask byte.
+ * The final stripe also owns any incomplete byte. */
+static size_t copy_boundary(const struct copy_range *range, size_t part) {
+  return part == range->parts ? range->n : 32 * (part * (range->n / 32) / range->parts);
+}
+
+static void narrow_block(void *context, size_t part) {
+  struct copy_range *range = context;
+  const double *restrict src = range->from;
+  float *restrict dst = range->to;
+  size_t first = copy_boundary(range, part), end = copy_boundary(range, part + 1);
+  range->status[part] = narrow_range(dst + first, src + first, end - first,
+                                    range->bits ? range->bits + first / 8 : NULL,
+                                    range->marker);
+}
+
+static void widen_block(void *context, size_t part) {
+  const struct copy_range *range = context;
+  const float *restrict src = range->from;
+  double *restrict dst = range->to;
+  size_t first = copy_boundary(range, part), end = copy_boundary(range, part + 1);
+  for (size_t i = first; i < end; ++i) dst[i] = src[i];
+  if (range->bits)
+    restore_range(dst + first, range->bits + first / 8, end - first, range->na);
+}
+
+static size_t copy_parts(size_t n, bool widening) {
+  /* Downloads write twice as many bytes and repay dispatch sooner.
+   * Intermediate transfers plateau at six stripes on an M3 Max. */
+  if (n < (widening ? 98304 : 262144) || getenv("_R_CHECK_LIMIT_CORES_")) return 1;
+  if (n < 196608) return 4;
+  return n < 1048576 ? 6 : MLX_COPY_STRIPES;
+}
+#endif
+
+static bool narrow_values(float *restrict out, const double *restrict in, size_t count,
+                          unsigned char *mask) {
+  uint64_t marker = mask ? na_marker() : 0;
+  int status;
+#ifdef MLX_PARALLEL_COPY
+  size_t parts = copy_parts(count, false);
+  if (parts > 1) {
+    struct copy_range range = {in, out, count, parts, mask, marker, {0}, 0};
+    dispatch_apply_f(parts, DISPATCH_APPLY_AUTO, &range, narrow_block);
+    status = range.status[0];
+    for (size_t j = 1; j < parts; ++j) status |= range.status[j];
+  } else
+#endif
+  {
+    status = narrow_range(out, in, count, mask, marker);
+  }
+  if (status & MAP_CHECK) {
+    status = MAP_EMPTY;
+    memset(mask, 0, (count + 7) / 8);
+    for (size_t i = 0; i < count; ++i) {
+      if (isnan(in[i]) && ISNA(in[i])) {
+        mask[i / 8] |= 1u << (i % 8);
+        status = MAP_NA;
+      }
     }
   }
+  return status != MAP_EMPTY;
+}
+
+static void widen_values(double *restrict out, const float *restrict in,
+                         size_t count, unsigned char *mask, double na) {
+#ifdef MLX_PARALLEL_COPY
+  size_t parts = copy_parts(count, true);
+  if (parts > 1) {
+    struct copy_range range = {in, out, count, parts, mask, 0, {0}, na};
+    dispatch_apply_f(parts, DISPATCH_APPLY_AUTO, &range, widen_block);
+    return;
+  }
+#endif
+  for (size_t i = 0; i < count; ++i) out[i] = in[i];
+  restore_range(out, mask, count, na);
+}
+
+static void copy_mlx_to_r(double* restrict out, const float* in,
+                          int nrow, int ncol, size_t rs, size_t cs, SEXP map) {
+  size_t n = (size_t)nrow * ncol;
+  if (!n) return;
+  SEXP bits = na_positions(map), quiet = quiet_positions(map);
+  if (bits != R_NilValue && (TYPEOF(bits) != RAWSXP || (size_t)XLENGTH(bits) != (n + 7) / 8))
+    error("invalid MLX missing-value map");
+  if (quiet != R_NilValue && (TYPEOF(quiet) != RAWSXP || (size_t)XLENGTH(quiet) != (n + 7) / 8))
+    error("invalid MLX quiet NA map");
+  unsigned char *mask = bits == R_NilValue ? NULL : RAW(bits);
+  double na = quiet != R_NilValue && quiet == bits ? NA_REAL + 0.0 : NA_REAL;
+  if (rs == 1 && (cs == (size_t)nrow || ncol == 1)) {
+    widen_values(out, in, n, mask, na);
+  } else {
+    for (size_t base = 0; base < ncol; base += 16) {
+      size_t end = base + 16 < ncol ? base + 16 : ncol;
+      for (size_t i = 0; i < nrow; ++i)
+        for (size_t j = base; j < end; ++j)
+          out[i + (size_t)nrow * j] = in[i * rs + j * cs];
+    }
+    restore_range(out, mask, n, na);
+  }
+  if (quiet != R_NilValue && quiet != bits) restore_range(out, RAW(quiet), n, NA_REAL + 0.0);
 }
 
 static void copy_r_to_row_major_double(double* out, const double* in, int nrow, int ncol) {
@@ -831,7 +1119,29 @@ static void amatrix_mlx_install_error_handler(void) {
   mlx_set_error_handler(amatrix_mlx_noop_error_handler, NULL, NULL);
 }
 
+static bool amatrix_mlx_visible(void) {
+  /* Avoid a device enumeration on every operation once MLX is running. */
+  static bool visible = false;
+  if (!visible) {
+    if (!amatrix_mlx_has_device()) return false;
+    visible = true;
+  }
+  return true;
+}
+
+/* MLX initializes Metal on the first array allocation too. A direct
+ * resident upload may never have gone through the availability probe. */
+static void amatrix_mlx_require_device(void) {
+  if (!amatrix_mlx_visible()) error("mlx Metal device is unavailable");
+}
+
+static mlx_stream amatrix_mlx_cpu_stream(void) {
+  amatrix_mlx_require_device();
+  return mlx_default_cpu_stream_new();
+}
+
 static bool amatrix_mlx_gpu_stream_ok(mlx_stream* stream) {
+  if (!amatrix_mlx_visible()) return false;
   *stream = mlx_default_gpu_stream_new();
   return stream->ctx != NULL;
 }
@@ -842,7 +1152,7 @@ static void amatrix_mlx_free_array_if_needed(mlx_array arr) {
   }
 }
 
-static SEXP amatrix_mlx_result_to_r_matrix(const mlx_array arr) {
+static SEXP result_to_matrix(const mlx_array arr, SEXP bits) {
   if (mlx_array_dtype(arr) != MLX_FLOAT32) {
     error("mlx result must be float32");
   }
@@ -851,34 +1161,115 @@ static SEXP amatrix_mlx_result_to_r_matrix(const mlx_array arr) {
     error("mlx_array_eval failed");
   }
 
+  /* A transpose is a view, and axis sums have rank one. */
+  size_t ndim = mlx_array_ndim(arr);
+  if (ndim > 2) error("mlx result has more than two dimensions");
   const int* shape = mlx_array_shape(arr);
-  int nrow = shape[0];
-  int ncol = shape[1];
+  const size_t* strides = mlx_array_strides(arr);
+  int nrow = ndim ? shape[0] : 1;
+  int ncol = ndim > 1 ? shape[1] : 1;
   const float* data = mlx_array_data_float32(arr);
 
-  if (data == NULL) {
+  if (data == NULL && nrow && ncol) {
     error("mlx result data is unavailable");
   }
 
   SEXP out = PROTECT(allocMatrix(REALSXP, nrow, ncol));
-  copy_row_major_float_to_r(REAL(out), data, nrow, ncol);
+  copy_mlx_to_r(REAL(out), data, nrow, ncol,
+                ndim ? strides[0] : 1, ndim > 1 ? strides[1] : 0, bits);
   UNPROTECT(1);
   return out;
 }
 
-static mlx_array amatrix_mlx_matrix_from_r(SEXP x) {
-  SEXP dim = getAttrib(x, R_DimSymbol);
+static SEXP amatrix_mlx_result_to_r_matrix(const mlx_array arr) {
+  return result_to_matrix(arr, R_NilValue);
+}
+
+/* Metal can map a whole number of pages. For a partial final page keep the
+ * padding outside the logical array, using a contiguous slice and reshape.
+ * The caller has transferred ownership of the allocation to this function. */
+static mlx_array amatrix_mlx_upload(float *values, const int shape[2],
+                                    size_t size, size_t capacity) {
+  if (capacity == size)
+    return mlx_array_new_data_managed(values, shape, 2, MLX_FLOAT32, free);
+
+  memset(values + size, 0, (capacity - size) * sizeof(float));
+  mlx_stream stream;
+  if (!amatrix_mlx_gpu_stream_ok(&stream)) {
+    free(values);
+    error("mlx GPU stream is unavailable");
+  }
+  int len = (int) capacity, start = 0, stop = (int) size, stride = 1;
+  mlx_array raw = mlx_array_new_data_managed(values, &len, 1, MLX_FLOAT32, free);
+  mlx_array slice = mlx_array_new(), result = mlx_array_new();
+  int failed = !raw.ctx ||
+    mlx_slice(&slice, raw, &start, 1, &stop, 1, &stride, 1, stream) != 0 ||
+    mlx_reshape(&result, slice, shape, 2, stream) != 0;
+  mlx_stream_free(stream);
+  amatrix_mlx_free_array_if_needed(raw);
+  amatrix_mlx_free_array_if_needed(slice);
+  if (failed) {
+    amatrix_mlx_free_array_if_needed(result);
+    error("mlx failed to create a view of the uploaded matrix");
+  }
+  return result;
+}
+
+static mlx_array amatrix_mlx_matrix_from_r_layout(SEXP x, bool column_major, SEXP *na_bits) {
+  amatrix_mlx_require_device();
+  /* Plain dgeMatrix input is already column-major. Its @x slot can be
+   * read directly, without an intermediate as.matrix() allocation. */
+  bool dense = Rf_isS4(x) && inherits(x, "dgeMatrix");
+  SEXP dim = getAttrib(x, dense ? install("Dim") : R_DimSymbol);
+  if (dense) x = getAttrib(x, install("x"));
+  if (TYPEOF(dim) != INTSXP || XLENGTH(dim) != 2 || TYPEOF(x) != REALSXP ||
+      INTEGER(dim)[0] < 0 || INTEGER(dim)[1] < 0 ||
+      (double)INTEGER(dim)[0] * INTEGER(dim)[1] != XLENGTH(x))
+    error("mlx requires a double matrix with valid dimensions");
   int nrow = INTEGER(dim)[0];
   int ncol = INTEGER(dim)[1];
-  int shape[2] = {nrow, ncol};
+  int shape[2] = {column_major ? ncol : nrow, column_major ? nrow : ncol};
   size_t size = (size_t)nrow * (size_t)ncol;
-  float* buffer = (float*) R_alloc(size, sizeof(float));
+  const double *data = (const double *)DATAPTR_RO(x);
 
-  copy_r_to_row_major_float(buffer, REAL(x), nrow, ncol);
+  SEXP bits = PROTECT(na_bits ? allocVector(RAWSXP, (size + 7) / 8) : R_NilValue);
+  unsigned char *mask = na_bits ? RAW(bits) : NULL;
+  /* Resolve the R pointer before allocating native memory. MLX owns the
+   * cast buffer and can call free on any thread. Never lend it R storage. */
+  if (column_major && size >= 65536) {
+    long page = sysconf(_SC_PAGESIZE);
+    if (page > 0) {
+      size_t block = (size_t) page / sizeof(float);
+      size_t capacity = ((size + block - 1) / block) * block;
+      void *aligned = NULL;
+      /* A padded slice must fit in a single MLX dimension. */
+      if ((capacity == size || capacity <= INT_MAX) &&
+          posix_memalign(&aligned, (size_t) page, capacity * sizeof(float)) == 0) {
+        float *values = aligned;
+        bool missing = narrow_values(values, data, size, mask);
+        mlx_array result = amatrix_mlx_upload(values, shape, size, capacity);
+        if (missing) *na_bits = uploaded_map(bits, data);
+        UNPROTECT(1);
+        return result;
+      }
+    }
+  }
+  float* buffer = (float*) R_alloc(size, sizeof(float));
+  if (column_major) {
+    if (narrow_values(buffer, data, size, mask)) *na_bits = uploaded_map(bits, data);
+  } else {
+    copy_r_to_row_major_float(buffer, data, nrow, ncol);
+  }
+  UNPROTECT(1);
   return mlx_array_new_data(buffer, shape, 2, MLX_FLOAT32);
 }
 
+static mlx_array amatrix_mlx_matrix_from_r(SEXP x) {
+  return amatrix_mlx_matrix_from_r_layout(x, false, NULL);
+}
+
 static mlx_array amatrix_mlx_array_from_r_value(SEXP x) {
+  amatrix_mlx_require_device();
   if (isMatrix(x)) {
     return amatrix_mlx_matrix_from_r(x);
   }
@@ -894,13 +1285,17 @@ static mlx_array amatrix_mlx_array_from_r_value(SEXP x) {
   error("unsupported ewise operand");
 }
 
-static mlx_array amatrix_mlx_array_from_resident_key(SEXP key) {
+static amatrix_mlx_resident_entry *resident_entry(SEXP key) {
   const char* key_str = CHAR(asChar(key));
   amatrix_mlx_resident_entry* entry = amatrix_mlx_registry_find(key_str);
   if (entry == NULL || !entry->in_use || entry->array.ctx == NULL) {
     error("unknown resident mlx key");
   }
-  return entry->array;
+  return entry;
+}
+
+static mlx_array amatrix_mlx_array_from_resident_key(SEXP key) {
+  return resident_entry(key)->array;
 }
 
 static SEXP amatrix_mlx_matmul_real(SEXP x, SEXP y) {
@@ -1080,7 +1475,7 @@ static SEXP amatrix_mlx_solve_triangular_real(SEXP a, SEXP b, SEXP upper) {
 
   amatrix_mlx_install_error_handler();
 
-  cpu_stream = mlx_default_cpu_stream_new();
+  cpu_stream = amatrix_mlx_cpu_stream();
   if (amatrix_mlx_gpu_stream_ok(&stream)) {
     used_gpu = true;
   } else {
@@ -1136,7 +1531,7 @@ static SEXP amatrix_mlx_qr_real(SEXP x, SEXP q_key) {
   /* CPU stream is intentional: mlx_linalg_qr is not yet GPU-accelerated in
    * MLX (as of 0.31.1 — raises "This op is not yet supported on the GPU").
    * Switch to mlx_default_gpu_stream_new() once MLX adds GPU QR support. */
-  mlx_stream stream = mlx_default_cpu_stream_new();
+  mlx_stream stream = amatrix_mlx_cpu_stream();
   mlx_array ax = mlx_array_new();
   mlx_array q = mlx_array_new();
   mlx_array r = mlx_array_new();
@@ -1186,7 +1581,7 @@ static SEXP amatrix_mlx_qr_real(SEXP x, SEXP q_key) {
 /* ── qr_Q_resident: input key → thin Q stored as new resident key ───────── */
 static SEXP amatrix_mlx_qr_Q_resident_real(SEXP x_key, SEXP q_out_key) {
   /* CPU stream is intentional: mlx_linalg_qr is not GPU-accelerated yet.    */
-  mlx_stream stream = mlx_default_cpu_stream_new();
+  mlx_stream stream = amatrix_mlx_cpu_stream();
   mlx_array ax = mlx_array_new();
   mlx_array q  = mlx_array_new();
   mlx_array r  = mlx_array_new();
@@ -1322,7 +1717,7 @@ static SEXP amatrix_mlx_qr_coef_key_real(SEXP q_key, SEXP r, SEXP y) {
   bool used_gpu = false;
 
   amatrix_mlx_install_error_handler();
-  cpu_stream = mlx_default_cpu_stream_new();
+  cpu_stream = amatrix_mlx_cpu_stream();
   if (amatrix_mlx_gpu_stream_ok(&stream)) {
     used_gpu = true;
   } else {
@@ -1431,7 +1826,7 @@ static SEXP amatrix_mlx_tsqr_coef_key_real(SEXP q_keys, SEXP block_rows, SEXP to
   SEXP result = R_NilValue;
 
   amatrix_mlx_install_error_handler();
-  cpu_stream = mlx_default_cpu_stream_new();
+  cpu_stream = amatrix_mlx_cpu_stream();
   if (amatrix_mlx_gpu_stream_ok(&stream)) {
     used_gpu = true;
   } else {
@@ -1659,7 +2054,7 @@ static SEXP amatrix_mlx_tsqr_build_real(SEXP x, SEXP block_rows, SEXP q_keys, SE
   const int top_nrow = nblocks * ncol;
   /* CPU stream intentional: mlx_linalg_qr is not yet GPU-accelerated (MLX ≤0.31.1).
    * See amatrix_mlx_qr_real comment. Switch when MLX adds GPU QR. */
-  mlx_stream stream = mlx_default_cpu_stream_new();
+  mlx_stream stream = amatrix_mlx_cpu_stream();
   float* block_buf = NULL;
   float* r_stack_buf = NULL;
   mlx_array* leaf_q = NULL;
@@ -1812,6 +2207,61 @@ static SEXP amatrix_mlx_tsqr_build_real(SEXP x, SEXP block_rows, SEXP q_keys, SE
   return result;
 }
 
+/* When both operands are missing, selecting a payload can depend on
+ * the operator, operand order and vector length. In that rare case use
+ * R's own primitive on the original shapes, including scalar recycling. */
+static SEXP arithmetic_input(SEXP x) {
+  if (XLENGTH(x) == 1) return ScalarReal(REAL(x)[0]);
+  if (!isObject(x)) return x;
+  /* This call is for payload selection only. Do not dispatch on classes
+   * such as a matrix subclass with its own arithmetic method. */
+  SEXP plain = PROTECT(allocVector(REALSXP, XLENGTH(x)));
+  memcpy(REAL(plain), REAL(x), XLENGTH(x) * sizeof(double));
+  UNPROTECT(1);
+  return plain;
+}
+
+static SEXP missing_reference(SEXP x, SEXP y, char op) {
+  const char *name = op == '+' ? "+" : op == '-' ? "-" : op == '*' ? "*" : "/";
+  SEXP a = PROTECT(arithmetic_input(x));
+  SEXP b = PROTECT(arithmetic_input(y));
+  SEXP call = PROTECT(lang3(install(name), a, b));
+  SEXP value = eval(call, R_BaseEnv);
+  R_xlen_t n = XLENGTH(x) > XLENGTH(y) ? XLENGTH(x) : XLENGTH(y);
+  if (TYPEOF(value) != REALSXP || XLENGTH(value) != n)
+    error("unexpected R result for MLX missing values");
+  UNPROTECT(3);
+  return value;
+}
+
+static void restore_ewise(SEXP result, SEXP lhs, SEXP rhs, char op) {
+  R_xlen_t n = XLENGTH(result);
+  bool unary = rhs == R_NilValue;
+  if (TYPEOF(lhs) != REALSXP || (XLENGTH(lhs) != 1 && XLENGTH(lhs) != n) ||
+      (!unary && (TYPEOF(rhs) != REALSXP || (XLENGTH(rhs) != 1 && XLENGTH(rhs) != n))))
+    return;
+  const double *a = REAL(lhs), *b = unary ? NULL : REAL(rhs);
+  double *values = REAL(result);
+  const double *reference = NULL;
+  int sa = XLENGTH(lhs) != 1, sb = !unary && XLENGTH(rhs) != 1;
+  for (R_xlen_t i = 0; i < n; ++i) {
+    if (!isnan(values[i])) continue;
+    double x = a[i * sa];
+    if (unary) values[i] = -x;
+    else {
+      double y = b[i * sb];
+      if (isnan(x) && isnan(y) && ISNA(x) != ISNA(y)) {
+        if (!reference) {
+          SEXP both = PROTECT(missing_reference(lhs, rhs, op));
+          reference = REAL(both);
+        }
+        values[i] = reference[i];
+      } else if (ISNA(x) || ISNA(y)) values[i] = NA_REAL + 0.0;
+    }
+  }
+  if (reference) UNPROTECT(1);
+}
+
 static SEXP amatrix_mlx_ewise_real(SEXP lhs, SEXP rhs, SEXP op) {
   mlx_stream stream;
   mlx_array a = mlx_array_new();
@@ -1892,107 +2342,550 @@ static SEXP amatrix_mlx_ewise_real(SEXP lhs, SEXP rhs, SEXP op) {
     error("mlx_synchronize failed");
   }
 
-  result = amatrix_mlx_result_to_r_matrix(out);
-
+  result = PROTECT(amatrix_mlx_result_to_r_matrix(out));
   mlx_stream_free(stream);
   amatrix_mlx_free_array_if_needed(a);
   amatrix_mlx_free_array_if_needed(b);
   amatrix_mlx_free_array_if_needed(out);
+  restore_ewise(result, lhs, rhs, op_name[0]);
+  UNPROTECT(1);
   return result;
 }
 
-static SEXP amatrix_mlx_sum_axis_real(SEXP x, SEXP axis) {
+/* Replace just NA and NaN. nan_to_num would also replace infinities.
+ * MLX retains the graph inputs when building the reduction. */
+static int amatrix_mlx_sum_axis(mlx_array *out, mlx_array x, int axis,
+                                bool remove, mlx_array *missing, mlx_stream stream) {
+  if (!remove) return mlx_sum_axis(out, x, axis, false, stream);
+  mlx_array mask = mlx_array_new();
+  mlx_array clean = mlx_array_new();
+  mlx_array zero = mlx_array_new_float32(0.0f);
+  int failed = mlx_isnan(&mask, x, stream) ||
+               mlx_where(&clean, mask, zero, x, stream) ||
+               mlx_sum_axis(out, clean, axis, false, stream);
+  if (missing && !failed)
+    failed = mlx_sum_axis(missing, mask, axis, false, stream);
+  amatrix_mlx_free_array_if_needed(mask);
+  amatrix_mlx_free_array_if_needed(clean);
+  amatrix_mlx_free_array_if_needed(zero);
+  return failed;
+}
+
+/* Matrix releases that map either missing input to NA still retain a
+ * computed NaN (Inf - Inf). A later addition or division quiets an
+ * assigned NA. Inspect just the ambiguous outputs, working backwards. */
+static double matrix_nan_result(double sum, const float *p, int n, size_t stride, bool mean,
+                                double na) {
+  for (int j = n - 1; j >= 0; --j)
+    if (isnan(p[j * stride])) return mean || j < n - 1 ? na + 0.0 : na;
+  return sum;
+}
+
+struct axis_range {
+  const float *data;
+  double *out;
+  int n, total;
+  size_t outer, inner, parts;
+  bool remove, mean, matrix_na;
+  double empty, na;
+};
+
+/* Each worker owns whole outputs. Leave MLX and R calls, including
+ * allocation and buffer access, on the main thread. */
+static void shared_axis_range(void *context, size_t part) {
+  const struct axis_range *work = context;
+  const float *restrict data = work->data;
+  double *restrict out = work->out;
+  size_t outer = work->outer, inner = work->inner;
+  bool remove = work->remove, mean = work->mean;
+  int total = work->total, stripe = outer == 1 ? 64 : 8;
+  size_t blocks = ((size_t)work->n + stripe - 1) / stripe;
+  int first = (int)((part * blocks / work->parts) * stripe);
+  int end = part + 1 == work->parts ? work->n :
+            (int)(((part + 1) * blocks / work->parts) * stripe);
+  int block = outer == 1 ? 256 : 8;
+  /* Process independent outputs together, preserving the input order
+   * within each sum even when very large values cancel. */
+  for (int i = first; i < end; ) {
+    int len = end - i < block ? end - i : block;
+    double sums[256];
+    int counts[256];
+    memset(sums, 0, (size_t)len * sizeof(double));
+    memset(counts, 0, (size_t)len * sizeof(int));
+    int j = 0;
+    /* When the reduced dimension is contiguous, take four adjacent
+     * floats together. Each accumulator still sees its input in order. */
+    if (inner == 1 && len == 8 && outer != 1) {
+      for (; j <= total - 4; j += 4) {
+        for (int k = 0; k < 8; ++k) {
+          const float *p = data + (i + k) * outer + j;
+          if (remove) {
+            for (int h = 0; h < 4; ++h) {
+              sums[k] += isnan(p[h]) ? 0 : p[h];
+              counts[k] += !isnan(p[h]);
+            }
+          } else {
+            sums[k] += p[0]; sums[k] += p[1]; sums[k] += p[2]; sums[k] += p[3];
+          }
+        }
+      }
+    }
+    for (; j < total; ++j) {
+      const float *src = data + i * outer + j * inner;
+      if (outer == 1) {
+        if (remove && !mean) {
+          for (int k = 0; k < len; ++k) sums[k] += isnan(src[k]) ? 0 : src[k];
+        } else if (remove) {
+          for (int k = 0; k < len; ++k) {
+            float v = src[k];
+            counts[k] += !isnan(v);
+            sums[k] += isnan(v) ? 0 : v;
+          }
+        } else {
+          for (int k = 0; k < len; ++k) sums[k] += src[k];
+        }
+      } else {
+        for (int k = 0; k < len; ++k) {
+          float v = src[k * outer];
+          if (!remove || !isnan(v)) { sums[k] += v; ++counts[k]; }
+        }
+      }
+    }
+    for (int k = 0; k < len; ++k) {
+      int count = remove ? counts[k] : total;
+      out[i + k] = !mean ? sums[k] : count ? sums[k] / count : work->empty;
+      if (work->matrix_na && !remove && isnan(sums[k]))
+        out[i + k] = matrix_nan_result(sums[k], data + (i + k) * outer, total, inner,
+                                      mean, work->na);
+    }
+    i += len;
+  }
+}
+
+/* On Apple Silicon a synchronized MLX buffer is directly readable.
+ * Follow the physical strides of transpose views and allocate just the
+ * output. Keep small inputs and constrained sessions on one thread. */
+static SEXP amatrix_mlx_shared_axis(mlx_array x, int axis, bool remove, bool mean,
+                                     double empty, bool matrix_na, size_t serial_limit) {
+  int n = mlx_array_dim(x, 1 - axis), total = mlx_array_dim(x, axis);
+  size_t size = (size_t)n * total;
+  if (size > 8388608) return R_NilValue;
+  mlx_array held = mlx_array_new();
+  if (mlx_array_set(&held, x) || mlx_array_eval(held)) {
+    amatrix_mlx_free_array_if_needed(held);
+    return R_NilValue;
+  }
+  const float *data = mlx_array_data_float32(held);
+  if (!data) {
+    amatrix_mlx_free_array_if_needed(held);
+    return R_NilValue;
+  }
+  const size_t *strides = mlx_array_strides(held);
+  struct axis_range work = {data, NULL, n, total, strides[1 - axis], strides[axis],
+                            1, remove, mean, matrix_na, empty, NA_REAL};
+#ifdef MLX_PARALLEL_COPY
+  if (size >= (work.outer == 1 ? 262144 : 131072) && n >= 64 && getpid() == mlx_owner &&
+      !getenv("_R_CHECK_LIMIT_CORES_") && !getenv("VECLIB_MAXIMUM_THREADS") &&
+      !getenv("OMP_NUM_THREADS")) {
+    int parts = size < 262144 ? 2 : size < 1048576 ? 4 : size < 4194304 ? 6 : 8;
+    int limit = n / (work.outer == 1 ? 64 : 8);
+    if (parts > limit) parts = limit;
+    SEXP setting = GetOption1(mlx_threads);
+    if (isNumeric(setting) && XLENGTH(setting) == 1) {
+      int cap = asInteger(setting);
+      if (cap < parts) parts = cap;
+    }
+    if (parts > 1) work.parts = (size_t)parts;
+  }
+#endif
+  /* On the M3 Max, contiguous per-output reads stay competitive for
+   * longer. Defer larger inputs and narrow or constrained cases to MLX. */
+  if (size > serial_limit && (work.parts < 4 || (work.inner != 1 && size > 4194304))) {
+    amatrix_mlx_free_array_if_needed(held);
+    return R_NilValue;
+  }
+  SEXP ans = PROTECT(allocVector(REALSXP, n));
+  work.out = REAL(ans);
+#ifdef MLX_PARALLEL_COPY
+  if (work.parts > 1) dispatch_apply_f(work.parts, DISPATCH_APPLY_AUTO, &work, shared_axis_range);
+  else
+#endif
+    shared_axis_range(&work, 0);
+  amatrix_mlx_free_array_if_needed(held);
+  UNPROTECT(1);
+  return ans;
+}
+
+/* Large resident margins use the GPU. Read the short answer and, only
+ * for an omitting mean, a count vector from the same mask. A NaN sum
+ * can be resolved in unified memory without materializing an R matrix.
+ * Return NULL on a driver failure so the planner can handle it. */
+static SEXP amatrix_mlx_gpu_axis(mlx_array x, int axis, bool remove, bool mean, double empty) {
+  int n = mlx_array_dim(x, 1 - axis), total = mlx_array_dim(x, axis);
+  bool counts = remove && mean;
   mlx_stream stream;
-  mlx_array ax = mlx_array_new();
-  mlx_array out = mlx_array_new();
-  int axis_val = INTEGER(axis)[0];
-  SEXP result = R_NilValue;
+  if (!amatrix_mlx_gpu_stream_ok(&stream)) return R_NilValue;
+  mlx_array sums = mlx_array_new(), missing = mlx_array_new(), held = mlx_array_new();
+  int failed = mlx_array_set(&held, x) ||
+               amatrix_mlx_sum_axis(&sums, held, axis, remove, counts ? &missing : NULL, stream);
+  if (!failed && counts) {
+    mlx_array arrays[] = {sums, missing};
+    mlx_vector_array both = mlx_vector_array_new_data(arrays, 2);
+    failed = mlx_eval(both);
+    mlx_vector_array_free(both);
+  } else if (!failed) failed = mlx_array_eval(sums);
+  mlx_stream_free(stream);
+  const float *values = !failed && mlx_array_dtype(sums) == MLX_FLOAT32 &&
+    mlx_array_size(sums) == (size_t)n ? mlx_array_data_float32(sums) : NULL;
+  const int32_t *omit = counts && !failed && mlx_array_dtype(missing) == MLX_INT32 &&
+    mlx_array_size(missing) == (size_t)n ? mlx_array_data_int32(missing) : NULL;
+  SEXP ans = PROTECT(allocVector(REALSXP, n));
+  if (!failed && (!n || (values && (!counts || omit)))) {
+    const float *data = NULL;
+    size_t inner = 0, outer = 0;
+    double *out = REAL(ans);
+    for (int i = 0; i < n; ++i) {
+      int count = counts ? total - omit[i] : total;
+      out[i] = !mean ? values[i] : count ? (double)values[i] / count : empty;
+      if (!remove && isnan(values[i])) {
+        if (!data) {
+          if (mlx_array_eval(held) || !(data = mlx_array_data_float32(held))) {
+            failed = 1;
+            break;
+          }
+          const size_t *strides = mlx_array_strides(held);
+          inner = strides[axis];
+          outer = strides[1 - axis];
+        }
+        out[i] = matrix_nan_result(values[i], data + i * outer, total, inner, mean, NA_REAL);
+      }
+    }
+  } else failed = 1;
+  amatrix_mlx_free_array_if_needed(held);
+  amatrix_mlx_free_array_if_needed(sums);
+  amatrix_mlx_free_array_if_needed(missing);
+  UNPROTECT(1);
+  return failed ? R_NilValue : ans;
+}
 
-  amatrix_mlx_install_error_handler();
+typedef struct {
+  const float *values;
+  size_t rs, cs;
+} missing_source;
 
-  if (!amatrix_mlx_gpu_stream_ok(&stream)) {
-    error("mlx GPU stream is unavailable");
+static missing_source mapped_input(mlx_array x) {
+  if (mlx_array_dtype(x) != MLX_FLOAT32 || mlx_array_eval(x))
+    error("cannot read MLX missing values");
+  const size_t *strides = mlx_array_strides(x);
+  missing_source src = {mlx_array_data_float32(x), strides[0], strides[1]};
+  if (!src.values && mlx_array_size(x)) error("MLX input data is unavailable");
+  return src;
+}
+
+static inline bool nan_at(missing_source src, size_t pos, size_t nr) {
+  return isnan(src.values[(pos % nr) * src.rs + (pos / nr) * src.cs]);
+}
+
+static void store_mapped(SEXP key, mlx_array array, SEXP bits);
+
+/* MLX sums return the same float NaN for NA, NaN and Inf - Inf. Project
+ * the original NA positions onto the output axis. No map means no read
+ * of the input buffer, including for a keyed reduction with na.rm. */
+static SEXP sum_map(mlx_array a, SEXP left, int axis) {
+  if (left == R_NilValue) return R_NilValue;
+  size_t nr = mlx_array_dim(a, 0), nc = mlx_array_dim(a, 1);
+  size_t n = axis ? nr : nc, len = (n + 7) / 8;
+  SEXP input = na_positions(left);
+  if ((size_t)XLENGTH(input) != (nr * nc + 7) / 8)
+    error("invalid MLX sum input map");
+  SEXP mask = PROTECT(allocVector(RAWSXP, len));
+  const unsigned char *p = RAW(input);
+  unsigned char *dst = RAW(mask);
+  memset(dst, 0, len);
+  for (size_t j = 0; j < (size_t)XLENGTH(input); ++j) {
+    for (unsigned byte = p[j]; byte; byte &= byte - 1) {
+      size_t pos = 8 * j + __builtin_ctz(byte);
+      if (pos >= nr * nc) error("invalid MLX missing-value index");
+      size_t index = axis ? pos % nr : pos / nr;
+      dst[index >> 3] |= 1u << (index & 7);
+    }
   }
 
-  ax = amatrix_mlx_matrix_from_r(x);
+  /* An NA can meet an ordinary NaN or opposing infinities in the same
+   * sum. In that case R's accumulation order determines the payload. */
+  missing_source src = mapped_input(a);
+  size_t outer = axis ? src.rs : src.cs, inner = axis ? src.cs : src.rs;
+  bool ambiguous = false;
+  for (size_t k = 0; k < n && !ambiguous; ++k) {
+    if (!(dst[k >> 3] & (1u << (k & 7)))) continue;
+    size_t pos = axis ? k : k * nr, step = axis ? nr : 1;
+    const float *values = src.values + k * outer;
+    for (size_t j = 0; j < (axis ? nc : nr); ++j, pos += step) {
+      if (!isfinite(values[j * inner]) && !(p[pos >> 3] & (1u << (pos & 7)))) {
+        ambiguous = true;
+        break;
+      }
+    }
+  }
+  if (ambiguous) {
+    SEXP x = PROTECT(result_to_matrix(a, left));
+    SEXP call = PROTECT(lang2(install(axis ? "rowSums" : "colSums"), x));
+    SEXP ref = PROTECT(eval(call, R_BaseEnv));
+    if (TYPEOF(ref) != REALSXP || (size_t)XLENGTH(ref) != n)
+      error("invalid R reference for MLX sum");
+    const double *values = REAL(ref);
+    for (size_t k = 0; k < n; ++k)
+      if (!ISNA(values[k])) dst[k >> 3] &= ~(1u << (k & 7));
+    UNPROTECT(3);
+  }
+  bool any = false;
+  for (size_t j = 0; j < len && !any; ++j) any = dst[j] != 0;
+  SEXP result = any ? quiet_map(mask, R_NilValue) : R_NilValue;
+  UNPROTECT(1);
+  return result;
+}
 
-  if (mlx_sum_axis(&out, ax, axis_val, false, stream) != 0) {
-    mlx_stream_free(stream);
-    amatrix_mlx_free_array_if_needed(ax);
+static SEXP amatrix_mlx_sum_axis_real(SEXP x, SEXP axis, bool resident,
+                                       SEXP remove, SEXP out_key) {
+  int axis_val = asInteger(axis);
+  if (axis_val != 0 && axis_val != 1) error("invalid mlx reduction axis");
+  int rm_na = asLogical(remove);
+  if (rm_na == NA_LOGICAL) error("invalid 'na.rm' argument");
+  amatrix_mlx_install_error_handler();
+  /* A key refers to an owned array. Borrow it across the reduction without
+   * downloading the input or releasing the registry's reference. */
+  /* The host buffer already holds rows of the transpose. Swap the axis
+   * for a linear upload and keep a resident array's logical orientation. */
+  amatrix_mlx_resident_entry *source = resident ? resident_entry(x) : NULL;
+  mlx_array ax = source ? source->array : amatrix_mlx_matrix_from_r_layout(x, true, NULL);
+  if (!resident) axis_val = 1 - axis_val;
+  if (mlx_array_ndim(ax) != 2) {
+    if (!resident) amatrix_mlx_free_array_if_needed(ax);
+    error("mlx reduction requires a matrix");
+  }
+  SEXP bits = PROTECT(source && !rm_na && source->na_bits ? source->na_bits : R_NilValue);
+  SEXP saved = bits != R_NilValue ? source->sum_bits[axis_val] : NULL;
+  SEXP map = PROTECT(saved ? saved : sum_map(ax, bits, axis_val));
+  /* Reuse only the projected NA bits, at most 16 KiB per axis. Recheck
+   * the key after allocation, which can move the table via a finalizer. */
+  if (!saved && bits != R_NilValue && mlx_array_dim(ax, 1 - axis_val) <= 131072) {
+    if (map != R_NilValue) R_PreserveObject(map);
+    amatrix_mlx_resident_entry *current = amatrix_mlx_registry_find(CHAR(asChar(x)));
+    if (current && current->array.ctx == ax.ctx && current->na_bits == bits &&
+        !current->sum_bits[axis_val]) current->sum_bits[axis_val] = map;
+    else if (map != R_NilValue) R_ReleaseObject(map);
+  }
+  /* A small host answer can be read from synchronized unified memory.
+   * A device key always goes through the GPU and stays resident. */
+  if (resident && out_key == R_NilValue && mlx_array_dtype(ax) == MLX_FLOAT32 &&
+      mlx_array_size(ax)) {
+    SEXP result = amatrix_mlx_shared_axis(ax, axis_val, rm_na, false, 0, false, 262144);
+    if (result != R_NilValue) {
+      if (map != R_NilValue)
+        restore_range(REAL(result), RAW(na_positions(map)), XLENGTH(result), NA_REAL + 0.0);
+      UNPROTECT(2);
+      return result;
+    }
+  }
+  mlx_stream stream;
+  if (!amatrix_mlx_gpu_stream_ok(&stream)) {
+    if (!resident) amatrix_mlx_free_array_if_needed(ax);
+    error("mlx GPU stream is unavailable");
+  }
+  mlx_array out = mlx_array_new();
+  int failed = amatrix_mlx_sum_axis(&out, ax, axis_val, rm_na, NULL, stream) ||
+               mlx_array_dtype(out) != MLX_FLOAT32 || mlx_array_eval(out);
+  mlx_stream_free(stream);
+  if (!resident) amatrix_mlx_free_array_if_needed(ax);
+  if (failed) {
     amatrix_mlx_free_array_if_needed(out);
     error("mlx_sum_axis failed");
   }
-
-  if (mlx_synchronize(stream) != 0) {
-    mlx_stream_free(stream);
-    amatrix_mlx_free_array_if_needed(ax);
-    amatrix_mlx_free_array_if_needed(out);
-    error("mlx_synchronize failed");
+  /* Publish only a complete result. The input and output key can coincide. */
+  if (out_key != R_NilValue) {
+    store_mapped(out_key, out, map);
+    UNPROTECT(2);
+    return R_NilValue;
   }
-
-  if (mlx_array_dtype(out) != MLX_FLOAT32) {
-    mlx_stream_free(stream);
-    amatrix_mlx_free_array_if_needed(ax);
-    amatrix_mlx_free_array_if_needed(out);
-    error("mlx sum result must be float32");
-  }
-
-  if (mlx_array_eval(out) != 0) {
-    mlx_stream_free(stream);
-    amatrix_mlx_free_array_if_needed(ax);
-    amatrix_mlx_free_array_if_needed(out);
-    error("mlx_array_eval failed");
-  }
-
-  result = make_r_numeric_vector_from_float(mlx_array_data_float32(out), (int) mlx_array_size(out));
-
-  mlx_stream_free(stream);
-  amatrix_mlx_free_array_if_needed(ax);
+  SEXP result = make_r_numeric_vector_from_float(mlx_array_data_float32(out), (int) mlx_array_size(out));
+  if (map != R_NilValue)
+    restore_range(REAL(result), RAW(na_positions(map)), XLENGTH(result), NA_REAL + 0.0);
   amatrix_mlx_free_array_if_needed(out);
+  UNPROTECT(2);
   return result;
 }
 
-static SEXP amatrix_mlx_resident_store_real(SEXP key, SEXP x) {
-  amatrix_mlx_resident_entry* entry = amatrix_mlx_registry_reserve(CHAR(asChar(key)));
-  mlx_stream stream = {0};
-  mlx_array gpu_copy = mlx_array_new();
-  mlx_array zero_scalar = mlx_array_new_float32(0.0f);
+static R_altrep_class_t mlx_result_class;
 
-  entry->array = amatrix_mlx_matrix_from_r(x);
-  if (entry->array.ctx == NULL || mlx_array_eval(entry->array) != 0) {
-    amatrix_mlx_free_array_if_needed(entry->array);
-    entry->array = mlx_array_new();
-    amatrix_mlx_free_array_if_needed(zero_scalar);
-    error("resident_store: mlx_array_eval failed");
+/* Test ownership and shape without requesting a pointer to R data. The
+ * only valid view here is this driver's still-unread, immutable array. */
+static mlx_array *amatrix_mlx_reusable_view(SEXP data, SEXP dim) {
+  if (!ALTREP(data) || !R_altrep_inherits(data, mlx_result_class) ||
+      R_altrep_data2(data) != R_NilValue || TYPEOF(dim) != INTSXP || XLENGTH(dim) != 2)
+    return NULL;
+  int nr = INTEGER(dim)[0], nc = INTEGER(dim)[1];
+  mlx_array *held = R_ExternalPtrAddr(R_altrep_data1(data));
+  return held && mlx_array_ndim(*held) == 2 && mlx_array_dim(*held, 0) == nr &&
+         mlx_array_dim(*held, 1) == nc ? held : NULL;
+}
+
+static SEXP transpose_na_bits(SEXP bits, size_t nr, size_t nc) {
+  if (TYPEOF(bits) == VECSXP) {
+    SEXP mask = PROTECT(transpose_na_bits(VECTOR_ELT(bits, 0), nr, nc));
+    SEXP subset = VECTOR_ELT(bits, 1);
+    SEXP quiet = PROTECT(subset == R_NilValue ? subset : transpose_na_bits(subset, nr, nc));
+    SEXP map = quiet_map(mask, quiet);
+    UNPROTECT(2);
+    return map;
   }
+  SEXP out = PROTECT(allocVector(RAWSXP, XLENGTH(bits)));
+  const unsigned char *mask = RAW(bits);
+  unsigned char *dst = RAW(out);
+  memset(dst, 0, XLENGTH(out));
+  for (size_t j = 0; j < nc; ++j) {
+    for (size_t i = 0; i < nr; ++i) {
+      size_t k = i + nr * j, l = j + nc * i;
+      if (mask[k / 8] & (1u << (k % 8))) dst[l / 8] |= 1u << (l % 8);
+    }
+  }
+  UNPROTECT(1);
+  return out;
+}
 
-  if (amatrix_mlx_gpu_stream_ok(&stream)) {
-    if (mlx_add(&gpu_copy, entry->array, zero_scalar, stream) == 0 &&
-        mlx_synchronize(stream) == 0) {
-      mlx_stream_free(stream);
-      amatrix_mlx_free_array_if_needed(zero_scalar);
-      amatrix_mlx_free_array_if_needed(entry->array);
-      entry->array = gpu_copy;
+/* A view or scalar result can share an immutable map with an input.
+ * Preserve it before reserve, even for an in-place replacement. */
+static void store_mapped(SEXP key, mlx_array array, SEXP bits) {
+  PROTECT(bits);
+  if (bits != R_NilValue) R_PreserveObject(bits);
+  amatrix_mlx_resident_entry *entry = amatrix_mlx_registry_reserve(CHAR(asChar(key)));
+  entry->array = array;
+  entry->na_bits = bits == R_NilValue ? NULL : bits;
+  UNPROTECT(1);
+}
+
+static SEXP amatrix_mlx_resident_store_real(SEXP key, SEXP x) {
+  /* A plain Matrix returned by a previous product can still own its
+   * immutable MLX array. A read, edit or reshape invalidates this path. */
+  if (Rf_isS4(x) && inherits(x, "dgeMatrix")) {
+    SEXP data = getAttrib(x, install("x"));
+    SEXP dim = getAttrib(x, install("Dim"));
+    mlx_array *held = amatrix_mlx_reusable_view(data, dim);
+    if (held) {
+      amatrix_mlx_require_device();
+      mlx_array copy = mlx_array_new();
+      if (mlx_array_set(&copy, *held) != 0) {
+        amatrix_mlx_free_array_if_needed(copy);
+        error("resident_store: failed to retain MLX array");
+      }
+      store_mapped(key, copy, R_ExternalPtrTag(R_altrep_data1(data)));
       return ScalarLogical(1);
     }
-    mlx_stream_free(stream);
-    amatrix_mlx_free_array_if_needed(gpu_copy);
   }
-
-  amatrix_mlx_free_array_if_needed(zero_scalar);
+  /* R already stores rows of the transpose contiguously. Cast the linear
+   * buffer once, then represent the original orientation as an MLX view. */
+  SEXP bits = R_NilValue;
+  mlx_array storage = amatrix_mlx_matrix_from_r_layout(x, true, &bits);
+  PROTECT(bits);
+  mlx_array arr = mlx_array_new();
+  mlx_stream stream;
+  if (!amatrix_mlx_gpu_stream_ok(&stream)) {
+    amatrix_mlx_free_array_if_needed(storage);
+    error("mlx GPU stream is unavailable");
+  }
+  /* MLX owns the converted buffer. Keep the transpose in the graph so
+   * both operands can be evaluated with the first operation that uses
+   * them. No live R pointer is needed after this call. */
+  int failed = storage.ctx == NULL || mlx_transpose(&arr, storage, stream) != 0;
+  mlx_stream_free(stream);
+  amatrix_mlx_free_array_if_needed(storage);
+  if (failed) {
+    amatrix_mlx_free_array_if_needed(arr);
+    error("resident_store: cannot build the MLX input");
+  }
+  store_mapped(key, arr, bits);
+  UNPROTECT(1);
   return ScalarLogical(1);
 }
 
+/* Both paths evaluate the output synchronously. A stream barrier before
+ * this point would wait on earlier work without scheduling the product.
+ * Only eager callers need the cast and copy into a host double matrix. */
+static SEXP amatrix_mlx_resident_result(mlx_array arr, SEXP defer) {
+  if (asLogical(defer) != TRUE) return amatrix_mlx_result_to_r_matrix(arr);
+  if (mlx_array_eval(arr) != 0) error("mlx deferred evaluation failed");
+  return R_NilValue;
+}
+
 static SEXP amatrix_mlx_resident_materialize_real(SEXP key) {
-  mlx_array arr = amatrix_mlx_array_from_resident_key(key);
-  return amatrix_mlx_result_to_r_matrix(arr);
+  amatrix_mlx_resident_entry *entry = resident_entry(key);
+  SEXP bits = PROTECT(entry->na_bits ? entry->na_bits : R_NilValue);
+  SEXP result = result_to_matrix(entry->array, bits);
+  UNPROTECT(1);
+  return result;
+}
+
+/* An ordinary Matrix slot can outlive the wrapper and its registry entry.
+ * Retain a separate MLX array handle until first access or garbage collection.
+ * No R callbacks, pointers into the registry or serialized keys are needed. */
+static void mlx_view_release(SEXP ref) {
+  mlx_array* held = R_ExternalPtrAddr(ref);
+  if (held) {
+    R_ClearExternalPtr(ref);
+    amatrix_mlx_free_array_if_needed(*held);
+    free(held);
+  }
+}
+
+static R_xlen_t mlx_view_length(SEXP x) {
+  return (R_xlen_t) REAL_ELT(R_ExternalPtrProtected(R_altrep_data1(x)), 0);
+}
+
+static SEXP mlx_view_data(SEXP x) {
+  SEXP data = R_altrep_data2(x);
+  if (data != R_NilValue) return data;
+  SEXP ref = R_altrep_data1(x);
+  mlx_array* held = R_ExternalPtrAddr(ref);
+  if (!held) error("MLX result is no longer available");
+  const int* shape = mlx_array_shape(*held);
+  const size_t* strides = mlx_array_strides(*held);
+  const float* in = mlx_array_data_float32(*held);
+  if (in == NULL && mlx_view_length(x)) error("MLX result data is unavailable");
+  data = PROTECT(allocVector(REALSXP, mlx_view_length(x)));
+  copy_mlx_to_r(REAL(data), in, shape[0], shape[1], strides[0], strides[1],
+                R_ExternalPtrTag(ref));
+  R_SetExternalPtrTag(ref, R_NilValue);
+  R_set_altrep_data2(x, data);
+  mlx_view_release(ref);
+  UNPROTECT(1);
+  return data;
+}
+
+static double mlx_view_element(SEXP x, R_xlen_t i) {
+  return REAL_ELT(mlx_view_data(x), i);
+}
+
+static R_xlen_t mlx_view_region(SEXP x, R_xlen_t i, R_xlen_t n, double* buf) {
+  R_xlen_t len = mlx_view_length(x);
+  if (i < 0 || i >= len || n <= 0) return 0;
+  if (n > len - i) n = len - i;
+  memcpy(buf, REAL(mlx_view_data(x)) + i, (size_t)n * sizeof(double));
+  return n;
+}
+
+static void* mlx_view_pointer(SEXP x, Rboolean writable) {
+  return REAL(mlx_view_data(x));
+}
+
+static const void* mlx_view_pointer_or_null(SEXP x) {
+  SEXP data = R_altrep_data2(x);
+  return data == R_NilValue ? NULL : REAL(data);
 }
 
 static SEXP amatrix_mlx_transpose_resident_real(SEXP x_key, SEXP out_key) {
   mlx_stream stream;
-  mlx_array ax = amatrix_mlx_array_from_resident_key(x_key);
+  amatrix_mlx_resident_entry *source = resident_entry(x_key);
+  mlx_array ax = source->array;
   mlx_array at = mlx_array_new();
-  amatrix_mlx_resident_entry* entry = NULL;
 
   amatrix_mlx_install_error_handler();
   if (!amatrix_mlx_gpu_stream_ok(&stream)) {
@@ -2011,19 +2904,37 @@ static SEXP amatrix_mlx_transpose_resident_real(SEXP x_key, SEXP out_key) {
     error("mlx resident transpose synchronize failed");
   }
 
-  entry = amatrix_mlx_registry_reserve(CHAR(asChar(out_key)));
-  entry->array = at;
-
   mlx_stream_free(stream);
+  SEXP bits = PROTECT(source->na_bits ? source->na_bits : R_NilValue);
+  if (bits != R_NilValue)
+    bits = transpose_na_bits(bits, mlx_array_dim(ax, 0), mlx_array_dim(ax, 1));
+  store_mapped(out_key, at, bits);
+  UNPROTECT(1);
   return ScalarLogical(1);
 }
 
-static SEXP amatrix_mlx_matmul_resident_real(SEXP x_key, SEXP y_key, SEXP out_key) {
+/* Compute (B' A')' so the result can be downloaded linearly into R's
+ * column-major storage. Transposes are stride changes, not host copies.
+ * The ordinary API also accepts vectors, where order must be preserved. */
+static int amatrix_mlx_column_product(mlx_array* out, mlx_array a, mlx_array b, mlx_stream stream) {
+  if (mlx_array_ndim(a) != 2 || mlx_array_ndim(b) != 2)
+    return mlx_matmul(out, a, b, stream);
+  mlx_array at = mlx_array_new(), bt = mlx_array_new(), ct = mlx_array_new();
+  int failed = mlx_transpose(&bt, b, stream) != 0 ||
+               mlx_transpose(&at, a, stream) != 0 ||
+               mlx_matmul(&ct, bt, at, stream) != 0 ||
+               mlx_transpose(out, ct, stream) != 0;
+  amatrix_mlx_free_array_if_needed(ct);
+  amatrix_mlx_free_array_if_needed(at);
+  amatrix_mlx_free_array_if_needed(bt);
+  return failed;
+}
+
+static SEXP amatrix_mlx_matmul_resident_real(SEXP x_key, SEXP y_key, SEXP out_key, SEXP defer) {
   mlx_stream stream;
   mlx_array ax = amatrix_mlx_array_from_resident_key(x_key);
   mlx_array ay = amatrix_mlx_array_from_resident_key(y_key);
   mlx_array out = mlx_array_new();
-  SEXP result = R_NilValue;
   amatrix_mlx_resident_entry* entry = NULL;
 
   amatrix_mlx_install_error_handler();
@@ -2031,23 +2942,16 @@ static SEXP amatrix_mlx_matmul_resident_real(SEXP x_key, SEXP y_key, SEXP out_ke
     error("mlx GPU stream is unavailable");
   }
 
-  if (mlx_matmul(&out, ax, ay, stream) != 0) {
+  if (amatrix_mlx_column_product(&out, ax, ay, stream) != 0) {
     mlx_stream_free(stream);
     amatrix_mlx_free_array_if_needed(out);
     error("mlx resident matmul failed");
   }
 
-  if (mlx_synchronize(stream) != 0) {
-    mlx_stream_free(stream);
-    amatrix_mlx_free_array_if_needed(out);
-    error("mlx resident matmul synchronize failed");
-  }
-
+  mlx_stream_free(stream);
   entry = amatrix_mlx_registry_reserve(CHAR(asChar(out_key)));
   entry->array = out;
-  result = amatrix_mlx_result_to_r_matrix(entry->array);
-  mlx_stream_free(stream);
-  return result;
+  return amatrix_mlx_resident_result(entry->array, defer);
 }
 
 static SEXP amatrix_mlx_matmul_resident_host_real(SEXP x_key, SEXP y) {
@@ -2079,13 +2983,12 @@ static SEXP amatrix_mlx_matmul_resident_host_real(SEXP x_key, SEXP y) {
   return result;
 }
 
-static SEXP amatrix_mlx_crossprod_resident_real(SEXP x_key, SEXP y_key, SEXP out_key) {
+static SEXP amatrix_mlx_crossprod_resident_real(SEXP x_key, SEXP y_key, SEXP out_key, SEXP defer) {
   mlx_stream stream;
   mlx_array ax = amatrix_mlx_array_from_resident_key(x_key);
   mlx_array ay = isNull(y_key) ? ax : amatrix_mlx_array_from_resident_key(y_key);
   mlx_array at = mlx_array_new();
   mlx_array out = mlx_array_new();
-  SEXP result = R_NilValue;
   amatrix_mlx_resident_entry* entry = NULL;
 
   amatrix_mlx_install_error_handler();
@@ -2100,36 +3003,26 @@ static SEXP amatrix_mlx_crossprod_resident_real(SEXP x_key, SEXP y_key, SEXP out
     error("mlx resident crossprod transpose failed");
   }
 
-  if (mlx_matmul(&out, at, ay, stream) != 0) {
+  if (amatrix_mlx_column_product(&out, at, ay, stream) != 0) {
     mlx_stream_free(stream);
     amatrix_mlx_free_array_if_needed(at);
     amatrix_mlx_free_array_if_needed(out);
     error("mlx resident crossprod matmul failed");
   }
 
-  if (mlx_synchronize(stream) != 0) {
-    mlx_stream_free(stream);
-    amatrix_mlx_free_array_if_needed(at);
-    amatrix_mlx_free_array_if_needed(out);
-    error("mlx resident crossprod synchronize failed");
-  }
-
-  entry = amatrix_mlx_registry_reserve(CHAR(asChar(out_key)));
-  entry->array = out;
-  result = amatrix_mlx_result_to_r_matrix(entry->array);
-
   mlx_stream_free(stream);
   amatrix_mlx_free_array_if_needed(at);
-  return result;
+  entry = amatrix_mlx_registry_reserve(CHAR(asChar(out_key)));
+  entry->array = out;
+  return amatrix_mlx_resident_result(entry->array, defer);
 }
 
-static SEXP amatrix_mlx_tcrossprod_resident_real(SEXP x_key, SEXP y_key, SEXP out_key) {
+static SEXP amatrix_mlx_tcrossprod_resident_real(SEXP x_key, SEXP y_key, SEXP out_key, SEXP defer) {
   mlx_stream stream;
   mlx_array ax = amatrix_mlx_array_from_resident_key(x_key);
   mlx_array ay = isNull(y_key) ? ax : amatrix_mlx_array_from_resident_key(y_key);
   mlx_array bt = mlx_array_new();
   mlx_array out = mlx_array_new();
-  SEXP result = R_NilValue;
   amatrix_mlx_resident_entry* entry = NULL;
 
   amatrix_mlx_install_error_handler();
@@ -2144,41 +3037,99 @@ static SEXP amatrix_mlx_tcrossprod_resident_real(SEXP x_key, SEXP y_key, SEXP ou
     error("mlx resident tcrossprod transpose failed");
   }
 
-  if (mlx_matmul(&out, ax, bt, stream) != 0) {
+  if (amatrix_mlx_column_product(&out, ax, bt, stream) != 0) {
     mlx_stream_free(stream);
     amatrix_mlx_free_array_if_needed(bt);
     amatrix_mlx_free_array_if_needed(out);
     error("mlx resident tcrossprod matmul failed");
   }
 
-  if (mlx_synchronize(stream) != 0) {
-    mlx_stream_free(stream);
-    amatrix_mlx_free_array_if_needed(bt);
-    amatrix_mlx_free_array_if_needed(out);
-    error("mlx resident tcrossprod synchronize failed");
-  }
-
-  entry = amatrix_mlx_registry_reserve(CHAR(asChar(out_key)));
-  entry->array = out;
-  result = amatrix_mlx_result_to_r_matrix(entry->array);
-
   mlx_stream_free(stream);
   amatrix_mlx_free_array_if_needed(bt);
-  return result;
+  entry = amatrix_mlx_registry_reserve(CHAR(asChar(out_key)));
+  entry->array = out;
+  return amatrix_mlx_resident_result(entry->array, defer);
 }
 
-static SEXP amatrix_mlx_ewise_resident_real(SEXP lhs_key, SEXP rhs, SEXP op, SEXP out_key) {
+static SEXP quiet_result(SEXP map) {
+  if (quiet_positions(map) == na_positions(map)) return map;
+  return quiet_map(na_positions(map), R_NilValue);
+}
+
+/* Check only positions where one operand is NA. Neither the clean path
+ * nor an operation with an ordinary scalar reads a device buffer here.
+ * An NA/NaN collision needs R's vector operation to disambiguate it. */
+static SEXP ewise_map(mlx_array a, SEXP left, mlx_array b, SEXP right,
+                      SEXP rhs, const char *op) {
+  if (rhs == R_NilValue) return left;
+  bool pair = isString(rhs) && XLENGTH(rhs) == 1;
+  if (!pair && (TYPEOF(rhs) != REALSXP || XLENGTH(rhs) != 1)) return R_NilValue;
+  double scalar = pair ? 0 : REAL_ELT(rhs, 0);
+  bool all = isnan(scalar) && ISNA(scalar);
+  if (left == R_NilValue && right == R_NilValue && !all) return R_NilValue;
+  if (!pair && !isnan(scalar)) return quiet_result(left);
+  if (mlx_array_ndim(a) != 2 || (pair && (mlx_array_ndim(b) != 2 ||
+      mlx_array_dim(a, 0) != mlx_array_dim(b, 0) ||
+      mlx_array_dim(a, 1) != mlx_array_dim(b, 1))))
+    error("MLX missing-value maps require identical matrix dimensions");
+  size_t nr = mlx_array_dim(a, 0), n = mlx_array_size(a), len = (n + 7) / 8;
+  if ((left != R_NilValue && (size_t)XLENGTH(na_positions(left)) != len) ||
+      (right != R_NilValue && (size_t)XLENGTH(na_positions(right)) != len))
+    error("invalid MLX operand map");
+  const unsigned char *p = left == R_NilValue ? NULL : RAW(na_positions(left));
+  const unsigned char *q = right == R_NilValue ? NULL : RAW(na_positions(right));
+  missing_source x = {0}, y = {0};
+  if (q || all) x = mapped_input(a);
+  if (p && pair) y = mapped_input(b);
+  SEXP positions = PROTECT(allocVector(RAWSXP, len));
+  unsigned char *dst = RAW(positions);
+  const double *reference = NULL;
+  bool any = false;
+  for (size_t j = 0; j < len; ++j) {
+    unsigned lhs_na = p ? p[j] : 0, rhs_na = q ? q[j] : 0;
+    if (all) rhs_na = n - 8 * j < 8 ? (1u << (n - 8 * j)) - 1u : 255u;
+    unsigned byte = lhs_na | rhs_na;
+    for (unsigned candidates = lhs_na ^ rhs_na; candidates; candidates &= candidates - 1) {
+      unsigned bit = (unsigned)__builtin_ctz(candidates);
+      size_t pos = j * 8 + bit;
+      if (pos >= n) error("invalid MLX missing-value index");
+      if (!reference) {
+        bool collision = (rhs_na & (1u << bit)) ? nan_at(x, pos, nr)
+                                                : (!pair || nan_at(y, pos, nr));
+        if (!collision) continue;
+        SEXP l = PROTECT(result_to_matrix(a, left));
+        SEXP r = PROTECT(pair ? result_to_matrix(b, right) : rhs);
+        SEXP value = PROTECT(op[0] == 'r' ? missing_reference(r, l, op[1]) :
+                                             missing_reference(l, r, op[0]));
+        reference = REAL(value);
+      }
+      if (!ISNA(reference[pos])) byte &= ~(1u << bit);
+    }
+    dst[j] = (unsigned char)byte;
+    any |= byte != 0;
+  }
+  SEXP map = any ? quiet_map(positions, R_NilValue) : R_NilValue;
+  UNPROTECT(reference ? 4 : 1);
+  return map;
+}
+
+static SEXP amatrix_mlx_ewise_resident_real(SEXP lhs_key, SEXP rhs, SEXP op, SEXP out_key, SEXP defer) {
   mlx_stream stream;
-  mlx_array a = amatrix_mlx_array_from_resident_key(lhs_key);
-  mlx_array b = mlx_array_new();
+  amatrix_mlx_resident_entry *source = resident_entry(lhs_key);
+  mlx_array a = source->array;
+  SEXP left = PROTECT(source->na_bits ? source->na_bits : R_NilValue);
+  amatrix_mlx_resident_entry *other = isString(rhs) && XLENGTH(rhs) == 1
+    ? resident_entry(rhs) : NULL;
+  mlx_array b = other ? other->array : mlx_array_new();
+  SEXP right = PROTECT(other && other->na_bits ? other->na_bits : R_NilValue);
   mlx_array out = mlx_array_new();
   const char* op_name = CHAR(asChar(op));
   SEXP result = R_NilValue;
   bool rhs_was_null = isNull(rhs);
   bool owns_rhs = false;
-  amatrix_mlx_resident_entry* entry = NULL;
 
   amatrix_mlx_install_error_handler();
+  SEXP bits = PROTECT(ewise_map(a, left, b, right, rhs, op_name));
   if (!amatrix_mlx_gpu_stream_ok(&stream)) {
     error("mlx GPU stream is unavailable");
   }
@@ -2195,13 +3146,15 @@ static SEXP amatrix_mlx_ewise_resident_real(SEXP lhs_key, SEXP rhs, SEXP op, SEX
       error("unsupported unary op for resident mlx bridge");
     }
   } else {
-    if (isString(rhs) && XLENGTH(rhs) == 1) {
-      b = amatrix_mlx_array_from_resident_key(rhs);
-    } else {
+    if (!other) {
       b = amatrix_mlx_array_from_r_value(rhs);
       owns_rhs = true;
     }
 
+    /* The registry key is always first in this interface. Keep its
+     * ownership separate from the order of the mathematical operands. */
+    bool reverse = strcmp(op_name, "r-") == 0 || strcmp(op_name, "r/") == 0;
+    if (reverse) ++op_name;
     if (strcmp(op_name, "+") == 0) {
       if (mlx_add(&out, a, b, stream) != 0) {
         mlx_stream_free(stream);
@@ -2210,7 +3163,7 @@ static SEXP amatrix_mlx_ewise_resident_real(SEXP lhs_key, SEXP rhs, SEXP op, SEX
         error("mlx resident add failed");
       }
     } else if (strcmp(op_name, "-") == 0) {
-      if (mlx_subtract(&out, a, b, stream) != 0) {
+      if (mlx_subtract(&out, reverse ? b : a, reverse ? a : b, stream) != 0) {
         mlx_stream_free(stream);
         if (owns_rhs) amatrix_mlx_free_array_if_needed(b);
         amatrix_mlx_free_array_if_needed(out);
@@ -2224,7 +3177,7 @@ static SEXP amatrix_mlx_ewise_resident_real(SEXP lhs_key, SEXP rhs, SEXP op, SEX
         error("mlx resident multiply failed");
       }
     } else if (strcmp(op_name, "/") == 0) {
-      if (mlx_divide(&out, a, b, stream) != 0) {
+      if (mlx_divide(&out, reverse ? b : a, reverse ? a : b, stream) != 0) {
         mlx_stream_free(stream);
         if (owns_rhs) amatrix_mlx_free_array_if_needed(b);
         amatrix_mlx_free_array_if_needed(out);
@@ -2237,16 +3190,12 @@ static SEXP amatrix_mlx_ewise_resident_real(SEXP lhs_key, SEXP rhs, SEXP op, SEX
     }
   }
 
-  if (mlx_synchronize(stream) != 0) {
-    mlx_stream_free(stream);
-    if (owns_rhs) amatrix_mlx_free_array_if_needed(b);
-    amatrix_mlx_free_array_if_needed(out);
-    error("mlx resident synchronize failed");
-  }
-
-  entry = amatrix_mlx_registry_reserve(CHAR(asChar(out_key)));
-  entry->array = out;
-  result = amatrix_mlx_result_to_r_matrix(entry->array);
+  /* The output is evaluated synchronously by amatrix_mlx_resident_result.
+   * A stream barrier here would run before scheduling that expression. */
+  store_mapped(out_key, out, bits);
+  result = bits != R_NilValue && asLogical(defer) != TRUE
+    ? result_to_matrix(out, bits) : amatrix_mlx_resident_result(out, defer);
+  UNPROTECT(3);
 
   if (owns_rhs) {
     amatrix_mlx_free_array_if_needed(b);
@@ -2257,7 +3206,7 @@ static SEXP amatrix_mlx_ewise_resident_real(SEXP lhs_key, SEXP rhs, SEXP op, SEX
 
 #endif
 
-SEXP amatrix_mlx_native_available_bridge(void) {
+static SEXP amatrix_mlx_probe_available(const char *probe) {
 #ifdef HAVE_MLXC
   /* Probing is default-ON: set AMATRIX_MLX_PROBE_GPU=0 to opt out.
      Historical note: on MLX <= 0.29.x mlx_default_gpu_stream_new()
@@ -2269,7 +3218,6 @@ SEXP amatrix_mlx_native_available_bridge(void) {
      and the core registry now runs the first probe of a session in a
      disposable child process, so a regression degrades to CPU instead
      of aborting the session. */
-  const char *probe = getenv("AMATRIX_MLX_PROBE_GPU");
   if (probe != NULL && strcmp(probe, "0") == 0) {
     return ScalarLogical(0);
   }
@@ -2281,8 +3229,22 @@ SEXP amatrix_mlx_native_available_bridge(void) {
   mlx_stream_free(stream);
   return ScalarLogical(1);
 #else
+  (void)probe;
   return ScalarLogical(0);
 #endif
+}
+
+SEXP amatrix_mlx_native_available_bridge(void) {
+  return amatrix_mlx_probe_available(getenv("AMATRIX_MLX_PROBE_GPU"));
+}
+
+/* An unset or empty flag needs the isolated first probe in R. Check
+ * the live environment on every call: a disabled session must never
+ * enter the driver, and clearing the flag must re-enable isolation. */
+SEXP amatrix_mlx_configured_available_bridge(void) {
+  const char *probe = getenv("AMATRIX_MLX_PROBE_GPU");
+  if (!probe || !*probe) return ScalarLogical(NA_LOGICAL);
+  return amatrix_mlx_probe_available(probe);
 }
 
 SEXP amatrix_mlx_bridge_info_bridge(void) {
@@ -2332,9 +3294,82 @@ SEXP amatrix_mlx_resident_drop_bridge(SEXP key) {
 #endif
 }
 
+/* Inspect RHS width without paying for a round trip through R memory. */
+SEXP amatrix_mlx_resident_dim_bridge(SEXP key) {
+#ifdef HAVE_MLXC
+  mlx_array a = amatrix_mlx_array_from_resident_key(key);
+  if (mlx_array_ndim(a) != 2) error("expected a resident matrix");
+  const int *shape = mlx_array_shape(a);
+  SEXP dim = PROTECT(allocVector(INTSXP, 2));
+  INTEGER(dim)[0] = shape[0];
+  INTEGER(dim)[1] = shape[1];
+  UNPROTECT(1);
+  return dim;
+#else
+  error("resident matrix dimensions require mlx-c");
+  return R_NilValue;
+#endif
+}
+
 SEXP amatrix_mlx_resident_materialize_bridge(SEXP key) {
 #ifdef HAVE_MLXC
   return amatrix_mlx_resident_materialize_real(key);
+#else
+  error("mlx residency requires mlx-c");
+#endif
+}
+
+void amatrix_mlx_init_views(DllInfo* dll) {
+#ifdef MLX_PARALLEL_COPY
+  mlx_owner = getpid();
+  mlx_threads = install("amatrix.cpu_threads");
+#endif
+#ifdef HAVE_MLXC
+  mlx_result_class = R_make_altreal_class("resident_result", "amatrix.mlx", dll);
+  R_set_altrep_Length_method(mlx_result_class, mlx_view_length);
+  R_set_altreal_Elt_method(mlx_result_class, mlx_view_element);
+  R_set_altreal_Get_region_method(mlx_result_class, mlx_view_region);
+  R_set_altvec_Dataptr_method(mlx_result_class, mlx_view_pointer);
+  R_set_altvec_Dataptr_or_null_method(mlx_result_class, mlx_view_pointer_or_null);
+  /* Default serialization writes an ordinary, self-contained double vector. */
+#endif
+}
+
+SEXP amatrix_mlx_reusable_view_bridge(SEXP data, SEXP dim) {
+#ifdef HAVE_MLXC
+  return ScalarLogical(amatrix_mlx_reusable_view(data, dim) != NULL);
+#else
+  return ScalarLogical(0);
+#endif
+}
+
+SEXP amatrix_mlx_resident_view_bridge(SEXP key, SEXP dim) {
+#ifdef HAVE_MLXC
+  if (TYPEOF(dim) != INTSXP || XLENGTH(dim) != 2 ||
+      INTEGER(dim)[0] < 0 || INTEGER(dim)[1] < 0 ||
+      (double) INTEGER(dim)[0] * INTEGER(dim)[1] > R_XLEN_T_MAX)
+    error("invalid MLX view dimensions");
+  SEXP len = PROTECT(ScalarReal((double) INTEGER(dim)[0] * INTEGER(dim)[1]));
+  SEXP ref = PROTECT(R_MakeExternalPtr(NULL, R_NilValue, len));
+  R_RegisterCFinalizerEx(ref, mlx_view_release, TRUE);
+  amatrix_mlx_resident_entry *entry = resident_entry(key);
+  if (entry->na_bits) R_SetExternalPtrTag(ref, entry->na_bits);
+  mlx_array arr = entry->array;
+  if (mlx_array_dtype(arr) != MLX_FLOAT32 || mlx_array_ndim(arr) != 2 ||
+      mlx_array_dim(arr, 0) != INTEGER(dim)[0] ||
+      mlx_array_dim(arr, 1) != INTEGER(dim)[1])
+    error("unexpected MLX result shape or type");
+  mlx_array* held = malloc(sizeof(*held));
+  if (!held) error("failed to allocate MLX result handle");
+  *held = mlx_array_new();
+  R_SetExternalPtrAddr(ref, held);
+  if (mlx_array_set(held, arr) != 0 || mlx_array_eval(*held) != 0) {
+    mlx_view_release(ref);
+    error("failed to retain MLX result");
+  }
+  SEXP view = R_new_altrep(mlx_result_class, ref, R_NilValue);
+  UNPROTECT(2);
+  return view;
 #else
   error("mlx residency requires mlx-c");
 #endif
@@ -2348,9 +3383,9 @@ SEXP amatrix_mlx_transpose_resident_bridge(SEXP x_key, SEXP out_key) {
 #endif
 }
 
-SEXP amatrix_mlx_matmul_resident_bridge(SEXP x_key, SEXP y_key, SEXP out_key) {
+SEXP amatrix_mlx_matmul_resident_bridge(SEXP x_key, SEXP y_key, SEXP out_key, SEXP defer) {
 #ifdef HAVE_MLXC
-  return amatrix_mlx_matmul_resident_real(x_key, y_key, out_key);
+  return amatrix_mlx_matmul_resident_real(x_key, y_key, out_key, defer);
 #else
   error("mlx residency requires mlx-c");
 #endif
@@ -2364,132 +3399,290 @@ SEXP amatrix_mlx_matmul_resident_host_bridge(SEXP x_key, SEXP y) {
 #endif
 }
 
-SEXP amatrix_mlx_crossprod_resident_bridge(SEXP x_key, SEXP y_key, SEXP out_key) {
+SEXP amatrix_mlx_crossprod_resident_bridge(SEXP x_key, SEXP y_key, SEXP out_key, SEXP defer) {
 #ifdef HAVE_MLXC
-  return amatrix_mlx_crossprod_resident_real(x_key, y_key, out_key);
+  return amatrix_mlx_crossprod_resident_real(x_key, y_key, out_key, defer);
 #else
   error("mlx residency requires mlx-c");
 #endif
 }
 
-SEXP amatrix_mlx_tcrossprod_resident_bridge(SEXP x_key, SEXP y_key, SEXP out_key) {
+SEXP amatrix_mlx_tcrossprod_resident_bridge(SEXP x_key, SEXP y_key, SEXP out_key, SEXP defer) {
 #ifdef HAVE_MLXC
-  return amatrix_mlx_tcrossprod_resident_real(x_key, y_key, out_key);
+  return amatrix_mlx_tcrossprod_resident_real(x_key, y_key, out_key, defer);
 #else
   error("mlx residency requires mlx-c");
 #endif
 }
 
-SEXP amatrix_mlx_ewise_resident_bridge(SEXP lhs_key, SEXP rhs, SEXP op, SEXP out_key) {
+SEXP amatrix_mlx_ewise_resident_bridge(SEXP lhs_key, SEXP rhs, SEXP op, SEXP out_key, SEXP defer) {
 #ifdef HAVE_MLXC
-  return amatrix_mlx_ewise_resident_real(lhs_key, rhs, op, out_key);
+  return amatrix_mlx_ewise_resident_real(lhs_key, rhs, op, out_key, defer);
 #else
   error("mlx residency requires mlx-c");
 #endif
 }
 
 #ifdef HAVE_MLXC
-static SEXP amatrix_mlx_broadcast_ewise_resident_real(SEXP lhs_key, SEXP v, SEXP margin_r, SEXP op, SEXP out_key) {
-  mlx_stream stream;
-  mlx_array a = amatrix_mlx_array_from_resident_key(lhs_key);
-  mlx_array v_arr = mlx_array_new();
-  mlx_array out = mlx_array_new();
-  const char* op_name = CHAR(asChar(op));
-  int margin = INTEGER(margin_r)[0];
-  R_xlen_t len_v = XLENGTH(v);
-  amatrix_mlx_resident_entry* entry = NULL;
+/* Only ambiguous NA/NaN pairs need R to select a payload. Match sweep's
+ * expanded, column-major RHS so R uses the same vector operation. */
+static SEXP sweep_reference(mlx_array a, SEXP left, SEXP v, int margin, char op) {
+  int nr = mlx_array_dim(a, 0), nc = mlx_array_dim(a, 1);
+  SEXP x = PROTECT(result_to_matrix(a, left));
+  SEXP y = PROTECT(allocMatrix(REALSXP, nr, nc));
+  const double *stats = REAL(v);
+  double *p = REAL(y);
+  bool scalar = XLENGTH(v) == 1;
+  for (int j = 0; j < nc; ++j)
+    for (int i = 0; i < nr; ++i)
+      *p++ = stats[scalar ? 0 : margin == 1 ? i : j];
+  SEXP result = missing_reference(x, y, op);
+  UNPROTECT(2);
+  return result;
+}
+
+/* A finite statistic shares the input map. A missing statistic affects
+ * only the rows or columns on which it is broadcast. */
+static SEXP sweep_map(mlx_array a, SEXP left, SEXP v, int margin, char op) {
+  if (v == R_NilValue) return R_NilValue;
+  const double *stats = REAL(v);
+  size_t len = XLENGTH(v);
+  bool any_na = false, any_nan = false;
+  for (size_t i = 0; i < len; ++i) {
+    if (!isnan(stats[i])) continue;
+    if (ISNA(stats[i])) any_na = true;
+    else any_nan = true;
+  }
+  if (!any_na && (!any_nan || left == R_NilValue)) return quiet_result(left);
+
+  size_t nr = mlx_array_dim(a, 0), nc = mlx_array_dim(a, 1);
+  size_t bytes = (mlx_array_size(a) + 7) / 8;
+  if (left != R_NilValue && (size_t)XLENGTH(na_positions(left)) != bytes)
+    error("invalid MLX sweep map");
+  SEXP positions = PROTECT(allocVector(RAWSXP, bytes));
+  unsigned char *dst = RAW(positions);
+  if (left != R_NilValue) memcpy(dst, RAW(na_positions(left)), bytes);
+  else memset(dst, 0, bytes);
+  missing_source x = {0};
+  if (any_na) x = mapped_input(a);
+  const double *reference = NULL;
+  for (size_t k = 0; k < (margin == 1 ? nr : nc); ++k) {
+    double value = stats[len == 1 ? 0 : k];
+    if (!isnan(value)) continue;
+    bool rhs_na = ISNA(value);
+    size_t start = margin == 1 ? k : k * nr;
+    size_t step = margin == 1 ? nr : 1;
+    size_t count = margin == 1 ? nc : nr;
+    for (size_t j = 0; j < count; ++j) {
+      size_t pos = start + step * j;
+      unsigned char bit = 1u << (pos & 7);
+      unsigned char *byte = dst + (pos >> 3);
+      if (rhs_na == ((*byte & bit) != 0)) continue;
+      if (rhs_na && !nan_at(x, pos, nr)) {
+        *byte |= bit;
+        continue;
+      }
+      if (!reference) {
+        SEXP r = PROTECT(sweep_reference(a, left, v, margin, op));
+        reference = REAL(r);
+      }
+      if (ISNA(reference[pos])) *byte |= bit;
+      else *byte &= ~bit;
+    }
+  }
+  bool any = false;
+  for (size_t j = 0; j < bytes && !any; ++j) any = dst[j] != 0;
+  SEXP map = any ? quiet_map(positions, R_NilValue) : R_NilValue;
+  UNPROTECT(reference ? 2 : 1);
+  return map;
+}
+
+static SEXP amatrix_mlx_broadcast_ewise_resident_real(
+    SEXP lhs_key, SEXP v, SEXP margin_r, SEXP op, SEXP out_key, bool defer) {
+  amatrix_mlx_resident_entry *source = resident_entry(lhs_key);
+  mlx_array a = source->array;
+  SEXP left = PROTECT(source->na_bits ? source->na_bits : R_NilValue);
+  amatrix_mlx_resident_entry *other = isString(v) && XLENGTH(v) == 1 ? resident_entry(v) : NULL;
+  mlx_array raw = other ? other->array : mlx_array_new();
+  SEXP right = PROTECT(other && other->na_bits ? other->na_bits : R_NilValue);
+  if (mlx_array_ndim(a) != 2 || XLENGTH(margin_r) != 1 ||
+      (asInteger(margin_r) != 1 && asInteger(margin_r) != 2))
+    error("mlx sweep requires a matrix and margin 1 or 2");
+  int margin = asInteger(margin_r);
+  if (!other && TYPEOF(v) != REALSXP) error("invalid mlx sweep vector");
+  size_t len = other ? mlx_array_size(raw) : (size_t)XLENGTH(v);
+  if (len != 1 && len != (size_t)mlx_array_dim(a, margin - 1))
+    error("mlx sweep vector length must match the margin");
+  if (other && mlx_array_ndim(raw) == 2 &&
+      mlx_array_dim(raw, 0) != 1 && mlx_array_dim(raw, 1) != 1)
+    error("mlx sweep statistics must be a vector");
+  const char *name = CHAR(asChar(op));
+  if (XLENGTH(op) != 1 || !name[0] || name[1] || !strchr("+-*/", name[0]))
+    error("unsupported broadcast ewise op: %s", name);
 
   amatrix_mlx_install_error_handler();
-  if (!amatrix_mlx_gpu_stream_ok(&stream)) {
-    error("mlx GPU stream is unavailable");
+  /* Unmasked keyed vectors, including device reductions, stay on device. */
+  SEXP stats = PROTECT(!other ? v : left == R_NilValue && right == R_NilValue
+                       ? R_NilValue : result_to_matrix(raw, right));
+  SEXP map = PROTECT(sweep_map(a, left, stats, margin, name[0]));
+  int shape[2] = {1, 1};
+  shape[margin - 1] = (int)len;
+  float *buf = NULL;
+  if (!other) {
+    buf = (float *)R_alloc(len, sizeof(float));
+    const double *dbl = REAL(v);
+    for (size_t i = 0; i < len; ++i) buf[i] = (float)dbl[i];
   }
 
-  /* Cast double vector to float32 — no transposition for 1-D */
-  const double* dbl = REAL(v);
-  float* fbuf = (float*)R_alloc(len_v, sizeof(float));
-  for (R_xlen_t i = 0; i < len_v; i++) fbuf[i] = (float)dbl[i];
-
-  /* Reshape for broadcasting (MLX row-major):
-   * margin=1: add v[i] to every element in row i  → shape [n, 1]
-   * margin=2: add v[k] to every element in col k  → shape [1, K] */
-  int shape[2];
-  if (margin == 1) { shape[0] = (int)len_v; shape[1] = 1; }
-  else             { shape[0] = 1;           shape[1] = (int)len_v; }
-  v_arr = mlx_array_new_data(fbuf, shape, 2, MLX_FLOAT32);
-
+  mlx_stream stream;
+  if (!amatrix_mlx_gpu_stream_ok(&stream)) error("mlx GPU stream is unavailable");
+  mlx_array vector = mlx_array_new(), out = mlx_array_new();
   int err = 0;
-  if      (strcmp(op_name, "+") == 0) err = mlx_add(&out, a, v_arr, stream);
-  else if (strcmp(op_name, "-") == 0) err = mlx_subtract(&out, a, v_arr, stream);
-  else if (strcmp(op_name, "*") == 0) err = mlx_multiply(&out, a, v_arr, stream);
-  else if (strcmp(op_name, "/") == 0) err = mlx_divide(&out, a, v_arr, stream);
-  else {
-    mlx_array_free(v_arr);
-    mlx_stream_free(stream);
-    amatrix_mlx_free_array_if_needed(out);
-    error("unsupported broadcast ewise op: %s", op_name);
-  }
-  mlx_array_free(v_arr);
-
-  if (err != 0) {
-    mlx_stream_free(stream);
-    amatrix_mlx_free_array_if_needed(out);
-    error("mlx broadcast ewise failed for op '%s'", op_name);
-  }
-
-  if (mlx_synchronize(stream) != 0) {
-    mlx_stream_free(stream);
-    amatrix_mlx_free_array_if_needed(out);
-    error("mlx broadcast ewise synchronize failed");
-  }
-
-  entry = amatrix_mlx_registry_reserve(CHAR(asChar(out_key)));
-  entry->array = out;
-  SEXP result = amatrix_mlx_result_to_r_matrix(entry->array);
+  if (other) err = mlx_reshape(&vector, raw, shape, 2, stream);
+  else vector = mlx_array_new_data(buf, shape, 2, MLX_FLOAT32);
+  if (!err && vector.ctx) {
+    switch (name[0]) {
+      case '+': err = mlx_add(&out, a, vector, stream); break;
+      case '-': err = mlx_subtract(&out, a, vector, stream); break;
+      case '*': err = mlx_multiply(&out, a, vector, stream); break;
+      case '/': err = mlx_divide(&out, a, vector, stream); break;
+    }
+  } else err = 1;
+  amatrix_mlx_free_array_if_needed(vector);
+  /* Evaluate before replacing an input key. A failed write leaves both
+   * original operands and their maps alive. */
+  if (!err) err = mlx_array_eval(out);
   mlx_stream_free(stream);
+  if (err) {
+    amatrix_mlx_free_array_if_needed(out);
+    error("mlx broadcast ewise failed for op '%s'", name);
+  }
+  store_mapped(out_key, out, map);
+  SEXP result = defer ? R_NilValue : result_to_matrix(out, map);
+  UNPROTECT(4);
   return result;
 }
 #endif
 
-SEXP amatrix_mlx_broadcast_ewise_resident_bridge(SEXP lhs_key, SEXP v, SEXP margin, SEXP op, SEXP out_key) {
+SEXP amatrix_mlx_broadcast_ewise_resident_bridge(SEXP lhs_key, SEXP v, SEXP margin, SEXP op, SEXP out_key, SEXP defer) {
 #ifdef HAVE_MLXC
-  return amatrix_mlx_broadcast_ewise_resident_real(lhs_key, v, margin, op, out_key);
+  return amatrix_mlx_broadcast_ewise_resident_real(lhs_key, v, margin, op, out_key, asLogical(defer) == TRUE);
 #else
   error("mlx broadcast_ewise_resident requires mlx-c");
   return R_NilValue;
 #endif
 }
 
-/* ── Key-chain helpers for sinkhorn (stay on device) ──────────────────── */
-
-SEXP amatrix_mlx_sum_axis_resident_key_bridge(SEXP x_key, SEXP axis, SEXP out_key) {
+/* The caller owns a private input key. Queue both normalizations, preserving
+ * reduced dimensions for broadcasting, and synchronize once per batch. */
+SEXP amatrix_mlx_sinkhorn_steps_bridge(SEXP key, SEXP count, SEXP floor_r) {
 #ifdef HAVE_MLXC
-  mlx_stream stream;
-  mlx_array ax = amatrix_mlx_array_from_resident_key(x_key);
-  mlx_array out = mlx_array_new();
-  int axis_val = INTEGER(axis)[0];
-  amatrix_mlx_resident_entry* entry = NULL;
+  int steps = asInteger(count);
+  double eps = asReal(floor_r);
+  if (steps < 1 || steps > 32 || !R_FINITE(eps) || eps < FLT_MIN || eps > FLT_MAX)
+    error("invalid mlx sinkhorn controls");
+  mlx_array src = amatrix_mlx_array_from_resident_key(key);
+  if (mlx_array_ndim(src) != 2 || mlx_array_dim(src, 0) < 1 ||
+      mlx_array_dim(src, 0) != mlx_array_dim(src, 1))
+    error("mlx sinkhorn requires a non-empty square matrix");
 
   amatrix_mlx_install_error_handler();
-  if (!amatrix_mlx_gpu_stream_ok(&stream)) {
+  mlx_stream stream;
+  if (!amatrix_mlx_gpu_stream_ok(&stream))
     error("mlx GPU stream is unavailable");
-  }
 
-  if (mlx_sum_axis(&out, ax, axis_val, false, stream) != 0) {
-    mlx_stream_free(stream);
-    amatrix_mlx_free_array_if_needed(out);
-    error("mlx_sum_axis (resident_key) failed");
+  mlx_array floor_val = mlx_array_new_float32((float)eps);
+  mlx_array work = mlx_array_new();
+  int failed = mlx_array_set(&work, src);
+  for (int phase = 0; !failed && phase < 2 * steps; ++phase) {
+    mlx_array sum = mlx_array_new(), denom = mlx_array_new(), next = mlx_array_new();
+    failed = mlx_sum_axis(&sum, work, 1 - phase % 2, true, stream) ||
+             mlx_maximum(&denom, sum, floor_val, stream) ||
+             mlx_divide(&next, work, denom, stream);
+    amatrix_mlx_free_array_if_needed(sum);
+    amatrix_mlx_free_array_if_needed(denom);
+    amatrix_mlx_free_array_if_needed(work);
+    work = next;
   }
-
-  if (mlx_array_eval(out) != 0) {
-    mlx_stream_free(stream);
-    amatrix_mlx_free_array_if_needed(out);
-    error("mlx_array_eval (sum_axis_resident_key) failed");
-  }
-
-  entry = amatrix_mlx_registry_reserve(CHAR(asChar(out_key)));
-  entry->array = out;
+  if (!failed) failed = mlx_array_eval(work);
+  amatrix_mlx_free_array_if_needed(floor_val);
   mlx_stream_free(stream);
+  if (failed) {
+    amatrix_mlx_free_array_if_needed(work);
+    error("mlx sinkhorn normalization failed");
+  }
+  amatrix_mlx_registry_reserve(CHAR(asChar(key)))->array = work;
+  return ScalarLogical(TRUE);
+#else
+  error("mlx sinkhorn requires mlx-c");
   return R_NilValue;
+#endif
+}
+
+/* ── Key-chain helpers for sinkhorn (stay on device) ──────────────────── */
+
+SEXP amatrix_mlx_sum_axis_resident_bridge(SEXP key, SEXP axis, SEXP remove) {
+#ifdef HAVE_MLXC
+  return amatrix_mlx_sum_axis_real(key, axis, true, remove, R_NilValue);
+#else
+  error("mlx resident reduction requires mlx-c");
+  return R_NilValue;
+#endif
+}
+
+/* Return NULL when the regular driver should handle the request. A
+ * concurrent release must never turn an old key into a host read. */
+SEXP amatrix_mlx_shared_margin_bridge(SEXP key, SEXP kind, SEXP remove, SEXP empty,
+                                       SEXP matrix_na) {
+#ifdef HAVE_MLXC
+  int k = asInteger(kind), omit = asLogical(remove);
+  double none = asReal(empty);
+  if (k < 0 || k > 3 || omit == NA_LOGICAL || TYPEOF(key) != STRSXP ||
+      XLENGTH(key) != 1 || STRING_ELT(key, 0) == NA_STRING) return R_NilValue;
+  amatrix_mlx_resident_entry *entry = amatrix_mlx_registry_find(CHAR(STRING_ELT(key, 0)));
+  if (!entry || !entry->in_use || !entry->array.ctx) return R_NilValue;
+  mlx_array x = entry->array;
+  if (mlx_array_ndim(x) != 2 || mlx_array_dtype(x) != MLX_FLOAT32 ||
+      !mlx_array_size(x)) return R_NilValue;
+  amatrix_mlx_install_error_handler();
+  bool installed = asLogical(matrix_na) == TRUE;
+  if (!installed && mlx_array_size(x) > 1048576) return R_NilValue;
+  int axis = 1 - (k & 1);
+  SEXP result = amatrix_mlx_shared_axis(x, axis, omit, k >= 2, none, installed, 1048576);
+  if (result != R_NilValue || !installed || mlx_array_size(x) <= 1048576) return result;
+  return amatrix_mlx_gpu_axis(x, axis, omit, k >= 2, none);
+#else
+  return R_NilValue;
+#endif
+}
+
+/* Share the mask between the sum and count. Only the two short vectors
+ * are read on the host. Divide in double precision, using the installed
+ * Matrix convention for a mean with no observations. */
+SEXP amatrix_mlx_mean_omit_resident_bridge(SEXP key, SEXP axis, SEXP empty) {
+#ifdef HAVE_MLXC
+  int dim = asInteger(axis);
+  if (dim != 0 && dim != 1) error("invalid mlx reduction axis");
+  double none = asReal(empty);
+  amatrix_mlx_install_error_handler();
+  mlx_array x = amatrix_mlx_array_from_resident_key(key);
+  if (mlx_array_ndim(x) != 2) error("mlx reduction requires a matrix");
+  SEXP ans = amatrix_mlx_gpu_axis(x, dim, true, true, none);
+  if (ans == R_NilValue) error("mlx missing-value mean failed");
+  return ans;
+#else
+  error("mlx resident reduction requires mlx-c");
+  return R_NilValue;
+#endif
+}
+
+SEXP amatrix_mlx_sum_axis_resident_key_bridge(SEXP x_key, SEXP axis,
+                                              SEXP out_key, SEXP remove) {
+#ifdef HAVE_MLXC
+  if (TYPEOF(out_key) != STRSXP || XLENGTH(out_key) != 1 ||
+      STRING_ELT(out_key, 0) == NA_STRING || !CHAR(STRING_ELT(out_key, 0))[0])
+    error("invalid mlx reduction output key");
+  return amatrix_mlx_sum_axis_real(x_key, axis, true, remove, out_key);
 #else
   error("mlx sum_axis_resident_key requires mlx-c");
   return R_NilValue;
@@ -2499,68 +3692,7 @@ SEXP amatrix_mlx_sum_axis_resident_key_bridge(SEXP x_key, SEXP axis, SEXP out_ke
 SEXP amatrix_mlx_broadcast_ewise_resident_inplace_key_bridge(
     SEXP lhs_key, SEXP v_key, SEXP margin_r, SEXP op) {
 #ifdef HAVE_MLXC
-  mlx_stream stream;
-  mlx_array a = amatrix_mlx_array_from_resident_key(lhs_key);
-  mlx_array v_raw = amatrix_mlx_array_from_resident_key(v_key);
-  mlx_array v_arr = mlx_array_new();
-  mlx_array out = mlx_array_new();
-  const char* op_name = CHAR(asChar(op));
-  int margin = INTEGER(margin_r)[0];
-  amatrix_mlx_resident_entry* entry = NULL;
-
-  amatrix_mlx_install_error_handler();
-  if (!amatrix_mlx_gpu_stream_ok(&stream)) {
-    error("mlx GPU stream is unavailable");
-  }
-
-  /* Reshape 1-D sum vector for broadcasting (MLX row-major):
-   * margin=1: row sums → shape [n, 1]
-   * margin=2: col sums → shape [1, K] */
-  int len = (int)mlx_array_size(v_raw);
-  int shape[2];
-  if (margin == 1) { shape[0] = len; shape[1] = 1; }
-  else             { shape[0] = 1;   shape[1] = len; }
-  if (mlx_reshape(&v_arr, v_raw, shape, 2, stream) != 0) {
-    mlx_stream_free(stream);
-    error("mlx reshape failed in broadcast_ewise_resident_inplace_key");
-  }
-
-  int err = 0;
-  if      (strcmp(op_name, "+") == 0) err = mlx_add(&out, a, v_arr, stream);
-  else if (strcmp(op_name, "-") == 0) err = mlx_subtract(&out, a, v_arr, stream);
-  else if (strcmp(op_name, "*") == 0) err = mlx_multiply(&out, a, v_arr, stream);
-  else if (strcmp(op_name, "/") == 0) err = mlx_divide(&out, a, v_arr, stream);
-  else {
-    mlx_array_free(v_arr);
-    mlx_stream_free(stream);
-    error("unsupported broadcast ewise op: %s", op_name);
-  }
-  mlx_array_free(v_arr);
-
-  if (err != 0) {
-    mlx_stream_free(stream);
-    amatrix_mlx_free_array_if_needed(out);
-    error("mlx broadcast ewise inplace_key failed for op '%s'", op_name);
-  }
-
-  if (mlx_array_eval(out) != 0) {
-    mlx_stream_free(stream);
-    amatrix_mlx_free_array_if_needed(out);
-    error("mlx_array_eval (broadcast_ewise_inplace_key) failed");
-  }
-
-  /* Overwrite the lhs resident entry with the result */
-  entry = amatrix_mlx_registry_find(CHAR(asChar(lhs_key)));
-  if (entry != NULL) {
-    amatrix_mlx_free_array_if_needed(entry->array);
-    entry->array = out;
-  } else {
-    entry = amatrix_mlx_registry_reserve(CHAR(asChar(lhs_key)));
-    entry->array = out;
-  }
-
-  mlx_stream_free(stream);
-  return R_NilValue;
+  return amatrix_mlx_broadcast_ewise_resident_real(lhs_key, v_key, margin_r, op, lhs_key, true);
 #else
   error("mlx broadcast_ewise_resident_inplace_key requires mlx-c");
   return R_NilValue;
@@ -3051,6 +4183,17 @@ SEXP amatrix_mlx_solve_triangular_bridge(SEXP a, SEXP b, SEXP upper) {
   }
 
 #ifdef HAVE_MLXC
+  int n = nrows(a);
+  if (n < 1 || ncols(a) != n || nrows(b) != n || ncols(b) < 1)
+    error("non-conformable triangular system");
+  /* MLX can throw asynchronously on singular inversion. Reject diagonals
+   * that would overflow, underflow or flush to zero in device precision. */
+  const double *data = (const double *)DATAPTR_RO(a);
+  for (int i = 0; i < n; ++i) {
+    double d = fabs(data[((size_t)n + 1) * i]);
+    if (!(d >= FLT_MIN && d <= FLT_MAX))
+      error("unsafe diagonal in MLX triangular solve");
+  }
   return amatrix_mlx_solve_triangular_real(a, b, upper);
 #else
   error("mlx solve_triangular bridge requires mlx-c");
@@ -3077,7 +4220,7 @@ SEXP amatrix_mlx_ewise_bridge(SEXP lhs, SEXP rhs, SEXP op) {
 #endif
 }
 
-SEXP amatrix_mlx_sum_axis_bridge(SEXP x, SEXP axis) {
+SEXP amatrix_mlx_sum_axis_bridge(SEXP x, SEXP axis, SEXP remove) {
   if (!isReal(x) || !isMatrix(x)) {
     error("x must be a numeric matrix");
   }
@@ -3087,7 +4230,7 @@ SEXP amatrix_mlx_sum_axis_bridge(SEXP x, SEXP axis) {
   }
 
 #ifdef HAVE_MLXC
-  return amatrix_mlx_sum_axis_real(x, axis);
+  return amatrix_mlx_sum_axis_real(x, axis, false, remove, R_NilValue);
 #else
   error("mlx sum bridge requires mlx-c");
 #endif
@@ -3233,7 +4376,7 @@ SEXP amatrix_mlx_tsqr_coef_resident_bridge(SEXP q_keys, SEXP block_rows, SEXP to
     SEXP result = R_NilValue;
 
     amatrix_mlx_install_error_handler();
-    cpu_stream = mlx_default_cpu_stream_new();
+    cpu_stream = amatrix_mlx_cpu_stream();
     if (amatrix_mlx_gpu_stream_ok(&stream)) {
       used_gpu = true;
     } else {
@@ -3614,7 +4757,7 @@ static SEXP amatrix_mlx_rsvd_real(SEXP x_r, SEXP k_r, SEXP n_oversamples_r, SEXP
   if (!amatrix_mlx_gpu_stream_ok(&gpu_stream)) {
     error("rsvd: mlx GPU stream unavailable");
   }
-  cpu_stream = mlx_default_cpu_stream_new();
+  cpu_stream = amatrix_mlx_cpu_stream();
   if (cpu_stream.ctx == NULL) {
     mlx_stream_free(gpu_stream);
     error("rsvd: mlx CPU stream unavailable");
@@ -3954,212 +5097,88 @@ SEXP amatrix_mlx_rsvd_bridge(SEXP x_r, SEXP k_r, SEXP n_oversamples_r, SEXP n_it
 #endif
 }
 
-/* -------------------------------------------------------------------------
- * amatrix_mlx_chol_solve_bridge(A_r, B_r)
- *
- * GPU-resident Cholesky solve: X = A^{-1} B for symmetric positive-definite A.
- *
- *   Algorithm (Cholesky back-substitution):
- *     1.  L = chol(A, lower=true)                      [n×n lower triangular]
- *     2.  Z = solve_triangular(L,   B, upper=false)     [forward  substitution]
- *     3. Lt = transpose(L)                              [n×n upper triangular]
- *     4.  X = solve_triangular(Lt,  Z, upper=true)      [backward substitution]
- *
- * Keeps B resident on the GPU throughout — critical when n (predictors) is
- * small but k (responses) is large (e.g. 20 × 10^6 in am_lm_fit).
- *
- * Falls back to CPU stream if the GPU is unavailable or on failure.
- * -------------------------------------------------------------------------*/
+/* For wide AX = B, apply a checked, double-precision inverse with a single
+ * device GEMM. B can be much larger than A and never leaves the device.
+ * Never use this to solve a single vector or an ill-conditioned system. */
+SEXP amatrix_mlx_wide_solve_bridge(SEXP a, SEXP b_key, SEXP out_key) {
 #ifdef HAVE_MLXC
-static SEXP amatrix_mlx_chol_solve_real(SEXP A_r, SEXP B_r) {
-  mlx_stream stream    = {0};
-  mlx_stream cpu_stream = {0};
-  mlx_array  A  = mlx_array_new();
-  mlx_array  B  = mlx_array_new();
-  mlx_array  L  = mlx_array_new();
-  mlx_array  Lt = mlx_array_new();
-  mlx_array  Z  = mlx_array_new();
-  mlx_array  X  = mlx_array_new();
-  SEXP result   = R_NilValue;
-  bool used_gpu = false;
-  bool failed   = false;
-  const char *fail_msg = "amatrix_mlx_chol_solve: operation failed";
+  bool dense = Rf_isS4(a) && inherits(a, "dgeMatrix");
+  SEXP dim = getAttrib(a, dense ? install("Dim") : R_DimSymbol);
+  SEXP data = dense ? getAttrib(a, install("x")) : a;
+  if (TYPEOF(dim) != INTSXP || XLENGTH(dim) != 2 || TYPEOF(data) != REALSXP)
+    error("expected a double coefficient matrix");
+  int n = INTEGER(dim)[0];
+  if (n < 1 || INTEGER(dim)[1] != n || (double)n * n != XLENGTH(data))
+    error("expected a non-empty square coefficient matrix");
+  mlx_array b = amatrix_mlx_array_from_resident_key(b_key);
+  if (mlx_array_ndim(b) != 2 || mlx_array_shape(b)[0] != n ||
+      mlx_array_shape(b)[1] < 1 || !strcmp(CHAR(asChar(b_key)), CHAR(asChar(out_key))))
+    error("invalid right hand side or result key for MLX solve");
 
-  amatrix_mlx_install_error_handler();
+  const double *src = (const double *)DATAPTR_RO(data);
+  SEXP inv = PROTECT(allocMatrix(REALSXP, n, n));
+  double *dst = REAL(inv);
+  memcpy(dst, src, (size_t)n * n * sizeof(double));
+  int *ipiv = (int *)R_alloc(n, sizeof(int));
+  int info, lwork = -1;
+  double query;
+  F77_CALL(dgetrf)(&n, &n, dst, &n, ipiv, &info);
+  if (info) error("singular coefficient matrix in MLX solve");
+  F77_CALL(dgetri)(&n, dst, &n, ipiv, &query, &lwork, &info);
+  if (info || !(query >= n && query <= INT_MAX))
+    error("invalid inverse workspace in MLX solve");
+  lwork = (int)query;
+  double *work = (double *)R_alloc(lwork, sizeof(double));
+  F77_CALL(dgetri)(&n, dst, &n, ipiv, work, &lwork, &info);
+  if (info) error("MLX solve could not invert coefficient matrix");
 
-  cpu_stream = mlx_default_cpu_stream_new();
-  if (amatrix_mlx_gpu_stream_ok(&stream)) {
-    used_gpu = true;
-  } else {
-    stream = cpu_stream;
-  }
+  /* Check the actual 1-norm condition number, not a diagonal heuristic.
+   * A small cap bounds the amplification of the subsequent float cast. */
+  double anorm = F77_CALL(dlange)("1", &n, &n, src, &n, work FCONE);
+  double inorm = F77_CALL(dlange)("1", &n, &n, dst, &n, work FCONE);
+  if (!(anorm > 0 && anorm * inorm <= 64.0 &&
+        inorm >= (double)FLT_MIN * n && inorm <= (double)FLT_MAX / n))
+    error("unsafe float32 inverse for MLX solve");
 
-  A = amatrix_mlx_matrix_from_r(A_r);
-  B = amatrix_mlx_matrix_from_r(B_r);
-
-  /* Step 1: L L^T = A  (lower Cholesky) */
-  if (mlx_linalg_cholesky(&L, A, /*upper=*/false, stream) != 0) {
-    if (used_gpu) {
-      /* Retry on CPU */
-      mlx_stream_free(stream);
-      stream = cpu_stream; used_gpu = false;
-      amatrix_mlx_free_array_if_needed(L); L = mlx_array_new();
-      if (mlx_linalg_cholesky(&L, A, false, stream) != 0) {
-        failed = true; fail_msg = "amatrix_mlx_chol_solve: cholesky failed";
-        goto done;
-      }
-    } else {
-      failed = true; fail_msg = "amatrix_mlx_chol_solve: cholesky failed";
-      goto done;
-    }
-  }
-
-  /* Step 2: Z = L^{-1} B  (forward) */
-  if (mlx_linalg_solve_triangular(&Z, L, B, /*upper=*/false, stream) != 0) {
-    if (used_gpu) {
-      mlx_stream_free(stream);
-      stream = cpu_stream; used_gpu = false;
-      amatrix_mlx_free_array_if_needed(Z); Z = mlx_array_new();
-      if (mlx_linalg_solve_triangular(&Z, L, B, false, stream) != 0) {
-        failed = true; fail_msg = "amatrix_mlx_chol_solve: forward solve failed";
-        goto done;
-      }
-    } else {
-      failed = true; fail_msg = "amatrix_mlx_chol_solve: forward solve failed";
-      goto done;
-    }
-  }
-
-  /* Step 3: Lt = L^T */
-  if (mlx_transpose(&Lt, L, stream) != 0) {
-    failed = true; fail_msg = "amatrix_mlx_chol_solve: transpose failed";
-    goto done;
-  }
-
-  /* Step 4: X = (L^T)^{-1} Z  (backward) */
-  if (mlx_linalg_solve_triangular(&X, Lt, Z, /*upper=*/true, stream) != 0) {
-    if (used_gpu) {
-      mlx_stream_free(stream);
-      stream = cpu_stream; used_gpu = false;
-      amatrix_mlx_free_array_if_needed(X); X = mlx_array_new();
-      if (mlx_linalg_solve_triangular(&X, Lt, Z, true, stream) != 0) {
-        failed = true; fail_msg = "amatrix_mlx_chol_solve: backward solve failed";
-        goto done;
-      }
-    } else {
-      failed = true; fail_msg = "amatrix_mlx_chol_solve: backward solve failed";
-      goto done;
-    }
-  }
-
-  if (mlx_synchronize(stream) != 0) {
-    failed = true; fail_msg = "amatrix_mlx_chol_solve: synchronize failed";
-    goto done;
-  }
-
-  result = amatrix_mlx_result_to_r_matrix(X);
-
-done:
-  amatrix_mlx_free_array_if_needed(A);
-  amatrix_mlx_free_array_if_needed(B);
-  amatrix_mlx_free_array_if_needed(L);
-  amatrix_mlx_free_array_if_needed(Lt);
-  amatrix_mlx_free_array_if_needed(Z);
-  amatrix_mlx_free_array_if_needed(X);
-  if (used_gpu && cpu_stream.ctx != NULL) mlx_stream_free(cpu_stream);
-  if (stream.ctx != NULL) mlx_stream_free(stream);
-
-  if (failed) error("%s", fail_msg);
-  return result;
-}
-#endif /* HAVE_MLXC */
-
-SEXP amatrix_mlx_chol_solve_bridge(SEXP A_r, SEXP B_r) {
-#ifdef HAVE_MLXC
-  return amatrix_mlx_chol_solve_real(A_r, B_r);
+  /* The resident product synchronizes before replacing its left handle.
+   * The caller releases the temporary key on any failure. */
+  amatrix_mlx_resident_store_real(out_key, inv);
+  SEXP eager = PROTECT(ScalarLogical(0));
+  SEXP value = PROTECT(amatrix_mlx_matmul_resident_real(out_key, b_key, out_key, eager));
+  const double *result = REAL(value);
+  int finite = 1;
+  R_xlen_t len = XLENGTH(value);
+  for (R_xlen_t i = 0; i < len; ++i) finite &= isfinite(result[i]);
+  if (!finite) error("non-finite result in MLX solve");
+  UNPROTECT(3);
+  return value;
 #else
-  error("amatrix_mlx_chol_solve requires mlx-c (HAVE_MLXC not defined)");
+  error("MLX wide solve requires mlx-c");
   return R_NilValue;
 #endif
 }
 
-/* -------------------------------------------------------------------------
- * amatrix_mlx_chol_factor_bridge(X_r)
- *
- * GPU Cholesky factorization: R = chol(X) for symmetric positive-definite X.
- * Returns upper-triangular R, matching base::chol convention.
- *
- * Algorithm:
- *   1. L = chol(X, lower=true)   [n×n lower triangular] on GPU
- *   2. R = transpose(L)          [n×n upper triangular]
- *
- * Falls back to CPU stream on GPU failure.
- * -------------------------------------------------------------------------*/
+/* A failed MLX factorization can return a partial triangle with a positive
+ * diagonal. Passing that to solve_triangular can abort the R process. Use
+ * R's double LAPACK factorization and inspect INFO before publishing R. */
+SEXP amatrix_mlx_chol_factor_bridge(SEXP x) {
 #ifdef HAVE_MLXC
-static SEXP amatrix_mlx_chol_factor_real(SEXP X_r) {
-  mlx_stream stream     = {0};
-  mlx_stream cpu_stream = {0};
-  mlx_array  X  = mlx_array_new();
-  mlx_array  R  = mlx_array_new();
-  SEXP result   = R_NilValue;
-  bool used_gpu = false;
-  bool failed   = false;
-  const char *fail_msg = "amatrix_mlx_chol_factor: operation failed";
-
-  amatrix_mlx_install_error_handler();
-
-  cpu_stream = mlx_default_cpu_stream_new();
-  if (amatrix_mlx_gpu_stream_ok(&stream)) {
-    used_gpu = true;
-  } else {
-    stream = cpu_stream;
+  if (!isReal(x) || !isMatrix(x) || nrows(x) != ncols(x) || nrows(x) < 1)
+    error("Cholesky requires a non-empty square double matrix");
+  int n = nrows(x), info;
+  SEXP out = PROTECT(allocMatrix(REALSXP, n, n));
+  const double *src = (const double *)DATAPTR_RO(x);
+  double *dst = REAL(out);
+  for (int j = 0; j < n; ++j) {
+    size_t offset = (size_t)n * j;
+    memcpy(dst + offset, src + offset, (j + 1) * sizeof(double));
+    memset(dst + offset + j + 1, 0, (n - j - 1) * sizeof(double));
   }
-
-  X = amatrix_mlx_matrix_from_r(X_r);
-
-  /* Compute upper Cholesky directly: X = R^T R.
-   * Using upper=true avoids mlx_transpose, whose lazy strided view causes
-   * mlx_array_data_float32 to read L's un-transposed buffer — giving wrong
-   * results.  upper=true produces a contiguous R array directly. */
-  if (mlx_linalg_cholesky(&R, X, /*upper=*/true, stream) != 0) {
-    if (used_gpu) {
-      mlx_stream_free(stream);
-      stream = cpu_stream; used_gpu = false;
-      amatrix_mlx_free_array_if_needed(R); R = mlx_array_new();
-      if (mlx_linalg_cholesky(&R, X, true, stream) != 0) {
-        failed = true; fail_msg = "amatrix_mlx_chol_factor: cholesky failed";
-        goto done;
-      }
-    } else {
-      failed = true; fail_msg = "amatrix_mlx_chol_factor: cholesky failed";
-      goto done;
-    }
-  }
-
-  if (mlx_synchronize(stream) != 0) {
-    failed = true; fail_msg = "amatrix_mlx_chol_factor: synchronize failed";
-    goto done;
-  }
-
-  result = amatrix_mlx_result_to_r_matrix(R);
-
-done:
-  amatrix_mlx_free_array_if_needed(X);
-  amatrix_mlx_free_array_if_needed(R);
-  if (used_gpu && cpu_stream.ctx != NULL) mlx_stream_free(cpu_stream);
-  if (stream.ctx != NULL) mlx_stream_free(stream);
-
-  if (failed) error("%s", fail_msg);
-  return result;
-}
-#endif /* HAVE_MLXC */
-
-SEXP amatrix_mlx_chol_factor_bridge(SEXP X_r) {
-  if (!isReal(X_r) || !isMatrix(X_r)) {
-    error("X must be a numeric matrix");
-  }
-#ifdef HAVE_MLXC
-  return amatrix_mlx_chol_factor_real(X_r);
+  F77_CALL(dpotrf)("U", &n, dst, &n, &info FCONE);
+  if (info < 0) error("invalid argument %d to dpotrf", -info);
+  if (info > 0) error("the leading minor of order %d is not positive definite", info);
+  UNPROTECT(1);
+  return out;
 #else
   error("amatrix_mlx_chol_factor requires mlx-c (HAVE_MLXC not defined)");
   return R_NilValue;
@@ -4177,7 +5196,7 @@ SEXP amatrix_mlx_chol_factor_bridge(SEXP X_r) {
 static SEXP amatrix_mlx_eigh_real(SEXP A_r) {
   int n = INTEGER(getAttrib(A_r, R_DimSymbol))[0];
   mlx_stream gpu_stream;
-  mlx_stream cpu_stream = mlx_default_cpu_stream_new();
+  mlx_stream cpu_stream = amatrix_mlx_cpu_stream();
   bool has_gpu = false;
   mlx_array A    = mlx_array_new();
   mlx_array vals = mlx_array_new();
@@ -4429,7 +5448,7 @@ static SEXP amatrix_mlx_svd_real(SEXP x_r, int nu, int nv) {
   int  k    = m < n ? m : n;               /* min(m, n) */
   int  compute_uv = (nu > 0 || nv > 0);
 
-  mlx_stream        cpu_stream = mlx_default_cpu_stream_new();
+  mlx_stream        cpu_stream = amatrix_mlx_cpu_stream();
   mlx_array         ax  = mlx_array_new();
   mlx_vector_array  res = mlx_vector_array_new();
   mlx_array         U_a = mlx_array_new();
@@ -4573,6 +5592,32 @@ SEXP amatrix_mlx_svd_bridge(SEXP x_r, SEXP nu_r, SEXP nv_r) {
 #endif
 }
 
+/* Both paths consume CSC offsets as native addresses. Check the slots
+ * before touching an existing key or handing the indices to a kernel. */
+static void check_csc(SEXP values, SEXP p, SEXP i, SEXP dim, const char *op) {
+  if (!isReal(values) || TYPEOF(i) != INTSXP || TYPEOF(p) != INTSXP ||
+      TYPEOF(dim) != INTSXP || XLENGTH(dim) != 2)
+    error("%s: invalid CSC slot types", op);
+  int nr = INTEGER(dim)[0], nc = INTEGER(dim)[1];
+  R_xlen_t nnz = XLENGTH(values);
+  if (nr < 0 || nc < 0 || nnz > INT_MAX || XLENGTH(i) != nnz ||
+      XLENGTH(p) != (R_xlen_t)nc + 1)
+    error("%s: invalid CSC dimensions or slot lengths", op);
+  const int *cols = INTEGER(p), *rows = INTEGER(i);
+  if (cols[0] != 0 || cols[nc] != nnz)
+    error("%s: invalid CSC column endpoints", op);
+  for (int j = 0; j < nc; ++j) {
+    int end = cols[j + 1];
+    if (end < cols[j] || end > nnz) error("%s: invalid CSC column offset", op);
+    int prev = -1;
+    for (int k = cols[j]; k < end; ++k) {
+      if (rows[k] <= prev || rows[k] >= nr) error("%s: invalid CSC row index", op);
+      prev = rows[k];
+    }
+  }
+}
+
+
 /* ── Sparse×Dense matrix multiply (SpMM) ────────────────────────────────────
  *
  * CPU-based CSC SpMM: avoids densifying the sparse matrix.
@@ -4588,14 +5633,7 @@ SEXP amatrix_mlx_svd_bridge(SEXP x_r, SEXP nu_r, SEXP nv_r) {
  */
 SEXP amatrix_mlx_spmm_bridge(SEXP values_r, SEXP p_r, SEXP i_r,
                                SEXP dim_r, SEXP B_r, SEXP trans_lhs_r) {
-  if (!isReal(values_r))
-    error("spmm: values must be a real vector");
-  if (TYPEOF(i_r) != INTSXP)
-    error("spmm: row indices must be integer");
-  if (TYPEOF(p_r) != INTSXP)
-    error("spmm: col pointers must be integer");
-  if (TYPEOF(dim_r) != INTSXP || length(dim_r) != 2)
-    error("spmm: dim must be integer[2]");
+  check_csc(values_r, p_r, i_r, dim_r, "spmm");
   if (!isReal(B_r) || !isMatrix(B_r))
     error("spmm: B must be a real matrix");
 
@@ -4659,29 +5697,26 @@ SEXP amatrix_mlx_spmm_bridge(SEXP values_r, SEXP p_r, SEXP i_r,
 
 SEXP amatrix_mlx_sparse_store_bridge(SEXP key_r, SEXP values_r, SEXP p_r,
                                       SEXP i_r, SEXP dim_r) {
-  if (!isReal(values_r))
-    error("sparse_store: values must be a real vector");
-  if (TYPEOF(i_r) != INTSXP)
-    error("sparse_store: row indices must be integer");
-  if (TYPEOF(p_r) != INTSXP)
-    error("sparse_store: col pointers must be integer");
-  if (TYPEOF(dim_r) != INTSXP || length(dim_r) != 2)
-    error("sparse_store: dim must be integer[2]");
-
+  check_csc(values_r, p_r, i_r, dim_r, "sparse_store");
   const char* key = CHAR(asChar(key_r));
   int nrow = INTEGER(dim_r)[0];
   int ncol = INTEGER(dim_r)[1];
   int nnz  = length(values_r);
-  int np   = length(p_r);   /* ncol + 1 */
+  size_t np = (size_t)ncol + 1;
 
+#ifdef HAVE_MLXC
+  if (nrow == INT_MAX) error("sparse_store: CSC row count exceeds MLX CSR limit");
+  amatrix_mlx_require_device();
+#endif
   amatrix_mlx_sparse_entry* entry = amatrix_mlx_sparse_registry_reserve(key);
   entry->nrow = nrow;
   entry->ncol = ncol;
   entry->nnz  = nnz;
 
-  entry->values = (double*) malloc((size_t)nnz * sizeof(double));
+  size_t slots = nnz ? (size_t)nnz : 1;
+  entry->values = (double*) malloc(slots * sizeof(double));
   entry->p      = (int*)    malloc((size_t)np  * sizeof(int));
-  entry->i      = (int*)    malloc((size_t)nnz * sizeof(int));
+  entry->i      = (int*)    malloc(slots * sizeof(int));
   if (!entry->values || !entry->p || !entry->i) {
     amatrix_mlx_sparse_entry_free_data(entry);
     error("sparse_store: memory allocation failed");
@@ -4797,64 +5832,46 @@ SEXP amatrix_mlx_spmm_resident_bridge(SEXP sp_key_r, SEXP B_r,
   return out_r;
 }
 
-SEXP amatrix_mlx_spmm_resident_key_bridge(SEXP sp_key_r, SEXP y_key_r,
-                                          SEXP out_key_r, SEXP trans_lhs_r) {
+SEXP amatrix_mlx_spmm_resident_key_opts_bridge(SEXP sp_key_r, SEXP y_key_r,
+                                               SEXP out_key_r, SEXP trans_lhs_r, SEXP defer) {
 #ifdef HAVE_MLXC
+  amatrix_mlx_require_device();
   const char* sp_key = CHAR(asChar(sp_key_r));
   amatrix_mlx_sparse_entry* entry = amatrix_mlx_sparse_registry_find(sp_key);
-  mlx_array y = mlx_array_new();
-  mlx_array y_work = mlx_array_new();
-  mlx_array out = mlx_array_new();
-  mlx_array zero_scalar = mlx_array_new_float32(0.0f);
   mlx_stream stream;
-  SEXP result = R_NilValue;
-  amatrix_mlx_resident_entry* out_entry = NULL;
   int trans = asLogical(trans_lhs_r);
 
   if (entry == NULL) {
     error("spmm_resident_key: sparse key not found: %s", sp_key);
   }
+  /* Check the borrowed input before the gather and its host fallback.
+   * A transposed resident view can have a different leading stride. */
+  mlx_array y = amatrix_mlx_array_from_resident_key(y_key_r);
+  int rows = trans ? entry->nrow : entry->ncol;
+  if (mlx_array_ndim(y) != 2 || mlx_array_dim(y, 0) != rows)
+    error("spmm_resident_key: dimension mismatch: expected %d rows", rows);
 
   amatrix_mlx_install_error_handler();
   if (!amatrix_mlx_gpu_stream_ok(&stream)) {
     error("spmm_resident_key: MLX GPU stream unavailable");
   }
 
-  y = amatrix_mlx_array_from_resident_key(y_key_r);
-  if (mlx_add(&y_work, y, zero_scalar, stream) != 0) {
+  mlx_array out = mlx_array_new();
+  int err = trans ?
+    amatrix_mlx_spmm_transposed_apply(&out, entry, y, stream) :
+    amatrix_mlx_spmm_kernel_apply(&out, entry, y, stream);
+  if (err == 0 && mlx_synchronize(stream) != 0) {
     mlx_stream_free(stream);
-    amatrix_mlx_free_array_if_needed(zero_scalar);
-    amatrix_mlx_free_array_if_needed(y_work);
-    error("spmm_resident_key: failed to prepare resident dense rhs");
-  }
-  {
-    int err = trans ?
-      amatrix_mlx_spmm_transposed_apply(&out, entry, y_work, stream) :
-      amatrix_mlx_spmm_kernel_apply(&out, entry, y_work, stream);
-    if (err != 0) {
-      amatrix_mlx_free_array_if_needed(out);
-      out = mlx_array_new();
-    } else {
-      if (mlx_synchronize(stream) != 0) {
-        mlx_stream_free(stream);
-        amatrix_mlx_free_array_if_needed(zero_scalar);
-        amatrix_mlx_free_array_if_needed(y_work);
-        amatrix_mlx_free_array_if_needed(out);
-        error("spmm_resident_key: MLX sparse synchronize failed");
-      }
-
-      out_entry = amatrix_mlx_registry_reserve(CHAR(asChar(out_key_r)));
-      out_entry->array = out;
-      result = amatrix_mlx_result_to_r_matrix(out_entry->array);
-      amatrix_mlx_free_array_if_needed(zero_scalar);
-      amatrix_mlx_free_array_if_needed(y_work);
-      mlx_stream_free(stream);
-      return result;
-    }
+    amatrix_mlx_free_array_if_needed(out);
+    error("spmm_resident_key: MLX sparse synchronize failed");
   }
   mlx_stream_free(stream);
-  amatrix_mlx_free_array_if_needed(zero_scalar);
-  amatrix_mlx_free_array_if_needed(y_work);
+  if (err == 0) {
+    amatrix_mlx_resident_entry* result = amatrix_mlx_registry_reserve(CHAR(asChar(out_key_r)));
+    result->array = out;
+    return amatrix_mlx_resident_result(result->array, defer);
+  }
+  amatrix_mlx_free_array_if_needed(out);
 
   {
     SEXP y_host = PROTECT(amatrix_mlx_result_to_r_matrix(y));
@@ -4878,11 +5895,19 @@ SEXP amatrix_mlx_spmm_resident_key_bridge(SEXP sp_key_r, SEXP y_key_r,
       trans
     );
     amatrix_mlx_resident_store_real(out_key_r, host_out);
+    SEXP result = asLogical(defer) == TRUE ? R_NilValue : host_out;
     UNPROTECT(2);
-    return host_out;
+    return result;
   }
 #else
   error("spmm_resident_key requires mlx-c (HAVE_MLXC not defined)");
   return R_NilValue;
 #endif
+}
+
+/* Keep the four-argument bridge available to existing eager clients. */
+SEXP amatrix_mlx_spmm_resident_key_bridge(SEXP sp_key_r, SEXP y_key_r,
+                                         SEXP out_key_r, SEXP trans_lhs_r) {
+  return amatrix_mlx_spmm_resident_key_opts_bridge(sp_key_r, y_key_r, out_key_r,
+                                                    trans_lhs_r, R_NilValue);
 }

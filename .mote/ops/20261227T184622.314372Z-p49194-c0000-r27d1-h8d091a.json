@@ -1,0 +1,1 @@
+{"actor":"bbuchsbaum","entity":"bd-01MAW27CGJS0Q7NZQ954ACRP48","kind":"reserve_open","mode":"exclusive","op":"20261227T184622.314372Z-p49194-c0000-r27d1-h8d091a","paths":["tests/testthat/test-auto-spmm.R","backends/amatrix.metal/tests/testthat/test-cold-width.R"],"reservation_id":"rv-01MAWD6GBACXY7X2T2B6189H5Y","ts":"2026-12-27T18:46:22.314372Z","ttl_s":10800,"v":2}

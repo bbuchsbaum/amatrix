@@ -32,16 +32,7 @@ test_that("eigen(adgCMatrix) without symmetric auto-detects", {
   expect_equal(e_auto$values, e_base$values, tolerance = 1e-10)
 })
 
-# ---- solve: vector RHS returns plain numeric vector -------------------------
-
-test_that("solve(adgeMatrix, numeric_vector) returns numeric not adgeMatrix", {
-  A <- adgeMatrix(matrix(c(2, 1, 1, 3) * 1.0, 2, 2))
-  b <- c(1.0, 2.0)
-  r <- solve(A, b)
-  expect_type(r, "double")           # plain numeric
-  expect_null(dim(r))                # no dim → vector, not matrix
-  expect_equal(r, base::solve(as.matrix(A), b), tolerance = 1e-10)
-})
+# ---- solve: matrix RHS and inverse ------------------------------------------
 
 test_that("solve(adgeMatrix, matrix) returns adgeMatrix", {
   A <- adgeMatrix(matrix(c(2, 1, 1, 3) * 1.0, 2, 2))

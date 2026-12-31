@@ -48,8 +48,10 @@ test_that("qr.Q and qr.R work on wrapped sparse QR factors", {
   qr_ref <- qr(Matrix::Matrix(X_dn, sparse = TRUE))
 
   q_fit <- qr.Q(qr_fit)
-  r_fit <- qr.R(qr_fit)
+  r_fit <- .factor_outcome(qr.R(qr_fit))
+  r_ref <- .factor_outcome(qr.R(qr_ref))
 
   expect_equal(as.matrix(q_fit), as.matrix(qr.Q(qr_ref)), tolerance = 1e-8)
-  expect_equal(as.matrix(r_fit), as.matrix(qr.R(qr_ref)), tolerance = 1e-8)
+  expect_identical(r_fit$warnings, r_ref$warnings)
+  expect_equal(as.matrix(r_fit$value), as.matrix(r_ref$value), tolerance = 1e-8)
 })

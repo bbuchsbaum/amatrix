@@ -5,7 +5,9 @@
 // libc++ __locale, seen with the macOS 26 SDK).
 #include <algorithm>
 #include <chrono>
+#include <climits>
 #include <cstring>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -13,10 +15,15 @@
 #ifdef HAVE_METAL
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
+#include <dispatch/dispatch.h>
+#ifdef __aarch64__
+#include <arm_neon.h>
+#endif
 #endif
 
 #include <R.h>
 #include <Rinternals.h>
+#include <R_ext/Altrep.h>
 #include <R_ext/Error.h>
 
 #ifdef error
@@ -30,50 +37,31 @@ struct SparseEntry {
   int nrow = 0;
   int ncol = 0;
   int nnz = 0;
-  std::vector<double> values;
-  std::vector<int> p;
-  std::vector<int> i;
-  std::vector<int> csr_row_ptr;
-  std::vector<int> csr_col_idx;
-  std::vector<float> csr_values;
-  std::vector<float> csc_values;
-#ifdef HAVE_METAL
-  id<MTLBuffer> csr_row_ptr_buffer = nil;
-  id<MTLBuffer> csr_col_idx_buffer = nil;
-  id<MTLBuffer> csr_values_buffer = nil;
-  id<MTLBuffer> csc_col_ptr_buffer = nil;
-  id<MTLBuffer> csc_row_idx_buffer = nil;
-  id<MTLBuffer> csc_values_buffer = nil;
-#endif
-
+  // Ordinary R vectors live as long as the preserved list. Only the
+  // calling R thread creates or releases it. Kernels own separate buffers.
+  SEXP slots = R_NilValue;
+  const double* values;
+  const int* p;
+  const int* i;
   ~SparseEntry() {
-#ifdef HAVE_METAL
-    if (csr_row_ptr_buffer != nil) {
-      [csr_row_ptr_buffer release];
-      csr_row_ptr_buffer = nil;
-    }
-    if (csr_col_idx_buffer != nil) {
-      [csr_col_idx_buffer release];
-      csr_col_idx_buffer = nil;
-    }
-    if (csr_values_buffer != nil) {
-      [csr_values_buffer release];
-      csr_values_buffer = nil;
-    }
-    if (csc_col_ptr_buffer != nil) {
-      [csc_col_ptr_buffer release];
-      csc_col_ptr_buffer = nil;
-    }
-    if (csc_row_idx_buffer != nil) {
-      [csc_row_idx_buffer release];
-      csc_row_idx_buffer = nil;
-    }
-    if (csc_values_buffer != nil) {
-      [csc_values_buffer release];
-      csc_values_buffer = nil;
-    }
-#endif
+    if (slots != R_NilValue) R_ReleaseObject(slots);
   }
+#ifdef HAVE_METAL
+  struct Buffers {
+    id<MTLBuffer> ptr = nil;
+    id<MTLBuffer> idx = nil;
+    id<MTLBuffer> values = nil;
+
+    void clear() {
+      [ptr release];
+      [idx release];
+      [values release];
+      ptr = idx = values = nil;
+    }
+    ~Buffers() { clear(); }
+  };
+  Buffers csr, csc;
+#endif
 };
 
 struct DenseEntry {
@@ -102,7 +90,8 @@ struct DenseEntry {
 };
 
 static std::unordered_map<std::string, SparseEntry*> sparse_registry;
-static std::unordered_map<std::string, DenseEntry*> dense_registry;
+using DenseRef = std::shared_ptr<DenseEntry>;
+static std::unordered_map<std::string, DenseRef> dense_registry;
 
 struct ProfileCounters {
   double sparse_upload_ms = 0.0;
@@ -148,35 +137,84 @@ static void profile_add(double* total_ms, long long* count, double start_ms) {
   *count += 1;
 }
 
-static void profile_inc(long long* count) {
-  if (!g_profile_enabled) {
+#if defined(HAVE_METAL) && defined(__aarch64__)
+static inline float32x4_t load_four(const float* p) {
+  return vld1q_f32(p);
+}
+
+static inline float32x4_t load_four(const double* p) {
+  return vcombine_f32(vcvt_f32_f64(vld1q_f64(p)), vcvt_f32_f64(vld1q_f64(p + 2)));
+}
+
+static inline void store_four(float* p, float32x4_t a) {
+  vst1q_f32(p, a);
+}
+
+static inline void store_four(double* p, float32x4_t a) {
+  vst1q_f64(p, vcvt_f64_f32(vget_low_f32(a)));
+  vst1q_f64(p + 2, vcvt_f64_f32(vget_high_f32(a)));
+}
+#endif
+
+// Cast and transpose in the same pass. Give each worker complete output
+// rows, keeping a small strip hot even when the full matrix is very wide.
+// The calling thread resolves both pointers before any work is dispatched.
+template<class To, class From>
+struct Transpose {
+  To* out;
+  const From* in;
+  size_t rows, cols, strips, parts;
+
+  static void copy(void* context, size_t part) {
+    const auto& x = *static_cast<Transpose*>(context);
+    const size_t first = 16 * (part * x.strips / x.parts);
+    const size_t end = std::min(x.rows, 16 * ((part + 1) * x.strips / x.parts));
+    for (size_t start = first; start < end; start += 16) {
+      const size_t stop = std::min(end, start + 16);
+      size_t j = 0;
+#if defined(HAVE_METAL) && defined(__aarch64__)
+      // A four-row tile turns both sides of the copy into contiguous
+      // loads and stores. Leave the short edges to the scalar loops.
+      for (; j + 4 <= x.cols; j += 4) {
+        size_t i = start;
+        for (; i + 4 <= stop; i += 4) {
+          const From* a = x.in + j * x.rows + i;
+          To* b = x.out + i * x.cols + j;
+          auto ab = vtrnq_f32(load_four(a), load_four(a + x.rows));
+          auto cd = vtrnq_f32(load_four(a + 2 * x.rows), load_four(a + 3 * x.rows));
+          store_four(b, vcombine_f32(vget_low_f32(ab.val[0]), vget_low_f32(cd.val[0])));
+          store_four(b + x.cols, vcombine_f32(vget_low_f32(ab.val[1]), vget_low_f32(cd.val[1])));
+          store_four(b + 2*x.cols, vcombine_f32(vget_high_f32(ab.val[0]), vget_high_f32(cd.val[0])));
+          store_four(b + 3*x.cols, vcombine_f32(vget_high_f32(ab.val[1]), vget_high_f32(cd.val[1])));
+        }
+        for (; i < stop; ++i)
+          for (size_t k = j; k < j + 4; ++k)
+            x.out[i * x.cols + k] = static_cast<To>(x.in[k * x.rows + i]);
+      }
+#endif
+      for (; j < x.cols; ++j) {
+        for (size_t i = start; i < stop; ++i)
+          x.out[i * x.cols + j] = static_cast<To>(x.in[j * x.rows + i]);
+      }
+    }
+  }
+};
+
+template<class To, class From>
+static void transpose_cast(To* out, const From* in, size_t rows, size_t cols) {
+  if (rows == 1 || cols == 1) {
+    for (size_t i = 0; i < rows * cols; ++i) out[i] = static_cast<To>(in[i]);
     return;
   }
-  *count += 1;
-}
-
-static void copy_r_to_row_major_float(float* out, const double* in, int nrow, int ncol) {
-  for (int j = 0; j < ncol; ++j) {
-    for (int i = 0; i < nrow; ++i) {
-      out[(size_t)i * (size_t)ncol + (size_t)j] = (float) in[i + nrow * j];
-    }
+  Transpose<To, From> task{out, in, rows, cols, (rows + 15) / 16, 1};
+#ifdef HAVE_METAL
+  if (rows * cols >= 131072 && task.strips > 1 && !getenv("_R_CHECK_LIMIT_CORES_")) {
+    task.parts = std::min<size_t>(task.strips, 6);
+    dispatch_apply_f(task.parts, DISPATCH_APPLY_AUTO, &task, task.copy);
+    return;
   }
-}
-
-static void copy_row_major_float_to_r(double* out, const float* in, int nrow, int ncol) {
-  for (int j = 0; j < ncol; ++j) {
-    for (int i = 0; i < nrow; ++i) {
-      out[i + nrow * j] = (double) in[(size_t)i * (size_t)ncol + (size_t)j];
-    }
-  }
-}
-
-static void transpose_row_major_float(float* out, const float* in, int nrow, int ncol) {
-  for (int i = 0; i < nrow; ++i) {
-    for (int j = 0; j < ncol; ++j) {
-      out[(size_t)j * (size_t)nrow + (size_t)i] = in[(size_t)i * (size_t)ncol + (size_t)j];
-    }
-  }
+#endif
+  task.copy(&task, 0);
 }
 
 static void spmm_cpu_compute(double* out,
@@ -238,61 +276,65 @@ static void sparse_registry_drop(const char* key) {
 
 static DenseEntry* dense_registry_find(const char* key) {
   auto it = dense_registry.find(std::string(key));
-  return it == dense_registry.end() ? nullptr : it->second;
+  return it == dense_registry.end() ? nullptr : it->second.get();
 }
 
 static void dense_registry_drop(const char* key) {
-  auto it = dense_registry.find(std::string(key));
-  if (it == dense_registry.end()) {
-    return;
-  }
-  delete it->second;
-  dense_registry.erase(it);
+  dense_registry.erase(key);
 }
 
 static void dense_registry_store(const char* key, DenseEntry* entry) {
-  dense_registry_drop(key);
-  dense_registry[std::string(key)] = entry;
+  dense_registry[key].reset(entry);
 }
 
-static SparseEntry* sparse_entry_from_slots(const char* key,
-                                            const double* values,
-                                            int nnz,
-                                            const int* p,
-                                            int np,
-                                            const int* i,
-                                            int nrow,
-                                            int ncol) {
+// Hold a reference to each slot, not the wrapper and its finalizer. R
+// copies shared vectors on modification. ALTREP providers need not keep
+// their data pointer stable across calls, so snapshot those slots once.
+static SEXP stable_slot(SEXP x) {
+  if (!ALTREP(x)) return x;
+  R_xlen_t n = XLENGTH(x);
+  SEXP copy = PROTECT(allocVector(TYPEOF(x), n));
+  if (n && TYPEOF(x) == INTSXP) std::memcpy(INTEGER(copy), INTEGER_RO(x), n * sizeof(int));
+  if (n && TYPEOF(x) == REALSXP) std::memcpy(REAL(copy), REAL_RO(x), n * sizeof(double));
+  UNPROTECT(1);
+  return copy;
+}
+
+static SparseEntry* sparse_entry_from_slots(const char* key, SEXP values_r, SEXP p_r,
+                                            SEXP i_r, SEXP dim_r, bool resident) {
+  const int nrow = INTEGER_RO(dim_r)[0], ncol = INTEGER_RO(dim_r)[1];
+  if (nrow < 0 || ncol < 0 || XLENGTH(p_r) != (R_xlen_t)ncol + 1 ||
+      XLENGTH(values_r) > INT_MAX || XLENGTH(i_r) != XLENGTH(values_r))
+    Rf_error("invalid sparse slot lengths");
+  const int nnz = LENGTH(values_r);
+  SEXP slots = R_NilValue;
+  if (resident) {
+    slots = PROTECT(allocVector(VECSXP, 3));
+    SET_VECTOR_ELT(slots, 0, stable_slot(values_r));
+    SET_VECTOR_ELT(slots, 1, stable_slot(p_r));
+    SET_VECTOR_ELT(slots, 2, stable_slot(i_r));
+    values_r = VECTOR_ELT(slots, 0);
+    p_r = VECTOR_ELT(slots, 1);
+    i_r = VECTOR_ELT(slots, 2);
+  }
+  const int* p = INTEGER_RO(p_r);
+  const int* i = INTEGER_RO(i_r);
+  const double* values = REAL_RO(values_r);
+  int bad = p[0] != 0 || p[ncol] != nnz;
+  for (int col = 0; col < ncol; ++col) bad |= p[col] > p[col + 1];
+  for (int j = 0; j < nnz; ++j) bad |= (unsigned)i[j] >= (unsigned)nrow;
+  if (bad) Rf_error("invalid sparse column pointers or row indices");
+  if (resident) R_PreserveObject(slots);
   SparseEntry* entry = new SparseEntry();
   entry->key = key;
   entry->nrow = nrow;
   entry->ncol = ncol;
   entry->nnz = nnz;
-  entry->values.assign(values, values + nnz);
-  entry->p.assign(p, p + np);
-  entry->i.assign(i, i + nnz);
-  entry->csr_row_ptr.assign((size_t)nrow + 1U, 0);
-  entry->csr_col_idx.assign((size_t)nnz, 0);
-  entry->csr_values.assign((size_t)nnz, 0.0f);
-  entry->csc_values.assign((size_t)nnz, 0.0f);
-
-  for (int idx = 0; idx < nnz; ++idx) {
-    entry->csc_values[(size_t)idx] = (float) values[idx];
-    entry->csr_row_ptr[(size_t)i[idx] + 1U] += 1;
-  }
-  for (int row = 0; row < nrow; ++row) {
-    entry->csr_row_ptr[(size_t)row + 1U] += entry->csr_row_ptr[(size_t)row];
-  }
-
-  std::vector<int> next(entry->csr_row_ptr.begin(), entry->csr_row_ptr.end() - 1);
-  for (int col = 0; col < ncol; ++col) {
-    for (int sp = p[col]; sp < p[col + 1]; ++sp) {
-      int row = i[sp];
-      int dest = next[(size_t)row]++;
-      entry->csr_col_idx[(size_t)dest] = col;
-      entry->csr_values[(size_t)dest] = (float) values[sp];
-    }
-  }
+  entry->values = values;
+  entry->p = p;
+  entry->i = i;
+  entry->slots = slots;
+  if (resident) UNPROTECT(1);
 
   return entry;
 }
@@ -309,26 +351,11 @@ static DenseEntry* dense_entry_alloc(const char* key, int nrow, int ncol, bool w
   return entry;
 }
 
-static DenseEntry* dense_entry_from_matrix(const char* key, SEXP x_r) {
-  if (!isReal(x_r) || !isMatrix(x_r)) {
-    Rf_error("dense_store: expected numeric matrix");
-  }
-
-  SEXP dim = getAttrib(x_r, R_DimSymbol);
-  int nrow = INTEGER(dim)[0];
-  int ncol = INTEGER(dim)[1];
-  DenseEntry* entry = dense_entry_alloc(key, nrow, ncol, true);
-  copy_r_to_row_major_float(entry->row_major_cache.data(), REAL(x_r), nrow, ncol);
-  return entry;
-}
-
-static SEXP dense_entry_materialize_sexp(DenseEntry* entry);
-
 #ifdef HAVE_METAL
 static id<MTLDevice> g_device = nil;
 static id<MTLCommandQueue> g_queue = nil;
 static id<MTLComputePipelineState> g_spmm_pipeline = nil;
-static id<MTLComputePipelineState> g_spmm_trans_pipeline = nil;
+static id<MTLComputePipelineState> g_spmm_wide_pipeline = nil;
 static id<MTLComputePipelineState> g_dense_sparse_pipeline = nil;
 static id<MTLComputePipelineState> g_transpose_pipeline = nil;
 static bool g_metal_initialized = false;
@@ -372,32 +399,32 @@ static const char* metal_kernel_source =
   "  constant uint& rows [[buffer(5)]],\n"
   "  constant uint& cols [[buffer(6)]],\n"
   "  uint2 gid [[thread_position_in_grid]]) {\n"
-  "    if (gid.x >= rows || gid.y >= cols) return;\n"
-  "    uint row = gid.x;\n"
-  "    uint col = gid.y;\n"
+  "    if (gid.y >= rows || gid.x >= cols) return;\n"
+  "    uint row = gid.y;\n"
+  "    uint col = gid.x;\n"
   "    float acc = 0.0f;\n"
   "    for (int idx = row_ptr[row]; idx < row_ptr[row + 1]; ++idx) {\n"
   "      acc += values[idx] * B[(size_t)col_idx[idx] * cols + col];\n"
   "    }\n"
   "    out[(size_t)row * cols + col] = acc;\n"
   "  }\n"
-  "kernel void amatrix_sparse_spmm_csc_trans(\n"
-  "  device const int* col_ptr [[buffer(0)]],\n"
-  "  device const int* row_idx [[buffer(1)]],\n"
+  "kernel void amatrix_sparse_spmm_wide(\n"
+  "  device const int* row_ptr [[buffer(0)]],\n"
+  "  device const int* col_idx [[buffer(1)]],\n"
   "  device const float* values [[buffer(2)]],\n"
-  "  device const float* B [[buffer(3)]],\n"
-  "  device float* out [[buffer(4)]],\n"
+  "  device const float4* B [[buffer(3)]],\n"
+  "  device float4* out [[buffer(4)]],\n"
   "  constant uint& rows [[buffer(5)]],\n"
   "  constant uint& cols [[buffer(6)]],\n"
   "  uint2 gid [[thread_position_in_grid]]) {\n"
-  "    if (gid.x >= rows || gid.y >= cols) return;\n"
-  "    uint xcol = gid.x;\n"
-  "    uint col = gid.y;\n"
-  "    float acc = 0.0f;\n"
-  "    for (int idx = col_ptr[xcol]; idx < col_ptr[xcol + 1]; ++idx) {\n"
-  "      acc += values[idx] * B[(size_t)row_idx[idx] * cols + col];\n"
+  "    if (gid.y >= rows || gid.x >= cols) return;\n"
+  "    uint row = gid.y;\n"
+  "    uint col = gid.x;\n"
+  "    float4 acc = float4(0.0f);\n"
+  "    for (int idx = row_ptr[row]; idx < row_ptr[row + 1]; ++idx) {\n"
+  "      acc += values[idx] * B[(size_t)col_idx[idx] * cols + col];\n"
   "    }\n"
-  "    out[(size_t)xcol * cols + col] = acc;\n"
+  "    out[(size_t)row * cols + col] = acc;\n"
   "  }\n"
   "kernel void amatrix_dense_sparse_matmul_csc(\n"
   "  device const int* col_ptr [[buffer(0)]],\n"
@@ -428,22 +455,8 @@ static const char* metal_kernel_source =
   "    output[(size_t)gid.x * in_rows + gid.y] = input[(size_t)gid.y * in_cols + gid.x];\n"
   "  }\n";
 
-static bool dense_entry_sync_cache_from_buffer(DenseEntry* entry) {
-  if (entry->buffer == nil) {
-    return false;
-  }
-
-  size_t len = (size_t) entry->nrow * (size_t) entry->ncol;
-  if (entry->row_major_cache.size() != len) {
-    entry->row_major_cache.assign(len, 0.0f);
-  }
-  std::memcpy(entry->row_major_cache.data(), [entry->buffer contents], len * sizeof(float));
-  entry->host_cache_valid = true;
-  return true;
-}
-
 static bool dense_entry_allocate_buffer(DenseEntry* entry) {
-  if (!metal_runtime_ready()) {
+  if (!entry->nrow || !entry->ncol || !metal_runtime_ready()) {
     return false;
   }
 
@@ -530,7 +543,7 @@ static bool metal_runtime_ready() {
     }
 
     bool ok = make_pipeline(library, "amatrix_sparse_spmm_csr", &g_spmm_pipeline) &&
-      make_pipeline(library, "amatrix_sparse_spmm_csc_trans", &g_spmm_trans_pipeline) &&
+      make_pipeline(library, "amatrix_sparse_spmm_wide", &g_spmm_wide_pipeline) &&
       make_pipeline(library, "amatrix_dense_sparse_matmul_csc", &g_dense_sparse_pipeline) &&
       make_pipeline(library, "amatrix_dense_transpose", &g_transpose_pipeline);
     [library release];
@@ -544,75 +557,109 @@ static bool metal_runtime_ready() {
   }
 }
 
-static bool sparse_entry_upload_buffers(SparseEntry* entry) {
-  if (!metal_runtime_ready()) {
+// Disjoint contiguous column ranges give each worker its own segment of
+// every output row. Prefix sums in column order preserve the scalar order
+// exactly. Neither pass calls R or accesses the Metal API.
+struct RowIndex {
+  const SparseEntry& x;
+  size_t parts;
+  int* offsets;
+  int* idx;
+  float* values;
+
+  static void count(void* context, size_t part) {
+    auto& a = *static_cast<RowIndex*>(context);
+    const auto& x = a.x;
+    const int begin = x.p[part * x.ncol / a.parts];
+    const int end = x.p[(part + 1) * x.ncol / a.parts];
+    int* offsets = a.offsets + part * x.nrow;
+    for (int j = begin; j < end; ++j) ++offsets[x.i[j]];
+  }
+
+  static void scatter(void* context, size_t part) {
+    auto& a = *static_cast<RowIndex*>(context);
+    const auto& x = a.x;
+    const int end = (part + 1) * x.ncol / a.parts;
+    int* offsets = a.offsets + part * x.nrow;
+    for (int col = part * x.ncol / a.parts; col < end; ++col) {
+      for (int j = x.p[col]; j < x.p[col + 1]; ++j) {
+        const int pos = offsets[x.i[j]]++;
+        a.idx[pos] = col;
+        a.values[pos] = (float)x.values[j];
+      }
+    }
+  }
+};
+
+static void build_row_index(const SparseEntry& x, int* ptr, int* idx, float* values) {
+  // Bound temporary memory on very tall or lightly populated inputs.
+  if (x.nnz >= 262144 && x.ncol >= 64 && x.nrow <= std::min(65536, x.nnz / 8) &&
+      !getenv("_R_CHECK_LIMIT_CORES_")) {
+    const size_t parts = x.nnz >= 524288 ? 6 : 4;
+    std::vector<int> offsets(parts * x.nrow, 0);
+    RowIndex job{x, parts, offsets.data(), idx, values};
+    dispatch_apply_f(parts, DISPATCH_APPLY_AUTO, &job, RowIndex::count);
+    int dest = 0;
+    for (int row = 0; row < x.nrow; ++row) {
+      ptr[row] = dest;
+      for (size_t part = 0; part < parts; ++part) {
+        int& count = offsets[part * x.nrow + row];
+        int n = count;
+        count = dest;
+        dest += n;
+      }
+    }
+    ptr[x.nrow] = dest;
+    dispatch_apply_f(parts, DISPATCH_APPLY_AUTO, &job, RowIndex::scatter);
+    return;
+  }
+  // Use row starts as cursors and restore them after the scalar scatter.
+  std::fill(ptr, ptr + x.nrow + 1, 0);
+  RowIndex job{x, 1, ptr + 1, idx, values};
+  RowIndex::count(&job, 0);
+  for (int row = 0; row < x.nrow; ++row) ptr[row + 1] += ptr[row];
+  job.offsets = ptr;
+  RowIndex::scatter(&job, 0);
+  std::memmove(ptr + 1, ptr, (size_t)x.nrow * sizeof(int));
+  ptr[0] = 0;
+}
+
+// Keep R's CSC layout for transposed or right-hand sparse products.
+// Build the row index only if a left-hand product needs it. Both layouts
+// are immutable for the lifetime of the key and are shared across calls.
+static bool sparse_entry_upload_buffers(SparseEntry* entry, bool use_csc) {
+  if (!entry->nnz || !metal_runtime_ready()) return false;
+  auto& b = use_csc ? entry->csc : entry->csr;
+  if (b.ptr != nil) {
+    if (g_profile_enabled) ++g_profile.sparse_upload_reuse_count;
+    return true;
+  }
+  double start_ms = profile_start_ms();
+  const size_t outer = use_csc ? entry->ncol : entry->nrow;
+  const size_t nnz = entry->nnz;
+  b.ptr = [g_device newBufferWithLength:(outer + 1) * sizeof(int)
+                                options:MTLResourceStorageModeShared];
+  b.idx = [g_device newBufferWithLength:nnz * sizeof(int)
+                                options:MTLResourceStorageModeShared];
+  b.values = [g_device newBufferWithLength:nnz * sizeof(float)
+                                   options:MTLResourceStorageModeShared];
+  if (b.ptr == nil || b.idx == nil || b.values == nil) {
+    b.clear();
     return false;
   }
 
-  if (entry->csr_row_ptr_buffer != nil &&
-      entry->csr_col_idx_buffer != nil &&
-      entry->csr_values_buffer != nil &&
-      entry->csc_col_ptr_buffer != nil &&
-      entry->csc_row_idx_buffer != nil &&
-      entry->csc_values_buffer != nil) {
-    profile_inc(&g_profile.sparse_upload_reuse_count);
-    return true;
+  int* ptr = static_cast<int*>([b.ptr contents]);
+  int* idx = static_cast<int*>([b.idx contents]);
+  float* values = static_cast<float*>([b.values contents]);
+  if (use_csc) {
+    std::memcpy(ptr, entry->p, (outer + 1) * sizeof(int));
+    std::memcpy(idx, entry->i, nnz * sizeof(int));
+    for (size_t j = 0; j < nnz; ++j) values[j] = (float)entry->values[j];
+  } else {
+    build_row_index(*entry, ptr, idx, values);
   }
-
-  double start_ms = profile_start_ms();
-
-  if (entry->csr_row_ptr_buffer != nil) {
-    [entry->csr_row_ptr_buffer release];
-    entry->csr_row_ptr_buffer = nil;
-  }
-  if (entry->csr_col_idx_buffer != nil) {
-    [entry->csr_col_idx_buffer release];
-    entry->csr_col_idx_buffer = nil;
-  }
-  if (entry->csr_values_buffer != nil) {
-    [entry->csr_values_buffer release];
-    entry->csr_values_buffer = nil;
-  }
-  if (entry->csc_col_ptr_buffer != nil) {
-    [entry->csc_col_ptr_buffer release];
-    entry->csc_col_ptr_buffer = nil;
-  }
-  if (entry->csc_row_idx_buffer != nil) {
-    [entry->csc_row_idx_buffer release];
-    entry->csc_row_idx_buffer = nil;
-  }
-  if (entry->csc_values_buffer != nil) {
-    [entry->csc_values_buffer release];
-    entry->csc_values_buffer = nil;
-  }
-
-  entry->csr_row_ptr_buffer = [g_device newBufferWithBytes:entry->csr_row_ptr.data()
-                                                    length:entry->csr_row_ptr.size() * sizeof(int)
-                                                   options:MTLResourceStorageModeShared];
-  entry->csr_col_idx_buffer = [g_device newBufferWithBytes:entry->csr_col_idx.data()
-                                                    length:entry->csr_col_idx.size() * sizeof(int)
-                                                   options:MTLResourceStorageModeShared];
-  entry->csr_values_buffer = [g_device newBufferWithBytes:entry->csr_values.data()
-                                                   length:entry->csr_values.size() * sizeof(float)
-                                                  options:MTLResourceStorageModeShared];
-  entry->csc_col_ptr_buffer = [g_device newBufferWithBytes:entry->p.data()
-                                                    length:entry->p.size() * sizeof(int)
-                                                   options:MTLResourceStorageModeShared];
-  entry->csc_row_idx_buffer = [g_device newBufferWithBytes:entry->i.data()
-                                                    length:entry->i.size() * sizeof(int)
-                                                   options:MTLResourceStorageModeShared];
-  entry->csc_values_buffer = [g_device newBufferWithBytes:entry->csc_values.data()
-                                                   length:entry->csc_values.size() * sizeof(float)
-                                                  options:MTLResourceStorageModeShared];
-
-  bool ok = entry->csr_row_ptr_buffer != nil &&
-    entry->csr_col_idx_buffer != nil &&
-    entry->csr_values_buffer != nil &&
-    entry->csc_col_ptr_buffer != nil &&
-    entry->csc_row_idx_buffer != nil &&
-    entry->csc_values_buffer != nil;
   profile_add(&g_profile.sparse_upload_ms, &g_profile.sparse_upload_count, start_ms);
-  return ok;
+  return true;
 }
 
 static bool run_spmm_pipeline(const SparseEntry* sparse,
@@ -626,16 +673,18 @@ static bool run_spmm_pipeline(const SparseEntry* sparse,
     return false;
   }
 
-  id<MTLBuffer> buf0 = trans_lhs ? sparse->csc_col_ptr_buffer : sparse->csr_row_ptr_buffer;
-  id<MTLBuffer> buf1 = trans_lhs ? sparse->csc_row_idx_buffer : sparse->csr_col_idx_buffer;
-  id<MTLBuffer> buf2 = trans_lhs ? sparse->csc_values_buffer : sparse->csr_values_buffer;
-  if (buf0 == nil || buf1 == nil || buf2 == nil) {
+  const auto& b = trans_lhs ? sparse->csc : sparse->csr;
+  if (b.ptr == nil || b.idx == nil || b.values == nil) {
     return false;
   }
 
   uint32_t rows = (uint32_t) out->nrow;
   uint32_t cols = (uint32_t) out->ncol;
-  id<MTLComputePipelineState> pipeline = trans_lhs ? g_spmm_trans_pipeline : g_spmm_pipeline;
+  // The CSR of X and CSC of X' use the same traversal. When the stride
+  // permits vector loads, reuse each sparse index for four output columns.
+  const bool wide = cols >= 32 && cols % 4 == 0;
+  if (wide) cols /= 4;
+  id<MTLComputePipelineState> pipeline = wide ? g_spmm_wide_pipeline : g_spmm_pipeline;
   if (pipeline == nil) {
     return false;
   }
@@ -645,20 +694,22 @@ static bool run_spmm_pipeline(const SparseEntry* sparse,
     id<MTLCommandBuffer> command_buffer = [g_queue commandBuffer];
     id<MTLComputeCommandEncoder> encoder = [command_buffer computeCommandEncoder];
     [encoder setComputePipelineState:pipeline];
-    [encoder setBuffer:buf0 offset:0 atIndex:0];
-    [encoder setBuffer:buf1 offset:0 atIndex:1];
-    [encoder setBuffer:buf2 offset:0 atIndex:2];
+    [encoder setBuffer:b.ptr offset:0 atIndex:0];
+    [encoder setBuffer:b.idx offset:0 atIndex:1];
+    [encoder setBuffer:b.values offset:0 atIndex:2];
     [encoder setBuffer:dense->buffer offset:0 atIndex:3];
     [encoder setBuffer:out->buffer offset:0 atIndex:4];
     [encoder setBytes:&rows length:sizeof(uint32_t) atIndex:5];
     [encoder setBytes:&cols length:sizeof(uint32_t) atIndex:6];
 
-    MTLSize grid = MTLSizeMake((NSUInteger) out->nrow, (NSUInteger) out->ncol, 1);
-    NSUInteger tg_width = 8;
-    NSUInteger tg_height = 8;
-    if (pipeline.maxTotalThreadsPerThreadgroup < tg_width * tg_height) {
-      tg_height = std::max<NSUInteger>(1, pipeline.maxTotalThreadsPerThreadgroup / tg_width);
-    }
+    // Adjacent lanes traverse one sparse row together and access adjacent
+    // columns of the dense row. Pack multiple short rows into a SIMD group.
+    MTLSize grid = MTLSizeMake(cols, rows, 1);
+    NSUInteger tg_width = pipeline.threadExecutionWidth;
+    while (tg_width > cols && tg_width > 1) tg_width /= 2;
+    const NSUInteger total = std::min<NSUInteger>(2 * pipeline.threadExecutionWidth,
+                                                  pipeline.maxTotalThreadsPerThreadgroup);
+    const NSUInteger tg_height = std::max<NSUInteger>(1, total / tg_width);
     MTLSize threadgroup = MTLSizeMake(tg_width, tg_height, 1);
     [encoder dispatchThreads:grid threadsPerThreadgroup:threadgroup];
     [encoder endEncoding];
@@ -691,9 +742,9 @@ static bool run_dense_sparse_pipeline(const DenseEntry* dense,
       dense->buffer == nil ||
       out->buffer == nil ||
       g_dense_sparse_pipeline == nil ||
-      sparse->csc_col_ptr_buffer == nil ||
-      sparse->csc_row_idx_buffer == nil ||
-      sparse->csc_values_buffer == nil) {
+      sparse->csc.ptr == nil ||
+      sparse->csc.idx == nil ||
+      sparse->csc.values == nil) {
     return false;
   }
 
@@ -706,9 +757,9 @@ static bool run_dense_sparse_pipeline(const DenseEntry* dense,
     id<MTLCommandBuffer> command_buffer = [g_queue commandBuffer];
     id<MTLComputeCommandEncoder> encoder = [command_buffer computeCommandEncoder];
     [encoder setComputePipelineState:g_dense_sparse_pipeline];
-    [encoder setBuffer:sparse->csc_col_ptr_buffer offset:0 atIndex:0];
-    [encoder setBuffer:sparse->csc_row_idx_buffer offset:0 atIndex:1];
-    [encoder setBuffer:sparse->csc_values_buffer offset:0 atIndex:2];
+    [encoder setBuffer:sparse->csc.ptr offset:0 atIndex:0];
+    [encoder setBuffer:sparse->csc.idx offset:0 atIndex:1];
+    [encoder setBuffer:sparse->csc.values offset:0 atIndex:2];
     [encoder setBuffer:dense->buffer offset:0 atIndex:3];
     [encoder setBuffer:out->buffer offset:0 atIndex:4];
     [encoder setBytes:&rows length:sizeof(uint32_t) atIndex:5];
@@ -794,52 +845,111 @@ static bool run_transpose_pipeline(const DenseEntry* input,
   out->host_cache_valid = false;
   return true;
 }
-#else
-static bool dense_entry_sync_cache_from_buffer(DenseEntry* entry) {
-  (void) entry;
-  return false;
-}
 #endif
 
-static bool dense_entry_ensure_cache(DenseEntry* entry) {
-  size_t len = (size_t) entry->nrow * (size_t) entry->ncol;
-  if (entry->host_cache_valid && entry->row_major_cache.size() == len) {
-    return true;
+// A shared Metal buffer already is CPU-accessible storage. Write into it
+// directly, retaining a separate host vector only for the CPU fallback.
+static DenseEntry* dense_entry_from_matrix(const char* key, SEXP x_r) {
+  const bool dense = Rf_isS4(x_r) && Rf_inherits(x_r, "dgeMatrix");
+  SEXP dim = getAttrib(x_r, dense ? install("Dim") : R_DimSymbol);
+  if (dense) x_r = getAttrib(x_r, install("x"));
+  if (!isReal(x_r) || TYPEOF(dim) != INTSXP || XLENGTH(dim) != 2 ||
+      INTEGER(dim)[0] < 0 || INTEGER(dim)[1] < 0 ||
+      static_cast<double>(INTEGER(dim)[0]) * INTEGER(dim)[1] != XLENGTH(x_r)) {
+    Rf_error("dense_store: expected numeric matrix");
   }
-
+  const int nr = INTEGER(dim)[0], nc = INTEGER(dim)[1];
+  const double* src = REAL_RO(x_r);
 #ifdef HAVE_METAL
-  dense_entry_wait_pending(entry, "resident_materialize");
-  if (dense_entry_sync_cache_from_buffer(entry)) {
-    return true;
+  if (metal_runtime_ready()) {
+    double start_ms = profile_start_ms();
+    DenseEntry* entry = dense_entry_alloc(key, nr, nc, false);
+    if (dense_entry_allocate_buffer(entry)) {
+      transpose_cast(static_cast<float*>([entry->buffer contents]), src, nr, nc);
+      profile_add(&g_profile.dense_upload_ms, &g_profile.dense_upload_count, start_ms);
+      return entry;
+    }
+    delete entry;
   }
 #endif
-
-  return false;
+  DenseEntry* entry = dense_entry_alloc(key, nr, nc, true);
+  transpose_cast(entry->row_major_cache.data(), src, nr, nc);
+  return entry;
 }
 
-static SEXP dense_entry_materialize_sexp(DenseEntry* entry) {
-  double start_ms = profile_start_ms();
-  if (!dense_entry_ensure_cache(entry)) {
-    Rf_error("resident_materialize: dense key not materializable");
+static const float* dense_entry_data(DenseEntry* entry) {
+  if (entry->host_cache_valid) return entry->row_major_cache.data();
+#ifdef HAVE_METAL
+  if (entry->buffer != nil) {
+    dense_entry_wait_pending(entry, "resident_materialize");
+    return static_cast<const float*>([entry->buffer contents]);
   }
+#endif
+  Rf_error("resident_materialize: dense key not materializable");
+}
 
-  SEXP out = PROTECT(allocMatrix(REALSXP, entry->nrow, entry->ncol));
-  copy_row_major_float_to_r(REAL(out), entry->row_major_cache.data(), entry->nrow, entry->ncol);
+static SEXP dense_entry_materialize_sexp(DenseEntry* entry, bool matrix = true) {
+  double start_ms = profile_start_ms();
+  SEXP out = PROTECT(matrix ? allocMatrix(REALSXP, entry->nrow, entry->ncol) :
+                     allocVector(REALSXP, (R_xlen_t)entry->nrow * entry->ncol));
+  transpose_cast(REAL(out), dense_entry_data(entry), entry->ncol, entry->nrow);
   profile_add(&g_profile.materialize_ms, &g_profile.materialize_count, start_ms);
   UNPROTECT(1);
   return out;
 }
 
-static DenseEntry* dense_entry_transpose_host(const char* out_key, DenseEntry* input) {
-  if (!dense_entry_ensure_cache(input)) {
-    return nullptr;
-  }
+// Retain the entry, never a registry key. A Matrix slot may escape the
+// wrapper, and the same key can be dropped or reused before its first read.
+static R_altrep_class_t metal_result_class;
 
+static void metal_view_release(SEXP ref) {
+  auto held = static_cast<DenseRef*>(R_ExternalPtrAddr(ref));
+  R_ClearExternalPtr(ref);
+  delete held;
+}
+
+static R_xlen_t metal_view_length(SEXP x) {
+  return static_cast<R_xlen_t>(REAL_ELT(R_ExternalPtrProtected(R_altrep_data1(x)), 0));
+}
+
+static SEXP metal_view_data(SEXP x) {
+  SEXP data = R_altrep_data2(x);
+  if (data != R_NilValue) return data;
+  SEXP ref = R_altrep_data1(x);
+  auto held = static_cast<DenseRef*>(R_ExternalPtrAddr(ref));
+  if (!held) Rf_error("Metal result is no longer available");
+  data = PROTECT(dense_entry_materialize_sexp(held->get(), false));
+  R_set_altrep_data2(x, data);
+  metal_view_release(ref);
+  UNPROTECT(1);
+  return data;
+}
+
+static double metal_view_element(SEXP x, R_xlen_t i) {
+  return REAL_ELT(metal_view_data(x), i);
+}
+
+static R_xlen_t metal_view_region(SEXP x, R_xlen_t i, R_xlen_t n, double* buf) {
+  const R_xlen_t len = metal_view_length(x);
+  if (i < 0 || i >= len || n <= 0) return 0;
+  n = std::min(n, len - i);
+  std::memcpy(buf, REAL_RO(metal_view_data(x)) + i, (size_t)n * sizeof(double));
+  return n;
+}
+
+static void* metal_view_pointer(SEXP x, Rboolean) {
+  return REAL(metal_view_data(x));
+}
+
+static const void* metal_view_pointer_or_null(SEXP x) {
+  SEXP data = R_altrep_data2(x);
+  return data == R_NilValue ? nullptr : REAL_RO(data);
+}
+
+static DenseEntry* dense_entry_transpose_host(const char* out_key, DenseEntry* input) {
+  const float* src = dense_entry_data(input);
   DenseEntry* out = dense_entry_alloc(out_key, input->ncol, input->nrow, true);
-  transpose_row_major_float(out->row_major_cache.data(),
-                            input->row_major_cache.data(),
-                            input->nrow,
-                            input->ncol);
+  transpose_cast(out->row_major_cache.data(), src, input->ncol, input->nrow);
   return out;
 }
 
@@ -847,32 +957,28 @@ static DenseEntry* sparse_spmm_host_entry(const char* out_key,
                                           const SparseEntry* sparse,
                                           DenseEntry* dense,
                                           bool trans_lhs) {
-  if (!dense_entry_ensure_cache(dense)) {
-    return nullptr;
-  }
-
   int expected_rows = trans_lhs ? sparse->nrow : sparse->ncol;
   if (dense->nrow != expected_rows) {
     Rf_error("spmm_resident_key: dimension mismatch");
   }
 
   std::vector<double> b_col_major((size_t) dense->nrow * (size_t) dense->ncol);
-  copy_row_major_float_to_r(b_col_major.data(), dense->row_major_cache.data(), dense->nrow, dense->ncol);
+  transpose_cast(b_col_major.data(), dense_entry_data(dense), dense->ncol, dense->nrow);
 
   int out_nrow = trans_lhs ? sparse->ncol : sparse->nrow;
   DenseEntry* out = dense_entry_alloc(out_key, out_nrow, dense->ncol, true);
   std::vector<double> out_col_major((size_t) out_nrow * (size_t) dense->ncol);
   spmm_cpu_compute(out_col_major.data(),
-                   sparse->values.data(),
-                   sparse->i.data(),
-                   sparse->p.data(),
+                   sparse->values,
+                   sparse->i,
+                   sparse->p,
                    sparse->nrow,
                    sparse->ncol,
                    b_col_major.data(),
                    dense->nrow,
                    dense->ncol,
                    trans_lhs);
-  copy_r_to_row_major_float(out->row_major_cache.data(), out_col_major.data(), out_nrow, dense->ncol);
+  transpose_cast(out->row_major_cache.data(), out_col_major.data(), out_nrow, dense->ncol);
 
 #ifdef HAVE_METAL
   if (metal_runtime_ready()) {
@@ -886,9 +992,7 @@ static DenseEntry* sparse_spmm_host_entry(const char* out_key,
 static DenseEntry* dense_sparse_host_entry(const char* out_key,
                                            DenseEntry* dense,
                                            const SparseEntry* sparse) {
-  if (!dense_entry_ensure_cache(dense)) {
-    return nullptr;
-  }
+  const float* src = dense_entry_data(dense);
   if (dense->ncol != sparse->nrow) {
     Rf_error("dense_sparse_matmul: dimension mismatch");
   }
@@ -899,10 +1003,10 @@ static DenseEntry* dense_sparse_host_entry(const char* out_key,
   for (int col = 0; col < sparse->ncol; ++col) {
     for (int sp = sparse->p[(size_t) col]; sp < sparse->p[(size_t) col + 1U]; ++sp) {
       int inner = sparse->i[(size_t) sp];
-      float value = sparse->csc_values[(size_t) sp];
+      float value = (float)sparse->values[(size_t) sp];
       for (int row = 0; row < dense->nrow; ++row) {
         out->row_major_cache[(size_t) row * (size_t) sparse->ncol + (size_t) col] +=
-          dense->row_major_cache[(size_t) row * (size_t) dense->ncol + (size_t) inner] * value;
+          src[(size_t) row * (size_t) dense->ncol + (size_t) inner] * value;
       }
     }
   }
@@ -916,25 +1020,11 @@ static DenseEntry* dense_sparse_host_entry(const char* out_key,
   return out;
 }
 
-static SEXP sparse_spmm_host(const SparseEntry* entry, SEXP b_r, bool trans_lhs) {
-  DenseEntry* dense = dense_entry_from_matrix("host", b_r);
-  DenseEntry* out = sparse_spmm_host_entry("host_out", entry, dense, trans_lhs);
-  delete dense;
-  if (out == nullptr) {
-    Rf_error("spmm: failed host fallback");
-  }
-  SEXP out_r = PROTECT(dense_entry_materialize_sexp(out));
-  delete out;
-  UNPROTECT(1);
-  return out_r;
-}
-
-static SEXP sparse_spmm_direct(const SparseEntry* entry, SEXP b_r, bool trans_lhs) {
+static SEXP sparse_spmm_direct(SparseEntry* entry, SEXP b_r, bool trans_lhs) {
   DenseEntry* dense = dense_entry_from_matrix("bridge_rhs", b_r);
 #ifdef HAVE_METAL
-  bool gpu_ready = metal_runtime_ready() &&
-    sparse_entry_upload_buffers(const_cast<SparseEntry*>(entry)) &&
-    dense_entry_upload_buffer(dense);
+  bool gpu_ready = dense->buffer != nil &&
+    sparse_entry_upload_buffers(entry, trans_lhs);
   if (gpu_ready) {
     DenseEntry* out = dense_entry_alloc("bridge_out",
                                         trans_lhs ? entry->ncol : entry->nrow,
@@ -1027,6 +1117,11 @@ static SEXP make_profile_info() {
 
 }  // namespace
 
+extern "C" void amatrix_metal_clear_sparse(void) {
+  for (auto& pair : sparse_registry) delete pair.second;
+  sparse_registry.clear();
+}
+
 extern "C" SEXP amatrix_metal_native_available_bridge(void) {
 #ifdef HAVE_METAL
   return ScalarLogical(metal_runtime_ready() ? 1 : 0);
@@ -1063,22 +1158,8 @@ extern "C" SEXP amatrix_metal_sparse_store_bridge(SEXP key_r, SEXP values_r, SEX
   }
 
   const char* key = CHAR(asChar(key_r));
-  SparseEntry* entry = sparse_entry_from_slots(
-    key,
-    REAL(values_r),
-    LENGTH(values_r),
-    INTEGER(p_r),
-    LENGTH(p_r),
-    INTEGER(i_r),
-    INTEGER(dim_r)[0],
-    INTEGER(dim_r)[1]
-  );
-
-#ifdef HAVE_METAL
-  if (metal_runtime_ready()) {
-    sparse_entry_upload_buffers(entry);
-  }
-#endif
+  // Wait for the first product to tell us whether to upload CSR or CSC.
+  SparseEntry* entry = sparse_entry_from_slots(key, values_r, p_r, i_r, dim_r, true);
 
   sparse_registry_drop(key);
   sparse_registry[std::string(key)] = entry;
@@ -1099,18 +1180,61 @@ extern "C" SEXP amatrix_metal_sparse_drop_bridge(SEXP key_r) {
   return ScalarLogical(1);
 }
 
+extern "C" void amatrix_metal_init_views(DllInfo* dll) {
+  metal_result_class = R_make_altreal_class("resident_result", "amatrix.metal", dll);
+  R_set_altrep_Length_method(metal_result_class, metal_view_length);
+  R_set_altreal_Elt_method(metal_result_class, metal_view_element);
+  R_set_altreal_Get_region_method(metal_result_class, metal_view_region);
+  R_set_altvec_Dataptr_method(metal_result_class, metal_view_pointer);
+  R_set_altvec_Dataptr_or_null_method(metal_result_class, metal_view_pointer_or_null);
+  // Use default serialization to write the numeric data, never a device reference.
+}
+
+extern "C" SEXP amatrix_metal_resident_view_bridge(SEXP key, SEXP dim) {
+  if (TYPEOF(key) != STRSXP || XLENGTH(key) != 1 || TYPEOF(dim) != INTSXP ||
+      XLENGTH(dim) != 2 || INTEGER(dim)[0] < 0 || INTEGER(dim)[1] < 0 ||
+      (double) INTEGER(dim)[0] * INTEGER(dim)[1] > R_XLEN_T_MAX)
+    Rf_error("invalid Metal view arguments");
+  SEXP len = PROTECT(ScalarReal((double) INTEGER(dim)[0] * INTEGER(dim)[1]));
+  SEXP ref = PROTECT(R_MakeExternalPtr(nullptr, R_NilValue, len));
+  R_RegisterCFinalizerEx(ref, metal_view_release, TRUE);
+  auto it = dense_registry.find(CHAR(STRING_ELT(key, 0)));
+  if (it == dense_registry.end()) Rf_error("Metal result key not found");
+  DenseEntry* entry = it->second.get();
+  if (entry->nrow != INTEGER(dim)[0] || entry->ncol != INTEGER(dim)[1])
+    Rf_error("unexpected Metal result shape");
+#ifdef HAVE_METAL
+  // Report a failed command at the operation, even if no host read follows.
+  dense_entry_wait_pending(entry, "resident_view");
+#endif
+  R_SetExternalPtrAddr(ref, new DenseRef(it->second));
+  SEXP view = R_new_altrep(metal_result_class, ref, R_NilValue);
+  UNPROTECT(2);
+  return view;
+}
+
 extern "C" SEXP amatrix_metal_dense_store_bridge(SEXP key_r, SEXP x_r) {
   if (!isString(key_r) || LENGTH(key_r) != 1) {
     Rf_error("dense_store: key must be a scalar character");
   }
 
   const char* key = CHAR(asChar(key_r));
-  DenseEntry* entry = dense_entry_from_matrix(key, x_r);
-#ifdef HAVE_METAL
-  if (metal_runtime_ready()) {
-    dense_entry_upload_buffer(entry);
+  // The R view and registry can share an immutable result. Once R has
+  // read the slot, or replaced the shape, its host layout is authoritative.
+  if (Rf_isS4(x_r) && Rf_inherits(x_r, "dgeMatrix")) {
+    SEXP data = getAttrib(x_r, install("x"));
+    SEXP dim = getAttrib(x_r, install("Dim"));
+    if (ALTREP(data) && R_altrep_inherits(data, metal_result_class) &&
+        R_altrep_data2(data) == R_NilValue && TYPEOF(dim) == INTSXP && XLENGTH(dim) == 2) {
+      const int nr = INTEGER(dim)[0], nc = INTEGER(dim)[1];
+      auto* held = static_cast<DenseRef*>(R_ExternalPtrAddr(R_altrep_data1(data)));
+      if (held && *held && (*held)->nrow == nr && (*held)->ncol == nc) {
+        dense_registry[key] = *held;
+        return ScalarLogical(1);
+      }
+    }
   }
-#endif
+  DenseEntry* entry = dense_entry_from_matrix(key, x_r);
   dense_registry_store(key, entry);
   return ScalarLogical(1);
 }
@@ -1148,16 +1272,10 @@ extern "C" SEXP amatrix_metal_spmm_bridge(SEXP values_r, SEXP p_r, SEXP i_r, SEX
   }
 
   const bool trans_lhs = asLogical(trans_lhs_r);
-  SparseEntry* entry = sparse_entry_from_slots(
-    "bridge",
-    REAL(values_r),
-    LENGTH(values_r),
-    INTEGER(p_r),
-    LENGTH(p_r),
-    INTEGER(i_r),
-    INTEGER(dim_r)[0],
-    INTEGER(dim_r)[1]
-  );
+  if (Rf_nrows(b_r) != INTEGER(dim_r)[trans_lhs ? 0 : 1]) {
+    Rf_error("spmm: dimension mismatch");
+  }
+  SparseEntry* entry = sparse_entry_from_slots("bridge", values_r, p_r, i_r, dim_r, false);
 
   SEXP out = PROTECT(sparse_spmm_direct(entry, b_r, trans_lhs));
   delete entry;
@@ -1174,6 +1292,9 @@ extern "C" SEXP amatrix_metal_spmm_resident_bridge(SEXP key_r, SEXP b_r, SEXP tr
   SparseEntry* entry = sparse_registry_find(CHAR(asChar(key_r)));
   if (entry == nullptr) {
     Rf_error("spmm_resident: sparse key not found");
+  }
+  if (Rf_nrows(b_r) != (trans_lhs ? entry->nrow : entry->ncol)) {
+    Rf_error("spmm_resident: dimension mismatch");
   }
 
   return sparse_spmm_direct(entry, b_r, trans_lhs);
@@ -1217,7 +1338,7 @@ extern "C" SEXP amatrix_metal_spmm_resident_key_bridge(SEXP sp_key_r,
 
 #ifdef HAVE_METAL
   bool gpu_ready = metal_runtime_ready() &&
-    sparse_entry_upload_buffers(sparse) &&
+    sparse_entry_upload_buffers(sparse, trans_lhs) &&
     dense->buffer != nil;
   if (gpu_ready && dense_entry_allocate_buffer(out) &&
       run_spmm_pipeline(sparse, dense, out, trans_lhs, !defer)) {
@@ -1273,7 +1394,7 @@ extern "C" SEXP amatrix_metal_dense_sparse_matmul_resident_key_bridge(SEXP x_key
 #ifdef HAVE_METAL
   bool gpu_ready = metal_runtime_ready() &&
     dense->buffer != nil &&
-    sparse_entry_upload_buffers(sparse);
+    sparse_entry_upload_buffers(sparse, true);
   if (gpu_ready && dense_entry_allocate_buffer(out) &&
       run_dense_sparse_pipeline(dense, sparse, out, !defer)) {
     dense_registry_store(out_key, out);

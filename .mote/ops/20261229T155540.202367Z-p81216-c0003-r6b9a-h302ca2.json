@@ -1,0 +1,1 @@
+{"actor":"bbuchsbaum","entity":"bd-01MB16ZZ1DR8P78T9ZMHM08S4B","kind":"note","note_kind":"progress","op":"20261229T155540.202367Z-p81216-c0003-r6b9a-h302ca2","text":"Reproduce the exact-class gap for existing wrapped matrices and QR factors in keep_classes scopes. Preserve the public explicit amQR and accelerated wrapper contracts.","ts":"2026-12-29T15:55:40.202367Z","v":1}

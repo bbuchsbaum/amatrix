@@ -13,7 +13,7 @@ amatrix_mlx_precision_modes <- function() {
   "fast"
 }
 
-.amatrix_mlx_rhs_width <- function(y) {
+.amatrix_mlx_rhs_width <- function(y, op = "matmul") {
   if (is.null(y)) {
     return(NA_integer_)
   }
@@ -27,31 +27,23 @@ amatrix_mlx_precision_modes <- function() {
     return(1L)
   }
 
-  as.integer(dims[[2L]])
+  as.integer(dims[[if (identical(op, "tcrossprod")) 1L else 2L]])
 }
 
 amatrix_mlx_native_available <- function() {
-  env <- Sys.getenv("AMATRIX_MLX_PROBE_GPU", unset = "")
-  if (identical(env, "0")) {
-    return(FALSE)
-  }
-  if (!nzchar(env)) {
-    # First probe of the session: run it in a disposable child process via
-    # the core registry helper so a Metal-init crash degrades to CPU
-    # instead of aborting this session. On success the helper exports
-    # AMATRIX_MLX_PROBE_GPU=1, so this branch runs at most once.
-    contained <- tryCatch({
-      core <- asNamespace("amatrix")
-      core$.amatrix_contained_gpu_probe(
-        "mlx",
-        core$.amatrix_optional_backend_specs()[["mlx"]]
-      )
-    }, error = function(e) TRUE)
-    if (!isTRUE(contained)) {
-      return(FALSE)
-    }
-  }
-  .Call("amatrix_mlx_native_available_bridge")
+  ready <- .Call(amatrix_mlx_configured_available_bridge)
+  if (!is.na(ready)) return(ready)
+  # No session decision yet. Probe in a disposable child process before
+  # creating a stream in this process. Success sets AMATRIX_MLX_PROBE_GPU.
+  contained <- tryCatch({
+    core <- asNamespace("amatrix")
+    core$.amatrix_contained_gpu_probe(
+      "mlx",
+      core$.amatrix_optional_backend_specs()[["mlx"]]
+    )
+  }, error = function(e) FALSE)
+  if (!isTRUE(contained)) return(FALSE)
+  .Call(amatrix_mlx_native_available_bridge)
 }
 
 # Explicitly activate the Metal GPU probe for the current session,
@@ -66,12 +58,27 @@ amatrix_mlx_enable_gpu_probe <- function() {
 }
 
 amatrix_mlx_is_available <- function() {
-  isTRUE(getOption("amatrix.mlx.available", FALSE)) || isTRUE(amatrix_mlx_native_available())
+  forced <- getOption("amatrix.mlx.available")
+  if (!is.null(forced) && isTRUE(forced)) return(TRUE)
+  # The native probe already returns one non-missing logical. Check it on
+  # each call so disabling GPU access affects existing backend objects too.
+  amatrix_mlx_native_available()
+}
+
+# Positive evidence for automatic selection by the core package. This
+# query never starts discovery. An undecided probe, an unloaded package
+# or an override goes through the normal availability method.
+.amatrix_mlx_fast_ready <- function() {
+  if (!.amatrix_mlx_session$active) return(NA)
+  .Call(amatrix_mlx_configured_available_bridge)
 }
 
 amatrix_mlx_bridge_info <- function() {
   info <- .Call("amatrix_mlx_bridge_info_bridge")
-  info$available <- amatrix_mlx_is_available()
+  # The engine describes the build. A linked mlx-c library alone does
+  # not establish that this process can actually create a device stream.
+  info$native <- isTRUE(info$native) && isTRUE(amatrix_mlx_native_available())
+  info$available <- isTRUE(getOption("amatrix.mlx.available", FALSE)) || info$native
   info$capabilities <- amatrix_mlx_capabilities()
   info
 }
@@ -180,13 +187,14 @@ amatrix_mlx_spmm <- function(x_sp, y, trans_lhs = FALSE) {
         PACKAGE = "amatrix.mlx")
 }
 
-amatrix_mlx_spmm_resident_key <- function(sp_key, y_key, out_key, trans_lhs = FALSE) {
+amatrix_mlx_spmm_resident_key <- function(sp_key, y_key, out_key, trans_lhs = FALSE, defer = FALSE) {
   .Call(
-    "amatrix_mlx_spmm_resident_key_bridge",
+    "amatrix_mlx_spmm_resident_key_opts_bridge",
     as.character(sp_key),
     as.character(y_key),
     as.character(out_key),
     as.logical(trans_lhs),
+    as.logical(defer),
     PACKAGE = "amatrix.mlx"
   )
 }
@@ -206,12 +214,18 @@ amatrix_mlx_ewise <- function(lhs, rhs = NULL, op) {
   .Call("amatrix_mlx_ewise_bridge", lhs_mat, rhs_mat, op)
 }
 
-amatrix_mlx_axis_sums <- function(x, axis) {
+amatrix_mlx_axis_sums <- function(x, axis, na.rm = FALSE) {
   x_mat <- as.matrix(x)
   if (!is.double(x_mat)) {
     storage.mode(x_mat) <- "double"
   }
-  .Call("amatrix_mlx_sum_axis_bridge", x_mat, as.integer(axis))
+  out <- .Call(amatrix_mlx_sum_axis_bridge, x_mat, as.integer(axis), na.rm)
+  # Cold input is still on the host. Resolve only ambiguous float results.
+  if (!isTRUE(na.rm) && anyNA(out))
+    return(if (axis == 1L) base::rowSums(x_mat, na.rm) else base::colSums(x_mat, na.rm))
+  labels <- dimnames(x_mat)[[2L - axis]]
+  if (!is.null(labels)) names(out) <- labels
+  out
 }
 
 .amatrix_mlx_qr_rank_from_r <- function(r_mat) {
@@ -716,6 +730,9 @@ amatrix_mlx_resident_has <- function(key) {
 }
 
 amatrix_mlx_resident_store <- function(key, x) {
+  if (isS4(x) && identical(class(x)[[1L]], "dgeMatrix")) {
+    return(invisible(.Call("amatrix_mlx_resident_store_bridge", as.character(key), x)))
+  }
   x_mat <- as.matrix(x)
   if (!is.double(x_mat)) {
     storage.mode(x_mat) <- "double"
@@ -736,8 +753,7 @@ amatrix_mlx_transpose_resident <- function(x_key, out_key) {
 }
 
 amatrix_mlx_matmul_resident <- function(x_key, y_key, out_key, defer = FALSE) {
-  val <- .Call("amatrix_mlx_matmul_resident_bridge", as.character(x_key), as.character(y_key), as.character(out_key))
-  if (defer) NULL else val
+  .Call("amatrix_mlx_matmul_resident_bridge", as.character(x_key), as.character(y_key), as.character(out_key), defer)
 }
 
 amatrix_mlx_matmul_resident_host <- function(x_key, y) {
@@ -750,14 +766,12 @@ amatrix_mlx_matmul_resident_host <- function(x_key, y) {
 
 amatrix_mlx_crossprod_resident <- function(x_key, y_key = NULL, out_key, defer = FALSE) {
   rhs_key <- if (is.null(y_key)) NULL else as.character(y_key)
-  val <- .Call("amatrix_mlx_crossprod_resident_bridge", as.character(x_key), rhs_key, as.character(out_key))
-  if (defer) NULL else val
+  .Call("amatrix_mlx_crossprod_resident_bridge", as.character(x_key), rhs_key, as.character(out_key), defer)
 }
 
 amatrix_mlx_tcrossprod_resident <- function(x_key, y_key = NULL, out_key, defer = FALSE) {
   rhs_key <- if (is.null(y_key)) NULL else as.character(y_key)
-  val <- .Call("amatrix_mlx_tcrossprod_resident_bridge", as.character(x_key), rhs_key, as.character(out_key))
-  if (defer) NULL else val
+  .Call("amatrix_mlx_tcrossprod_resident_bridge", as.character(x_key), rhs_key, as.character(out_key), defer)
 }
 
 amatrix_mlx_qr_Q_resident <- function(x_key, q_out_key) {
@@ -810,59 +824,57 @@ amatrix_mlx_svd <- function(x, nu, nv) {
 }
 
 amatrix_mlx_rowSums_resident <- function(x_key, na.rm = FALSE, dims = 1L) {
-  x_host <- amatrix_mlx_resident_materialize(x_key)
-  if (isTRUE(na.rm) || !identical(dims, 1L)) {
-    return(base::rowSums(x_host, na.rm = na.rm, dims = dims))
+  if (!identical(dims, 1L) && !identical(dims, 1)) {
+    return(base::rowSums(amatrix_mlx_resident_materialize(x_key), na.rm = na.rm, dims = dims))
   }
-  amatrix_mlx_axis_sums(x_host, axis = 1L)
+  .Call(amatrix_mlx_sum_axis_resident_bridge, as.character(x_key), 1L, na.rm)
 }
 
 amatrix_mlx_colSums_resident <- function(x_key, na.rm = FALSE, dims = 1L) {
-  x_host <- amatrix_mlx_resident_materialize(x_key)
-  if (isTRUE(na.rm) || !identical(dims, 1L)) {
-    return(base::colSums(x_host, na.rm = na.rm, dims = dims))
+  if (!identical(dims, 1L) && !identical(dims, 1)) {
+    return(base::colSums(amatrix_mlx_resident_materialize(x_key), na.rm = na.rm, dims = dims))
   }
-  amatrix_mlx_axis_sums(x_host, axis = 0L)
+  .Call(amatrix_mlx_sum_axis_resident_bridge, as.character(x_key), 0L, na.rm)
+}
+
+# Factoring a square system on the host and applying its inverse by GEMM
+# pays off only with many RHS columns. Ordinary solves use pivoted LAPACK.
+.amatrix_mlx_wide_solve <- function(n, p) {
+  n >= 256L && !is.na(p) && p >= max(4096, 3.5 * n)
 }
 
 amatrix_mlx_solve_resident <- function(a_key, b_key = NULL, out_key) {
-  # NOTE: resident_materialize retrieves the R matrix from the C resident store
+  amatrix_mlx_solve_host_resident(amatrix_mlx_resident_materialize(a_key), b_key, out_key)
+}
 
-  # without as.matrix() conversion.  A fully on-device solve would require a new
-  # C bridge that accepts resident keys — not yet implemented.
-  a_host <- amatrix_mlx_resident_materialize(a_key)
-  result <- if (is.null(b_key)) {
-    # Matrix inverse (small p×p): keep on CPU — result is also small.
-    base::solve(a_host)
-  } else {
-    b_host <- amatrix_mlx_resident_materialize(b_key)
-    # A x = B solve: use GPU Cholesky when mlx-c is available (vectorised over
-    # all columns of B — critical for large q in am_lm_fit / am_ridge_fit).
-    tryCatch(
-      .Call("amatrix_mlx_chol_solve_bridge", a_host, b_host,
-            PACKAGE = "amatrix.mlx"),
-      error = function(e) base::solve(a_host, b_host)
-    )
+amatrix_mlx_solve_host_resident <- function(a, b_key, out_key) {
+  if (!is.null(b_key)) {
+    rhs_dim <- .Call("amatrix_mlx_resident_dim_bridge", as.character(b_key),
+                     PACKAGE = "amatrix.mlx")
+    if (nrow(a) != rhs_dim[1]) stop("incompatible right hand side", call. = FALSE)
+    if (.amatrix_mlx_wide_solve(nrow(a), rhs_dim[2])) {
+      # The bridge factors the original double coefficients with pivoting.
+      # Rejected systems fall through to the caller's double host solve.
+      done <- FALSE
+      on.exit(if (!done) amatrix_mlx_resident_drop(out_key), add = TRUE)
+      value <- .Call("amatrix_mlx_wide_solve_bridge", a, as.character(b_key),
+                     as.character(out_key), PACKAGE = "amatrix.mlx")
+      done <- TRUE
+      return(value)
+    }
   }
-  amatrix_mlx_resident_store(out_key, result)
-  result
+  a <- as.matrix(a)
+  value <- if (is.null(b_key)) base::solve(a) else
+    base::solve(a, amatrix_mlx_resident_materialize(b_key))
+  amatrix_mlx_resident_store(out_key, value)
+  value
 }
 
 amatrix_mlx_chol_resident <- function(x_key, out_key) {
-  x_host <- amatrix_mlx_resident_materialize(x_key)
-  result <- tryCatch(
-    {
-      storage.mode(x_host) <- "double"
-      R <- .Call("amatrix_mlx_chol_factor_bridge", x_host, PACKAGE = "amatrix.mlx")
-      # MLX does not zero the non-triangular half; enforce upper triangular
-      # convention to match base::chol and satisfy the amChol validator.
-      R[lower.tri(R)] <- 0
-      R
-    },
-    error = function(e) base::chol(x_host)
-  )
-  amatrix_mlx_resident_store(out_key, result)
-  result
+  x <- amatrix_mlx_resident_materialize(x_key)
+  value <- .Call("amatrix_mlx_chol_factor_bridge", x, PACKAGE = "amatrix.mlx")
+  amatrix_mlx_resident_store(out_key, value)
+  value
 }
 
 # GPU-accelerated triangular solve for am_chol_solve: two trsm calls on the
@@ -914,44 +926,34 @@ amatrix_mlx_argreduce <- function(x_key, axis, is_max) {
 
 amatrix_mlx_broadcast_ewise_resident <- function(lhs_key, v, margin, op, out_key,
                                                   defer = FALSE) {
-  val <- .Call("amatrix_mlx_broadcast_ewise_resident_bridge",
-               as.character(lhs_key), as.double(v), as.integer(margin),
-               as.character(op), as.character(out_key),
-               PACKAGE = "amatrix.mlx")
-  if (defer) NULL else val
+  .Call(amatrix_mlx_broadcast_ewise_resident_bridge,
+        as.character(lhs_key), as.double(v), as.integer(margin),
+        as.character(op), as.character(out_key), defer)
 }
 
 amatrix_mlx_rowSums_resident_key <- function(x_key, out_key, na.rm = FALSE, dims = 1L) {
-  .Call("amatrix_mlx_sum_axis_resident_key_bridge",
-        as.character(x_key), 1L, as.character(out_key),
-        PACKAGE = "amatrix.mlx")
+  if (!identical(dims, 1L) && !identical(dims, 1)) stop("invalid 'dims'")
+  .Call(amatrix_mlx_sum_axis_resident_key_bridge,
+        as.character(x_key), 1L, as.character(out_key), na.rm)
   invisible(NULL)
 }
 
 amatrix_mlx_colSums_resident_key <- function(x_key, out_key, na.rm = FALSE, dims = 1L) {
-  .Call("amatrix_mlx_sum_axis_resident_key_bridge",
-        as.character(x_key), 0L, as.character(out_key),
-        PACKAGE = "amatrix.mlx")
+  if (!identical(dims, 1L) && !identical(dims, 1)) stop("invalid 'dims'")
+  .Call(amatrix_mlx_sum_axis_resident_key_bridge,
+        as.character(x_key), 0L, as.character(out_key), na.rm)
   invisible(NULL)
 }
 
 amatrix_mlx_broadcast_ewise_resident_inplace <- function(lhs_key, v, margin, op) {
-  # Host-vector variant: upload v to a temp resident key, sweep in-place, drop temp
-  tmp_key <- sprintf("sink:tmp:%d", sample.int(1e6L, 1L))
-  amatrix_mlx_resident_store(tmp_key, matrix(v, nrow = length(v), ncol = 1L))
-  on.exit(try(amatrix_mlx_resident_drop(tmp_key), silent = TRUE), add = TRUE)
-  .Call("amatrix_mlx_broadcast_ewise_resident_inplace_key_bridge",
-        as.character(lhs_key), as.character(tmp_key),
-        as.integer(margin), as.character(op),
-        PACKAGE = "amatrix.mlx")
+  amatrix_mlx_broadcast_ewise_resident(lhs_key, v, margin, op, lhs_key, defer = TRUE)
   invisible(NULL)
 }
 
 amatrix_mlx_broadcast_ewise_resident_inplace_key <- function(lhs_key, v_key, margin, op) {
-  .Call("amatrix_mlx_broadcast_ewise_resident_inplace_key_bridge",
+  .Call(amatrix_mlx_broadcast_ewise_resident_inplace_key_bridge,
         as.character(lhs_key), as.character(v_key),
-        as.integer(margin), as.character(op),
-        PACKAGE = "amatrix.mlx")
+        as.integer(margin), as.character(op))
   invisible(NULL)
 }
 
@@ -965,21 +967,25 @@ amatrix_mlx_ewise_resident <- function(lhs_key, rhs, op, out_key, defer = FALSE)
     stop("rhs must be NULL, a resident key, or a numeric scalar")
   }
 
-  val <- .Call("amatrix_mlx_ewise_resident_bridge", as.character(lhs_key), rhs_arg, as.character(op), as.character(out_key))
-  if (defer) NULL else val
+  .Call("amatrix_mlx_ewise_resident_bridge", as.character(lhs_key), rhs_arg, as.character(op), as.character(out_key), defer)
 }
 
 .amatrix_mlx_product_thresholds <- function() {
+  # Match MLX_PARALLEL_COPY and copy_parts() in the native bridge.
+  parallel_upload <- startsWith(R.version$platform, "aarch64-apple-darwin") &&
+    is.na(Sys.getenv("_R_CHECK_LIMIT_CORES_", unset = NA_character_))
+  gram_min_dim <- if (parallel_upload) 1152L else 1408L
   list(
+    parallel_upload = parallel_upload,
     matmul_min_dim = getOption("amatrix.mlx.matmul_min_dim", 512L),
-    crossprod_min_dim = getOption("amatrix.mlx.crossprod_min_dim", 2048L),
-    tcrossprod_min_dim = getOption("amatrix.mlx.tcrossprod_min_dim", 2048L),
+    crossprod_min_dim = getOption("amatrix.mlx.crossprod_min_dim", gram_min_dim),
+    tcrossprod_min_dim = getOption("amatrix.mlx.tcrossprod_min_dim", gram_min_dim),
     qr_min_dim = getOption("amatrix.mlx.qr_min_dim", 256L),
     svd_min_dim = getOption("amatrix.mlx.svd_min_dim", 512L),
     rsvd_min_dim = getOption("amatrix.mlx.rsvd_min_dim", 512L),
     covariance_min_dim = getOption("amatrix.mlx.covariance_min_dim", 512L),
     chol_min_dim = getOption("amatrix.mlx.chol_min_dim", 512L),
-    solve_min_dim = getOption("amatrix.mlx.solve_min_dim", 512L),
+    solve_min_dim = getOption("amatrix.mlx.solve_min_dim", 256L),
     sinkhorn_min_dim = getOption("amatrix.mlx.sinkhorn_min_dim", 512L),
     ewise_min_dim = getOption("amatrix.mlx.ewise_min_dim", 512L)
   )
@@ -1121,7 +1127,9 @@ amatrix_mlx_backend <- function() {
   features <- amatrix_mlx_features()
   precision_modes <- amatrix_mlx_precision_modes()
   thresholds <- .amatrix_mlx_product_thresholds()
-  list(
+  sparse_min_nnz <- c(amatrix.mlx.spmv_min_nnz = Inf,
+                      amatrix.mlx.spmm_min_nnz = Inf)
+  backend <- list(
     capabilities = function() {
       capabilities
     },
@@ -1140,12 +1148,9 @@ amatrix_mlx_backend <- function() {
         if (!(op %in% c("matmul", "crossprod", "tcrossprod"))) return(FALSE)
         if (op %in% c("crossprod", "tcrossprod") && is.null(y)) return(FALSE)
         nnz <- length(x@x)
-        rhs_width <- .amatrix_mlx_rhs_width(y)
-        min_nnz <- if (!is.na(rhs_width) && rhs_width <= 1L) {
-          getOption("amatrix.mlx.spmv_min_nnz", Inf)
-        } else {
-          getOption("amatrix.mlx.spmm_min_nnz", Inf)
-        }
+        rhs_width <- .amatrix_mlx_rhs_width(y, op)
+        idx <- if (!is.na(rhs_width) && rhs_width <= 1L) 1L else 2L
+        min_nnz <- getOption(names(sparse_min_nnz)[idx], sparse_min_nnz[[idx]])
         return(nnz >= min_nnz)
       }
 
@@ -1206,7 +1211,10 @@ amatrix_mlx_backend <- function() {
       }
 
       if (identical(op, "solve")) {
-        return(.amatrix_mlx_meets_threshold(x, thresholds$solve_min_dim))
+        return((inherits(y, "dgeMatrix") || (is.matrix(y) && is.numeric(y))) &&
+               ncol(x) == nrow(x) && nrow(y) == nrow(x) &&
+               .amatrix_mlx_meets_threshold(x, thresholds$solve_min_dim) &&
+               .amatrix_mlx_wide_solve(nrow(x), .amatrix_mlx_rhs_width(y)))
       }
 
       if (op %in% c("rowSums", "colSums")) {
@@ -1268,16 +1276,16 @@ amatrix_mlx_backend <- function() {
     colargmax_resident = function(x_key) amatrix_mlx_argreduce(x_key, 0L, TRUE),
     colargmin_resident = function(x_key) amatrix_mlx_argreduce(x_key, 0L, FALSE),
     rowSums = function(x, na.rm = FALSE, dims = 1L) {
-      if (isTRUE(na.rm) || !identical(dims, 1L)) {
+      if (!identical(dims, 1L) && !identical(dims, 1)) {
         return(cpu$rowSums(x, na.rm = na.rm, dims = dims))
       }
-      amatrix_mlx_axis_sums(x, axis = 1L)
+      amatrix_mlx_axis_sums(x, axis = 1L, na.rm = na.rm)
     },
     colSums = function(x, na.rm = FALSE, dims = 1L) {
-      if (isTRUE(na.rm) || !identical(dims, 1L)) {
+      if (!identical(dims, 1L) && !identical(dims, 1)) {
         return(cpu$colSums(x, na.rm = na.rm, dims = dims))
       }
-      amatrix_mlx_axis_sums(x, axis = 0L)
+      amatrix_mlx_axis_sums(x, axis = 0L, na.rm = na.rm)
     },
     qr = function(x, ...) {
       amatrix_mlx_qr(x)
@@ -1293,6 +1301,13 @@ amatrix_mlx_backend <- function() {
     },
     resident_materialize = function(key) {
       amatrix_mlx_resident_materialize(key)
+    },
+    reusable_view = function(x) {
+      inherits(x, c("dgeMatrix", "adgeMatrix")) &&
+        .Call("amatrix_mlx_reusable_view_bridge", x@x, x@Dim, PACKAGE = "amatrix.mlx")
+    },
+    resident_view = function(key, dim) {
+      .Call("amatrix_mlx_resident_view_bridge", as.character(key), as.integer(dim))
     },
     transpose_resident = function(x_key, out_key) {
       amatrix_mlx_transpose_resident(x_key, out_key)
@@ -1312,17 +1327,28 @@ amatrix_mlx_backend <- function() {
     ewise_resident = function(lhs_key, rhs, op, out_key, defer = FALSE) {
       amatrix_mlx_ewise_resident(lhs_key, rhs, op, out_key, defer = defer)
     },
+    ewise_resident_left = function(key, scalar, op, out_key, defer = FALSE) {
+      amatrix_mlx_ewise_resident(key, scalar, paste0("r", op), out_key, defer = defer)
+    },
     rowSums_resident = function(x_key, na.rm = FALSE, dims = 1L) {
       amatrix_mlx_rowSums_resident(x_key, na.rm = na.rm, dims = dims)
     },
     colSums_resident = function(x_key, na.rm = FALSE, dims = 1L) {
       amatrix_mlx_colSums_resident(x_key, na.rm = na.rm, dims = dims)
     },
+    mean_omit_resident = function(x_key, margin, empty) {
+      .Call(amatrix_mlx_mean_omit_resident_bridge, as.character(x_key),
+            2L - margin, empty)
+    },
+    sinkhorn_steps = function(key, count, eps) {
+      .Call("amatrix_mlx_sinkhorn_steps_bridge", as.character(key), as.integer(count),
+            as.double(eps), PACKAGE = "amatrix.mlx")
+    },
     rowSums_resident_key = function(x_key, out_key, na.rm = FALSE, dims = 1L) {
-      amatrix_mlx_rowSums_resident_key(x_key, out_key)
+      amatrix_mlx_rowSums_resident_key(x_key, out_key, na.rm, dims)
     },
     colSums_resident_key = function(x_key, out_key, na.rm = FALSE, dims = 1L) {
-      amatrix_mlx_colSums_resident_key(x_key, out_key)
+      amatrix_mlx_colSums_resident_key(x_key, out_key, na.rm, dims)
     },
     broadcast_ewise_resident_inplace = function(lhs_key, v, margin, op) {
       amatrix_mlx_broadcast_ewise_resident_inplace(lhs_key, v, margin, op)
@@ -1331,12 +1357,14 @@ amatrix_mlx_backend <- function() {
       amatrix_mlx_broadcast_ewise_resident_inplace_key(lhs_key, v_key, margin, op)
     },
     broadcast_ewise_resident_key = function(lhs_key, v_key, margin, op, out_key, defer = FALSE) {
-      amatrix_mlx_broadcast_ewise_resident_inplace_key(lhs_key, v_key, margin, op)
-      invisible(NULL)
+      .Call(amatrix_mlx_broadcast_ewise_resident_bridge,
+            as.character(lhs_key), as.character(v_key), as.integer(margin),
+            as.character(op), as.character(out_key), defer)
     },
     solve_resident = function(a_key, b_key = NULL, out_key) {
       amatrix_mlx_solve_resident(a_key, b_key = b_key, out_key = out_key)
     },
+    solve_host_resident = amatrix_mlx_solve_host_resident,
     chol_resident = function(x_key, out_key) {
       amatrix_mlx_chol_resident(x_key, out_key = out_key)
     },
@@ -1392,9 +1420,51 @@ amatrix_mlx_backend <- function() {
             PACKAGE = "amatrix.mlx")
     },
     spmm_resident_key = function(sp_key, y_key, out_key, trans_lhs = FALSE, defer = FALSE) {
-      amatrix_mlx_spmm_resident_key(sp_key, y_key, out_key, trans_lhs = trans_lhs)
+      amatrix_mlx_spmm_resident_key(sp_key, y_key, out_key, trans_lhs = trans_lhs, defer = defer)
     }
   )
+  # Publish the same lower bounds used by supports. A positive match
+  # still requires full planning, including availability and calibration.
+  attr(backend$supports, "amatrix.dense_min_dim") <- list(
+    override = quote(amatrix.mlx.available),
+    matmul = thresholds$matmul_min_dim,
+    crossprod = thresholds$crossprod_min_dim,
+    tcrossprod = thresholds$tcrossprod_min_dim,
+    ewise = thresholds$ewise_min_dim,
+    rowSums = thresholds$ewise_min_dim, colSums = thresholds$ewise_min_dim,
+    solve = thresholds$solve_min_dim, solve_rhs = 4096L
+  )
+  # Cold sparse support is limited to binary products above these bounds.
+  attr(backend$supports, "amatrix.sparse_min_nnz") <- sparse_min_nnz
+  attr(backend$supports, "amatrix.mlx.managed_upload") <- TRUE
+  attr(backend$supports, "amatrix.mlx.parallel_upload") <- thresholds$parallel_upload
+  # A replaced availability or precision function invalidates this hint.
+  attr(backend, "amatrix.fast_probe") <- list(
+    available = backend$available, precision_modes = backend$precision_modes,
+    ready = .amatrix_mlx_fast_ready, override = quote(amatrix.mlx.available),
+    session = .amatrix_mlx_session
+  )
+  # A warm coefficient matrix alone does not justify solving a narrow
+  # system through float32. Other resident methods retain their own rules.
+  backend$supports_resident <- function(op, x, y = NULL) {
+    !identical(op, "solve") || backend$supports(op, x, y)
+  }
+  # An eager host copy needs no transfer. Below this size GPU launch and
+  # vector readback cost more than a native pass on Apple Silicon. Leave
+  # device-only inputs, explicit policies and live overrides alone.
+  attr(backend$supports_resident, "amatrix.cached_margin_max") <- 4096^2
+  attr(backend, "amatrix.shared_margin") <- list(
+    methods = backend[c("supports_resident", "resident_has", "resident_store",
+                        "resident_drop", "rowSums_resident", "colSums_resident",
+                        "mean_omit_resident")],
+    reduce = function(key, kind, remove, empty) {
+      .Call(amatrix_mlx_shared_margin_bridge, key, kind, remove, empty, FALSE)
+    },
+    reduce_matrix = function(key, kind, remove, empty) {
+      .Call(amatrix_mlx_shared_margin_bridge, key, kind, remove, empty, TRUE)
+    }
+  )
+  backend
 }
 
 amatrix_mlx_register <- function(overwrite = TRUE) {

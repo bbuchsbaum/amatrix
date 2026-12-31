@@ -2,6 +2,38 @@ test_that("mlx backend registers with amatrix", {
   expect_true("mlx" %in% amatrix::amatrix_backend_names())
 })
 
+test_that("configured availability checks honor the current probe flag", {
+  old <- Sys.getenv("AMATRIX_MLX_PROBE_GPU", unset = NA_character_)
+  opts <- options(amatrix.mlx.available = NULL)
+  on.exit({
+    options(opts)
+    if (is.na(old)) Sys.unsetenv("AMATRIX_MLX_PROBE_GPU") else
+      Sys.setenv(AMATRIX_MLX_PROBE_GPU = old)
+  }, add = TRUE)
+  Sys.unsetenv("AMATRIX_MLX_PROBE_GPU")
+  backend <- amatrix_mlx_backend()
+  probe <- attr(backend, "amatrix.fast_probe")
+  expect_identical(probe$available, backend$available)
+  expect_identical(probe$precision_modes, backend$precision_modes)
+  expect_identical(probe$session$ready, probe$ready)
+  prepared <- function() eval(probe$session$probe, probe$session)
+  expect_identical(prepared(), NA)
+  expect_identical(probe$ready(), NA)
+  expect_identical(.Call(amatrix_mlx_configured_available_bridge), NA)
+  Sys.setenv(AMATRIX_MLX_PROBE_GPU = "0")
+  expect_identical(prepared(), FALSE)
+  expect_false(probe$ready())
+  expect_identical(.Call(amatrix_mlx_configured_available_bridge), FALSE)
+  expect_false(amatrix_mlx_native_available())
+  expect_false(amatrix_mlx_is_available())
+  options(amatrix.mlx.available = TRUE)
+  expect_true(amatrix_mlx_is_available())
+  expect_false(amatrix_mlx_native_available())
+  Sys.setenv(AMATRIX_MLX_PROBE_GPU = "")
+  expect_identical(prepared(), NA)
+  expect_identical(.Call(amatrix_mlx_configured_available_bridge), NA)
+})
+
 test_that("mlx backend advertises dense-first capabilities", {
   backend <- amatrix_mlx_backend()
 
@@ -137,6 +169,23 @@ test_that("mlx qr cache signature distinguishes helper strategies", {
   expect_identical(native, "mlx:native")
   expect_identical(compact_bridge, "mlx:compact:bridge")
   expect_identical(compact_tsqr, "mlx:compact:tsqr:64")
+})
+
+test_that("only wide dense systems qualify for automatic MLX solve", {
+  opts <- options(amatrix.mlx.available = NULL, amatrix.mlx.solve_min_dim = NULL)
+  on.exit(options(opts), add = TRUE)
+  backend <- amatrix_mlx_backend()
+  x <- amatrix::adgeMatrix(diag(256L), preferred_backend = "mlx", precision = "fast")
+  y <- matrix(0, 256L, 4096L)
+  expect_true(backend$supports("solve", x, y))
+  expect_false(backend$supports("solve", x, y[, -1L]))
+  expect_false(backend$supports("solve", x, y[-1L, ]))
+  expect_false(backend$supports("solve", x, NULL))
+  expect_false(backend$supports_resident("solve", x, y[, 1L]))
+  expect_false(amatrix.mlx:::.amatrix_mlx_wide_solve(2048L, 4096L))
+  expect_true(amatrix.mlx:::.amatrix_mlx_wide_solve(2048L, 7168L))
+  options(amatrix.mlx.solve_min_dim = 512L)
+  expect_false(amatrix_mlx_backend()$supports("solve", x, y))
 })
 
 test_that("mlx availability can be enabled for routing tests", {

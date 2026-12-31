@@ -149,6 +149,31 @@ test_that("contained gpu probe passes a healthy child and exports the probe env"
   expect_identical(Sys.getenv("AMATRIX_TEST_FAKE_PROBE_GPU"), "1")
 })
 
+test_that("a cached probe verdict is exported again after its flag is cleared", {
+  withr::local_envvar(AMATRIX_TEST_FAKE_PROBE_GPU = NA_character_)
+  cache <- amatrix:::.amatrix_contained_probe_cache
+  on.exit(rm(list = intersect("fakecached", ls(cache)), envir = cache), add = TRUE)
+  spec <- list(
+    package = "amatrix.fake",
+    probe_env = "AMATRIX_TEST_FAKE_PROBE_GPU",
+    available_bridge = "none",
+    probe_expr = "stop('a cached verdict must not start another probe')"
+  )
+  flag <- function() Sys.getenv("AMATRIX_TEST_FAKE_PROBE_GPU", unset = NA)
+
+  for (verdict in c(TRUE, FALSE)) {
+    assign("fakecached", verdict, envir = cache)
+    Sys.unsetenv("AMATRIX_TEST_FAKE_PROBE_GPU")
+    expect_identical(amatrix:::.amatrix_contained_gpu_probe("fakecached", spec), verdict)
+    expect_identical(flag(), if (verdict) "1" else "0")
+    # An explicit choice made after the probe is left alone.
+    other <- if (verdict) "0" else "1"
+    Sys.setenv(AMATRIX_TEST_FAKE_PROBE_GPU = other)
+    expect_identical(amatrix:::.amatrix_contained_gpu_probe("fakecached", spec), verdict)
+    expect_identical(flag(), other)
+  }
+})
+
 test_that("mlx startup policy allows probe in -e context", {
   skip_on_cran()
   skip_if_not_installed("pkgload")
@@ -156,7 +181,10 @@ test_that("mlx startup policy allows probe in -e context", {
   skip_if(is.null(repo_dir),
           "source tree not reachable (installed-pkg context)")
 
+  # As in the file-entry test, start from the default policy even when
+  # the parent opted out or its contained probe disabled MLX.
   lines <- c(
+    "Sys.unsetenv('AMATRIX_MLX_PROBE_GPU')",
     sprintf("pkgload::load_all(%s, quiet = TRUE)", shQuote(repo_dir)),
     "policy <- amatrix:::.amatrix_optional_backend_probe_policy('mlx')",
     "cat('allowed=', policy$allowed, '\\n', sep='')"

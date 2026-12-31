@@ -46,3 +46,34 @@ test_that("backend_for short-circuits live resident backends", {
     }
   )
 })
+
+test_that("cold execution only probes drivers through the chosen candidate", {
+  probes <- new.env(parent = emptyenv())
+  first <- make_recording_backend(probes, supported_ops = "matmul")
+  later <- make_recording_backend(new.env(), supported_ops = "matmul")
+  first$available <- function() probes$ready
+  later$available <- function() {
+    probes$later <- probes$later + 1L
+    TRUE
+  }
+  probes$ready <- TRUE
+  probes$later <- 0L
+  withr::local_options(list(amatrix.uncalibrated_min_elements = 0))
+  with_registered_backend("cold_choice_first", first, {
+    with_registered_backend("metal", later, {
+      x <- adgeMatrix(matrix(1:4, 2), preferred_backend = "cold_choice_first", policy = "metal")
+      y <- diag(2)
+      probes$later <- 0L
+      choose <- function() amatrix:::.amatrix_backend_for(x, "matmul", y)$name
+      expect_identical(choose(), "cold_choice_first")
+      expect_identical(probes$later, 0L)
+      report <- amatrix_backend_plan(x, "matmul", y)
+      expect_identical(report$chosen, "cold_choice_first")
+      expect_identical(probes$later, 1L)
+      probes$ready <- FALSE
+      expect_identical(choose(), "metal")
+      expect_identical(probes$later, 2L)
+      expect_identical(amatrix_backend_plan(x, "matmul", y)$chosen, "metal")
+    })
+  })
+})

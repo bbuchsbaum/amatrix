@@ -19,7 +19,7 @@ local({
     "^as\\.",
     "^ncol\\.", "^nrow\\.",
     "^resident_handle$",
-    "^rh_rowSums$", "^rh_colSums$",
+    "^am_rh_rowSums$", "^am_rh_colSums$",
     "^kron_matrix$"
   )
 
@@ -40,9 +40,15 @@ local({
   }
 
   parse_namespace_exports <- function(namespace_path) {
-    lines <- readLines(namespace_path, warn = FALSE)
+    lines <- trimws(readLines(namespace_path, warn = FALSE))
     export_lines <- grep("^export\\([^)]+\\)$", lines, value = TRUE)
-    sub("^export\\(([^)]+)\\)$", "\\1", export_lines)
+    regular <- trimws(unlist(strsplit(sub("^export\\(([^)]+)\\)$", "\\1", export_lines), ",")))
+    # Include every version's Matrix helpers even if only one is installed.
+    groups <- grep('^exportPattern\\("\\^\\(.*\\)\\$"\\)$', lines, value = TRUE)
+    alternatives <- sub('^exportPattern\\("\\^\\((.*)\\)\\$"\\)$', "\\1", groups)
+    optional <- gsub("[.]", ".", unlist(strsplit(alternatives, "|", fixed = TRUE)), fixed = TRUE)
+    stopifnot(all(grepl("^[.A-Za-z0-9_]+$", optional)))
+    unique(c(regular, optional))
   }
 
   read_matrix_region <- function(doc_path) {
@@ -90,7 +96,8 @@ local({
     )
 
     row_lines <- grep("^\\|\\s*`", region, value = TRUE)
-    covered_names <- unique(unlist(lapply(row_lines, extract_backticked)))
+    cells <- sub("^\\|([^|]*)\\|.*$", "\\1", row_lines)
+    covered_names <- unique(unlist(lapply(cells, extract_backticked)))
 
     missing_rows <- setdiff(ops, covered_names)
 

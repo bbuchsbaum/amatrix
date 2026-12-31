@@ -2,7 +2,7 @@
 % Please edit documentation in R/memory-stats.R
 \name{amatrix_gc}
 \alias{amatrix_gc}
-\title{Free stale GPU residency entries and optionally flush the model cache}
+\title{Free idle CPU buffers, stale GPU residency entries and optionally the model cache}
 \usage{
 amatrix_gc(cache = FALSE)
 }
@@ -19,6 +19,8 @@ Invisibly, a list with two integer elements:
   }
 }
 \description{
+Releases idle CPU buffers and the last dense solve factorization
+without affecting live results.
 Scans the residency registry and removes entries whose backend no
 longer reports the associated device buffer as present. Such stale
 entries arise when a backend is unloaded or the device is reset

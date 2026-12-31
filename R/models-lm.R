@@ -47,23 +47,19 @@
   .amatrix_model_dense_arg(y, template = template)
 }
 
+.amatrix_all_finite <- function(x) {
+  if (is.double(x) && !is.object(x)) return(.Call(am_all_finite, x))
+  all(is.finite(x))
+}
+
 .amatrix_model_all_finite <- function(x) {
   if (inherits(x, "adgeMatrix")) {
-    if (isTRUE(x@finalizer_env$host_deferred)) {
-      return(all(is.finite(as.matrix(amatrix_materialize_host(x)))))
-    }
-    return(all(is.finite(x@x)))
+    if (.amatrix_host_slot_stale(x)) x <- amatrix_materialize_host(x)
+    return(.amatrix_all_finite(x@x))
   }
-
-  if (inherits(x, "adgCMatrix")) {
-    return(all(is.finite(x@x)))
-  }
-
-  if (inherits(x, "aMatrix")) {
-    return(all(is.finite(as.matrix(amatrix_materialize_host(x)))))
-  }
-
-  all(is.finite(as.matrix(x)))
+  if (inherits(x, "adgCMatrix")) return(.amatrix_all_finite(x@x))
+  if (inherits(x, "aMatrix")) x <- amatrix_materialize_host(x)
+  .amatrix_all_finite(as.matrix(x))
 }
 
 .amatrix_validate_model_finite <- function(x, arg_name) {
@@ -168,8 +164,8 @@
   }
 
   fenv <- X_arg@finalizer_env
-  if (isTRUE(fenv$host_deferred)) {
-    if (!is.null(fenv$host_x)) {
+  if (.amatrix_host_slot_stale(X_arg)) {
+    if (!isTRUE(fenv$cache_state$modified) && !is.null(fenv$host_x)) {
       return(as.matrix(fenv$host_x)[, 1L, drop = TRUE])
     }
   } else {
@@ -229,7 +225,7 @@
   backend <- X_arg@preferred_backend
   dims <- dim(X_arg)
 
-  if (identical(backend, "mlx") && requireNamespace("amatrix.mlx", quietly = TRUE)) {
+  if (identical(backend, "mlx") && .amatrix_backend_package_usable("amatrix.mlx")) {
     sig_fun <- get("amatrix_mlx_qr_cache_signature", envir = asNamespace("amatrix.mlx"), inherits = FALSE)
     return(sig_fun(dims))
   }
@@ -270,7 +266,7 @@
     stop(errorCondition(
       sprintf(paste0(
         "%s is rank deficient (rank %d < %d columns), so the least-squares ",
-        "coefficients are not unique; remove collinear columns or use ridge_fit()"
+        "coefficients are not unique; remove collinear columns or use am_ridge_fit()"
       ), what, as.integer(rank), as.integer(p)),
       class = c("amatrix_rank_deficient", "amatrix_bad_arg"), call = NULL
     ))
@@ -318,7 +314,7 @@
     return(.amatrix_host_solve_rewrap(lhs, rhs, template = template))
   }
 
-  value <- chol_solve(chol_factor(lhs), rhs)
+  value <- am_chol_solve(am_chol_factor(lhs), rhs)
   if (inherits(value, "aMatrix")) {
     return(value)
   }
@@ -334,7 +330,7 @@
     penalty[1L, 1L] <- 0
   }
 
-  ewise(
+  am_ewise(
     "+",
     XtX,
     adgeMatrix(
@@ -350,7 +346,7 @@
 # only summarises. A cached entry is reused only when its stamp is identical,
 # so a key collision can never return a factorization of different data.
 .amatrix_lm_cache_value <- function(X_arg, cache = TRUE, need_xtx = TRUE, need_qr = FALSE, cache_key = NULL,
-                                    stamp = NULL) {
+                                    stamp = NULL, cache_owner = X_arg) {
   stopifnot(inherits(X_arg, "adgeMatrix"))
 
   cache_key <- if (is.null(cache_key)) .amatrix_lm_cache_key(X_arg) else cache_key
@@ -386,6 +382,7 @@
   }
 
   if (isTRUE(cache)) {
+    .amatrix_register_cleanup(cache_owner)
     .amatrix_lm_cache_set(cache_key, cached)
   }
 
@@ -395,12 +392,12 @@
 .amatrix_model_outputs <- function(X_arg, Y_arg, coefficients, include_fitted = TRUE, include_residuals = TRUE) {
   fitted_values <- NULL
   if (isTRUE(include_fitted) || isTRUE(include_residuals)) {
-    fitted_values <- matmul(X_arg, coefficients)
+    fitted_values <- am_matmul(X_arg, coefficients)
   }
 
   residuals <- NULL
   if (isTRUE(include_residuals)) {
-    residuals <- ewise("-", Y_arg, fitted_values)
+    residuals <- am_ewise("-", Y_arg, fitted_values)
   }
 
   list(fitted_values = fitted_values, residuals = residuals)
@@ -835,12 +832,12 @@
 #'
 #' @examples
 #' X <- matrix(rnorm(200), nrow = 40)
-#' C <- covariance(X)
+#' C <- am_covariance(X)
 #' dim(C)
 #'
-#' @seealso \code{\link{many_lm}}
+#' @seealso \code{\link{am_many_lm}}
 #' @export
-covariance <- function(X, center = TRUE, sample = TRUE, weights = NULL, block_size = NULL) {
+am_covariance <- function(X, center = TRUE, sample = TRUE, weights = NULL, block_size = NULL) {
   # Sparse path: avoid densifying large sparse matrices.
   # Formula: cov(X) = (X^TX - n * mu * mu^T) / (n-1)
   # X^TX via Matrix::crossprod (sparse BLAS, O(NNZ*p)); mu via Matrix::colMeans (O(NNZ)).
@@ -887,9 +884,8 @@ covariance <- function(X, center = TRUE, sample = TRUE, weights = NULL, block_si
   # Fused GPU path: center + XtX + scale in one MLX lazy graph.
   # Only available when weights and block_size are NULL (unweighted, non-blockwise).
   if (is.null(weights) && is.null(block_size)) {
-    bk_name <- X_arg@preferred_backend
-    bk <- tryCatch(.amatrix_get_backend(bk_name), error = function(e) NULL)
-    if (!is.null(bk) && is.function(bk[["covariance"]]) && isTRUE(bk$supports("covariance", X_arg))) {
+    bk <- .amatrix_covariance_backend(X_arg)
+    if (!is.null(bk)) {
       x_mat <- as.matrix(amatrix_materialize_host(X_arg))
       cov_mat <- bk$covariance(x_mat, center = center, denom = denom)
       return(adgeMatrix(
@@ -921,6 +917,14 @@ covariance <- function(X, center = TRUE, sample = TRUE, weights = NULL, block_si
   )
 }
 
+# The fused kernel is optional. Apply the same precision, health, policy and
+# calibration checks as a product before passing a host matrix to the driver.
+.amatrix_covariance_backend <- function(x) {
+  if (identical(x@policy, "cpu")) return(NULL)
+  backend <- .amatrix_backend_for(x, "covariance")$backend
+  if (is.function(backend[["covariance"]])) backend else NULL
+}
+
 #' Compute a correlation matrix
 #'
 #' Computes the sample correlation matrix of the columns of \code{X},
@@ -941,13 +945,13 @@ covariance <- function(X, center = TRUE, sample = TRUE, weights = NULL, block_si
 #'
 #' @examples
 #' X <- matrix(rnorm(50), nrow = 10)
-#' R <- correlation(X)
+#' R <- am_correlation(X)
 #' round(diag(as.matrix(R)), 6)
 #'
-#' @seealso \code{\link{covariance}}
+#' @seealso \code{\link{am_covariance}}
 #' @export
-correlation <- function(X, center = TRUE, weights = NULL, block_size = NULL) {
-  cov_arg <- covariance(X, center = center, sample = TRUE, weights = weights, block_size = block_size)
+am_correlation <- function(X, center = TRUE, weights = NULL, block_size = NULL) {
+  cov_arg <- am_covariance(X, center = center, sample = TRUE, weights = weights, block_size = block_size)
   cov_host <- as.matrix(amatrix_materialize_host(cov_arg))
   sds <- sqrt(diag(cov_host))
   scale_mat <- outer(sds, sds)
@@ -1002,12 +1006,12 @@ correlation <- function(X, center = TRUE, weights = NULL, block_size = NULL) {
 #' @examples
 #' X <- matrix(rnorm(50), nrow = 10)
 #' y <- rnorm(10)
-#' fit <- lm_fit(X, y)
+#' fit <- am_lm_fit(X, y)
 #' coef(fit)
 #'
-#' @seealso \code{\link{many_lm}}, \code{\link{array_lm}}
+#' @seealso \code{\link{am_many_lm}}, \code{\link{am_array_lm}}
 #' @export
-lm_fit <- function(
+am_lm_fit <- function(
   X,
   Y,
   intercept = FALSE,
@@ -1078,12 +1082,12 @@ lm_fit <- function(
 #' @examples
 #' X <- matrix(rnorm(50), nrow = 10)
 #' y <- rnorm(10)
-#' fit <- ridge_fit(X, y, lambda = 1)
+#' fit <- am_ridge_fit(X, y, lambda = 1)
 #' coef(fit)
 #'
-#' @seealso \code{\link{ridge_path}}, \code{\link{lm_fit}}
+#' @seealso \code{\link{am_ridge_path}}, \code{\link{am_lm_fit}}
 #' @export
-ridge_fit <- function(
+am_ridge_fit <- function(
   X,
   Y,
   lambda,
@@ -1121,7 +1125,7 @@ ridge_fit <- function(
       penalize_intercept = penalize_intercept,
       has_intercept = has_intercept_col
     )
-    penalized_xtx <- ewise("+", XtX, penalty)
+    penalized_xtx <- am_ewise("+", XtX, penalty)
     coefficients <- .amatrix_spd_solve_rewrap(penalized_xtx, XtY, template = X_arg)
   }
   outputs <- .amatrix_model_outputs(
@@ -1196,12 +1200,12 @@ ridge_fit <- function(
 #' X <- matrix(rnorm(50), nrow = 10)
 #' y <- rnorm(10)
 #' w <- runif(10, 0.5, 2)
-#' fit <- wls_fit(X, y, weights = w)
+#' fit <- am_wls_fit(X, y, weights = w)
 #' coef(fit)
 #'
-#' @seealso \code{\link{lm_fit}}, \code{\link{crossprod_weighted}}
+#' @seealso \code{\link{am_lm_fit}}, \code{\link{am_crossprod_weighted}}
 #' @export
-wls_fit <- function(
+am_wls_fit <- function(
   X,
   Y,
   weights,
@@ -1229,7 +1233,8 @@ wls_fit <- function(
     )
     weighted_Y <- .amatrix_model_response_host(Y_arg) * sqrt(as.double(weights))
     cache_value <- .amatrix_lm_cache_value(weighted_X, cache = cache, need_xtx = FALSE, need_qr = TRUE,
-                                           cache_key = cache_key, stamp = as.double(weights))
+                                           cache_key = cache_key, stamp = as.double(weights),
+                                           cache_owner = X_arg)
     qr_fit <- cache_value$qr
     coefficients <- .amatrix_rewrap_like(weighted_X, .amatrix_qr_solve_value(qr_fit, b = weighted_Y))
     qr_meta <- .amatrix_qr_fit_metadata(qr_fit)
@@ -1239,9 +1244,9 @@ wls_fit <- function(
       extra = cache_extra,
       object_id = X_arg@object_id
     )
-    xtx <- crossprod_weighted(X_arg, weights)
+    xtx <- am_crossprod_weighted(X_arg, weights)
     .amatrix_check_normal_equations(xtx, .amatrix_xtx_rank(xtx), what = "The weighted design")
-    xty <- xty_weighted(X_arg, weights, Y_arg)
+    xty <- am_xty_weighted(X_arg, weights, Y_arg)
     coefficients <- .amatrix_spd_solve_rewrap(xtx, xty, template = X_arg)
     cache_value <- list(rank = .amatrix_xtx_rank(xtx), cache_key = cache_key,
                         cache_reused = FALSE)
@@ -1343,12 +1348,12 @@ wls_fit <- function(
 #' @examples
 #' X <- matrix(rnorm(100), nrow = 20)
 #' Y <- matrix(rnorm(60), nrow = 20)
-#' fit <- many_lm(X, Y, method = "qr")
+#' fit <- am_many_lm(X, Y, method = "qr")
 #' dim(coef(fit))
 #'
-#' @seealso \code{\link{lm_fit}}, \code{\link{array_lm}}
+#' @seealso \code{\link{am_lm_fit}}, \code{\link{am_array_lm}}
 #' @export
-many_lm <- function(
+am_many_lm <- function(
   X,
   Y,
   weights = NULL,
@@ -1379,7 +1384,7 @@ many_lm <- function(
     )
     return(.amatrix_make_many_lm_fit(core, X_arg, Y, weights = NULL, call = match.call()))
   } else {
-    fit <- wls_fit(
+    fit <- am_wls_fit(
       X,
       Y,
       weights = weights,
@@ -1423,7 +1428,7 @@ many_lm <- function(
 
 #' Fit linear models with array-shaped response
 #'
-#' Wraps \code{\link{many_lm}} to accept a response \code{Y} with more than
+#' Wraps \code{\link{am_many_lm}} to accept a response \code{Y} with more than
 #' two dimensions (e.g. a 3-D array). The trailing dimensions are collapsed
 #' into columns for fitting and optionally restored in the output.
 #'
@@ -1448,7 +1453,7 @@ many_lm <- function(
 #'   original trailing dimensions of \code{Y}.
 #'
 #' @return An object of class \code{"am_array_lm_fit"}, a named list
-#'   containing the same fields as \code{\link{many_lm}} plus:
+#'   containing the same fields as \code{\link{am_many_lm}} plus:
 #'   \describe{
 #'     \item{response_dims}{Integer vector of trailing dimensions of \code{Y}.}
 #'     \item{rss}{Array or vector of residual sums of squares.}
@@ -1458,12 +1463,12 @@ many_lm <- function(
 #' @examples
 #' X <- matrix(rnorm(50), nrow = 10)
 #' Y <- array(rnorm(10 * 3 * 4), dim = c(10, 3, 4))
-#' fit <- array_lm(X, Y)
+#' fit <- am_array_lm(X, Y)
 #' dim(fit$sigma2)
 #'
-#' @seealso \code{\link{many_lm}}, \code{\link{lm_fit}}
+#' @seealso \code{\link{am_many_lm}}, \code{\link{am_lm_fit}}
 #' @export
-array_lm <- function(
+am_array_lm <- function(
   X,
   Y,
   weights = NULL,
@@ -1475,7 +1480,7 @@ array_lm <- function(
   restore_array = TRUE
 ) {
   layout <- .amatrix_response_layout(Y)
-  fit <- many_lm(
+  fit <- am_many_lm(
     X,
     layout$y_matrix,
     weights = weights,
@@ -1577,7 +1582,7 @@ residuals.am_array_lm_fit <- function(object, ...) {
   object$residuals
 }
 
-#' @export
+#' @exportS3Method print lm_fit
 print.lm_fit <- function(x, ...) {
   cat(sprintf(
     "am_lm_fit [backend=%s|precision=%s|method=%s|rank=%d|df.residual=%d|cache=%s",
@@ -1596,7 +1601,7 @@ print.lm_fit <- function(x, ...) {
   invisible(x)
 }
 
-#' @export
+#' @exportS3Method print am_many_lm_fit
 print.am_many_lm_fit <- function(x, ...) {
   cat(sprintf(
     "am_many_lm_fit [backend=%s|precision=%s|method=%s|responses=%d|rank=%d|df.residual=%d|cache=%s",
@@ -1616,7 +1621,7 @@ print.am_many_lm_fit <- function(x, ...) {
   invisible(x)
 }
 
-#' @export
+#' @exportS3Method print wls_fit
 print.wls_fit <- function(x, ...) {
   cat(sprintf(
     "am_wls_fit [backend=%s|precision=%s|method=%s|rank=%d|df.residual=%d|cache=%s",
@@ -1635,7 +1640,7 @@ print.wls_fit <- function(x, ...) {
   invisible(x)
 }
 
-#' @export
+#' @exportS3Method print am_array_lm_fit
 print.am_array_lm_fit <- function(x, ...) {
   cat(sprintf(
     "am_array_lm_fit [backend=%s|precision=%s|method=%s|responses=%d|response_dims=%s|rank=%d|df.residual=%d|cache=%s",
@@ -1671,7 +1676,7 @@ residuals.ridge_fit <- function(object, ...) {
   object$residuals
 }
 
-#' @export
+#' @exportS3Method print ridge_fit
 print.ridge_fit <- function(x, ...) {
   cat(sprintf(
     "am_ridge_fit [backend=%s|precision=%s|lambda=%g|rank=%d|df.residual=%d|cache=%s]\n",

@@ -1,0 +1,303 @@
+name: Matrix compatibility
+
+on:
+  workflow_dispatch:
+    inputs:
+      all_releases:
+        description: Also build against every archived Matrix release since 1.5-0
+        type: boolean
+        default: false
+      timings:
+        description: Compare CPU performance with Matrix on release R
+        type: boolean
+        default: false
+  push:
+    paths:
+      - '.github/workflows/matrix-compatibility.yaml'
+      - '.github/workflows/macos-r-packages.sh'
+      - '.github/workflows/matrix-r-version.sh'
+      - 'tools/check-matrix-compatibility.R'
+      - 'tools/check-matrix-reductions.R'
+      - 'tools/check-matrix-runtime.R'
+      - 'tools/benchmark-matrix-core.R'
+      - 'tools/benchmark-matrix-short-products.R'
+      - 'tools/benchmark-matrix-margins.R'
+      - 'tools/benchmark-matrix-setup.R'
+      - 'tools/benchmark-matrix-scalars.R'
+      - 'tools/benchmark-matrix-arithmetic.R'
+      - 'tools/benchmark-matrix-transpose.R'
+      - 'tools/benchmark-matrix-factors.R'
+      - 'tools/benchmark-matrix-decompositions.R'
+      - 'tools/benchmark-matrix-mixed.R'
+      - 'tools/benchmark-matrix-vectors.R'
+      - 'tools/summarize-matrix-core.R'
+      - 'tools/summarize-matrix-setup.R'
+      - 'tools/matrix-client/**'
+      - 'R/**'
+      - 'src/**'
+      - 'DESCRIPTION'
+      - 'NAMESPACE'
+  pull_request:
+    branches: [main, master]
+
+permissions:
+  contents: read
+
+jobs:
+  versions:
+    runs-on: ubuntu-latest
+    outputs:
+      pairs: ${{ steps.select.outputs.pairs }}
+    steps:
+      - name: Select R and Matrix versions
+        id: select
+        shell: bash
+        env:
+          ALL_RELEASES: ${{ inputs.all_releases || (github.event_name == 'push' && contains(github.event.head_commit.message, '[matrix-all]')) }}
+        run: |
+          # Keep the common compatibility boundaries on every run. Opt in
+          # to the intervening releases when verifying a full release grid.
+          pairs=$(jq -cn '
+            [
+              {r: "4.3.3", usual: ["1.5-0", "1.5-3", "1.5-4.1", "1.6-5"],
+               extra: ["1.5-1", "1.5-4", "1.6-0", "1.6-1", "1.6-2", "1.6-3", "1.6-4"]},
+              {r: "4.3.2", usual: ["1.6-1.1"]},
+              {r: "4.4.3", usual: ["1.7-2"], extra: ["1.7-1"]},
+              {r: "4.5.1", usual: ["1.7-0", "1.7-3", "1.7-6"],
+               extra: ["1.7-4", "1.7-5", "1.7-7"]},
+              {r: "release", usual: ["current"]}
+            ] | [.[] | .r as $r |
+              (.usual + (if env.ALL_RELEASES == "true" then .extra // [] else [] end))[] |
+              {r: $r, version: .}]')
+          echo "pairs=$pairs" >> "$GITHUB_OUTPUT"
+
+  matrix-compatibility:
+    needs: versions
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    name: ${{ matrix.os }} / R ${{ matrix.pair.r }} / Matrix ${{ matrix.pair.version }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        pair: ${{ fromJSON(needs.versions.outputs.pairs) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      # Resolve the exact version independently of api.r-hub.io. That
+      # service can fail even when all requested binaries are available.
+      - name: Resolve the R build for Linux and Windows
+        if: runner.os != 'macOS'
+        shell: bash
+        env:
+          REQUESTED_R: ${{ matrix.pair.r }}
+        run: |
+          set -euo pipefail
+          if [[ "$REQUESTED_R" == release ]]; then
+            curl --proto '=https' --proto-redir '=https' -fsSL --retry 4 --retry-all-errors \
+              --connect-timeout 25 https://cran.r-project.org/bin/windows/base/
+          fi | bash .github/workflows/matrix-r-version.sh "$REQUESTED_R" >> "$GITHUB_ENV"
+      - name: Install the selected Ubuntu R build
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          source /etc/os-release
+          deb="https://cdn.posit.co/r/ubuntu-${VERSION_ID/./}/pkgs/r-${EXACT_R}_1_$(dpkg --print-architecture).deb"
+          curl --proto '=https' --proto-redir '=https' -fsSL --retry 4 --retry-all-errors \
+            --connect-timeout 25 "$deb" -o "$RUNNER_TEMP/r.deb"
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends "$RUNNER_TEMP/r.deb" gfortran
+          echo "/opt/R/$EXACT_R/bin" >> "$GITHUB_PATH"
+      - name: Install the signed Windows R build and toolchain
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          function Install-CranPackage($path, $options) {
+            $file = Join-Path $env:RUNNER_TEMP (Split-Path $path -Leaf)
+            curl.exe --proto '=https' --proto-redir '=https' -fsSL --retry 4 --retry-all-errors --connect-timeout 25 "https://cran.r-project.org/bin/windows/$path" -o $file
+            if ($LASTEXITCODE) { throw "Unable to download $path" }
+            if ((Get-AuthenticodeSignature $file).Status -ne 'Valid') { throw "Invalid signature for $path" }
+            $process = Start-Process -FilePath $file -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART $options" -PassThru -Wait
+            if ($process.ExitCode) { throw "Installation failed for $path with code $($process.ExitCode)" }
+          }
+          $r = $env:EXACT_R
+          Install-CranPackage "base/old/$r/R-$r-win.exe" '/DIR=C:\R'
+          $tools = $env:RTOOLS
+          $homeDir = "C:\rtools$tools"
+          if (!(Test-Path "$homeDir\usr\bin\make.exe")) {
+            $build = @{ '43' = '5976-5975'; '44' = '6459-6401'; '45' = '6768-6492' }[$tools]
+            Install-CranPackage "Rtools/rtools$tools/files/rtools$tools-$build.exe" "/DIR=$homeDir"
+          }
+          "RTOOLS${tools}_HOME=$homeDir" >> $env:GITHUB_ENV
+          "$homeDir\usr\bin" >> $env:GITHUB_PATH
+          "$homeDir\x86_64-w64-mingw32.static.posix\bin" >> $env:GITHUB_PATH
+          'C:\R\bin\x64' >> $env:GITHUB_PATH
+      - name: Check the selected R build and create a user library
+        if: runner.os != 'macOS'
+        shell: Rscript {0}
+        run: |
+          stopifnot(as.character(getRversion()) == Sys.getenv("EXACT_R"))
+          lib <- file.path(Sys.getenv("RUNNER_TEMP"), "R-library")
+          stopifnot(dir.create(lib))
+          cat(paste0("R_LIBS_USER=", lib, "\n"), file = Sys.getenv("GITHUB_ENV"), append = TRUE)
+      - uses: r-lib/actions/setup-r@v2
+        if: runner.os == 'macOS' && runner.arch != 'ARM64'
+        with:
+          r-version: ${{ matrix.pair.r }}
+      # The R-hub resolver can fail even when CRAN has the requested
+      # installer. Use the signed ARM64 packages directly on macOS.
+      - name: Install the selected macOS R and Fortran toolchain
+        if: runner.os == 'macOS' && runner.arch == 'ARM64'
+        shell: bash
+        env:
+          REQUESTED_R: ${{ matrix.pair.r }}
+        run: |
+          set -euo pipefail
+          fetch() {
+            curl --proto '=https' --proto-redir '=https' --fail --silent --show-error \
+              --location --retry 4 --retry-all-errors --connect-timeout 25 "$@"
+          }
+          index="$RUNNER_TEMP/cran-macos.html"
+          if [[ "$REQUESTED_R" == release ]]; then
+            fetch https://cran.r-project.org/bin/macosx/ -o "$index"
+          else
+            : > "$index"
+          fi
+          bash .github/workflows/macos-r-packages.sh "$REQUESTED_R" < "$index" > "$RUNNER_TEMP/packages"
+          while IFS= read -r url; do
+            pkg="$RUNNER_TEMP/${url##*/}"
+            fetch "$url" -o "$pkg"
+            pkgutil --check-signature "$pkg"
+            sudo installer -pkg "$pkg" -target /
+          done < "$RUNNER_TEMP/packages"
+          bin=/Library/Frameworks/R.framework/Resources/bin
+          expected=$(sed -nE '1s|.*/R-([0-9.]+)-arm64.pkg|\1|p' "$RUNNER_TEMP/packages")
+          "$bin/Rscript" --vanilla -e 'stopifnot(as.character(getRversion()) == commandArgs(TRUE)[1])' "$expected"
+          mkdir -p "$RUNNER_TEMP/R-library"
+          echo "$bin" >> "$GITHUB_PATH"
+          echo "R_LIBS_USER=$RUNNER_TEMP/R-library" >> "$GITHUB_ENV"
+      - name: Provide gettext headers for macOS source builds
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          prefix="$(brew --prefix gettext)"
+          test -f "$prefix/include/libintl.h" || brew install gettext
+          echo "CPATH=$prefix/include${CPATH:+:$CPATH}" >> "$GITHUB_ENV"
+          echo "LIBRARY_PATH=$prefix/lib${LIBRARY_PATH:+:$LIBRARY_PATH}" >> "$GITHUB_ENV"
+      - name: Select and verify Matrix
+        shell: Rscript {0}
+        env:
+          MATRIX_VERSION: ${{ matrix.pair.version }}
+        run: |
+          requested <- Sys.getenv("MATRIX_VERSION")
+          repo <- "https://cloud.r-project.org"
+          if (requested == "current") {
+            requested <- available.packages(repos = repo, type = "source")["Matrix", "Version"]
+            url <- sprintf("%s/src/contrib/Matrix_%s.tar.gz", repo, requested)
+          } else {
+            url <- sprintf("%s/src/contrib/Archive/Matrix/Matrix_%s.tar.gz", repo, requested)
+          }
+          if (Sys.getenv("MATRIX_VERSION") == "current" &&
+              .Platform$pkgType != "source" &&
+              !identical(packageDescription("Matrix")$Version, requested)) {
+            # CRAN builds Matrix with its own SuiteSparse toolchain. Prefer
+            # the binary when available on macOS and Windows.
+            install.packages("Matrix", repos = repo, type = "binary")
+          }
+          if (!identical(packageDescription("Matrix")$Version, requested)) {
+            install.packages(url, repos = NULL, type = "source")
+          }
+          stopifnot(identical(packageDescription("Matrix")$Version, requested))
+          message("Selected Matrix ", requested, " in ", find.package("Matrix"))
+      - name: Install amatrix against the selected Matrix
+        # PowerShell resolves R to Invoke-History on Windows.
+        shell: bash
+        run: R CMD INSTALL --preclean .
+      - name: Compare installed packages in clean sessions
+        run: Rscript --vanilla tools/check-matrix-compatibility.R
+      - name: Compare dense and sparse reductions with the selected Matrix
+        run: Rscript --vanilla tools/check-matrix-reductions.R
+      - name: Load the same amatrix build with R's bundled Matrix
+        run: Rscript --vanilla tools/check-matrix-runtime.R
+      # Measure only on request. The shared runners test correctness and
+      # report the timing distribution without imposing a speed threshold.
+      - name: Compare strict CPU timings on release R
+        id: time
+        if: matrix.pair.version == 'current' && (inputs.timings || (github.event_name == 'push' && contains(github.event.head_commit.message, '[matrix-bench]')))
+        shell: bash
+        env:
+          AMATRIX_BENCH_ROUNDS: 12
+        run: |
+          install_benchmark_dependencies() {
+            Rscript --vanilla -e 'if (!requireNamespace("bench", quietly = TRUE)) {
+              install.packages("bench", repos = commandArgs(TRUE)[1L], Ncpus = 2L)
+            }
+            stopifnot(requireNamespace("bench", quietly = TRUE))' "$1"
+          }
+          install_benchmark_dependencies https://cloud.r-project.org ||
+            install_benchmark_dependencies https://cran.r-project.org
+          mkdir paired
+          for mode in s4 scoped matrix; do
+            args=(--paired --tiny)
+            if [ "$mode" = scoped ]; then args+=(--scoped); fi
+            if [ "$mode" = matrix ]; then args+=(--keep-classes); fi
+            Rscript --vanilla tools/benchmark-matrix-core.R "${args[@]}" > "paired/$mode-raw.csv"
+            Rscript --vanilla tools/summarize-matrix-core.R --tiny "paired/$mode-raw.csv" > "paired/$mode.csv"
+            cat "paired/$mode.csv"
+          done
+          Rscript --vanilla tools/benchmark-matrix-setup.R > paired/setup.csv
+          Rscript --vanilla tools/benchmark-matrix-setup.R --blocks > paired/blocks.csv
+          Rscript --vanilla tools/benchmark-matrix-setup.R --single > paired/single.csv
+          Rscript --vanilla tools/benchmark-matrix-setup.R --single --literal > paired/single-literal.csv
+          Rscript --vanilla tools/summarize-matrix-setup.R --single paired/single-literal.csv
+          Rscript --vanilla tools/benchmark-matrix-setup.R --grouped > paired/grouped.csv
+          Rscript --vanilla tools/benchmark-matrix-scalars.R > paired/scalars.csv
+          Rscript --vanilla tools/summarize-matrix-setup.R --scalars paired/scalars.csv
+          for suite in single grouped blocks; do
+            Rscript --vanilla tools/summarize-matrix-setup.R "--$suite" "paired/$suite.csv"
+          done
+          for suite in margins margins-sparse margins-na margins-sparse-na; do
+            args=()
+            if [[ $suite == *-sparse* ]]; then args+=(--sparse); fi
+            if [[ $suite == *-na ]]; then args+=(--na-rm); fi
+            for scope in s4 scoped matrix; do
+              extra=()
+              name=$suite
+              if [ "$scope" = scoped ]; then extra=(--scoped); name=$suite-scoped; fi
+              if [ "$scope" = matrix ]; then extra=(--keep-classes); name=$suite-matrix; fi
+              Rscript --vanilla tools/benchmark-matrix-margins.R "${args[@]}" "${extra[@]}" > "paired/$name.csv"
+              Rscript --vanilla tools/summarize-matrix-setup.R --margins "paired/$name.csv"
+            done
+          done
+          Rscript --vanilla tools/benchmark-matrix-short-products.R > paired/short-products.csv
+          Rscript --vanilla tools/benchmark-matrix-mixed.R > paired/mixed.csv
+          cat paired/mixed.csv
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            Rscript --vanilla tools/benchmark-matrix-mixed.R --wide > paired/wide.csv
+            AMATRIX_BENCH_ROUNDS=41 Rscript --vanilla tools/benchmark-matrix-vectors.R > paired/vectors.csv
+          fi
+          Rscript --vanilla tools/benchmark-matrix-arithmetic.R > paired/arithmetic.csv
+          cat paired/arithmetic.csv
+          Rscript --vanilla tools/benchmark-matrix-mixed.R --plain > paired/plain.csv
+          cat paired/plain.csv
+          Rscript --vanilla tools/benchmark-matrix-factors.R > paired/factors.csv
+          cat paired/factors.csv
+          Rscript --vanilla tools/benchmark-matrix-decompositions.R > paired/decompositions.csv
+          Rscript --vanilla tools/benchmark-matrix-factors.R --named > paired/factors-named.csv
+          cat paired/factors-named.csv
+          Rscript --vanilla tools/benchmark-matrix-factors.R --keep-classes > paired/factors-matrix.csv
+          cat paired/factors-matrix.csv
+          Rscript --vanilla tools/benchmark-matrix-factors.R --keep-classes --named > paired/factors-matrix-named.csv
+          cat paired/factors-matrix-named.csv
+          Rscript --vanilla tools/benchmark-matrix-transpose.R > paired/transpose.csv
+          cat paired/transpose.csv
+      - name: Save paired timings and summaries
+        if: steps.time.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: matrix-timings-${{ matrix.os }}
+          path: paired/*.csv
+          if-no-files-found: error
+          retention-days: 30

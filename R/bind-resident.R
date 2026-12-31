@@ -81,18 +81,8 @@ amatrix_bind_resident <- function(x, backend = NULL, op = NULL, y = NULL) {
     return(obj)
   }
 
-  if (!is.null(existing)) {
-    old_backend <- tryCatch(.amatrix_get_backend(existing$backend), error = function(e) NULL)
-    if (!is.null(old_backend) && .amatrix_backend_residency_capable(old_backend)) {
-      if (isTRUE(existing$sparse) && is.function(old_backend$sparse_resident_drop)) {
-        try(old_backend$sparse_resident_drop(existing$resident_key), silent = TRUE)
-      } else if (is.function(old_backend$resident_drop)) {
-        try(old_backend$resident_drop(existing$resident_key), silent = TRUE)
-      }
-    }
-    .amatrix_drop_resident_binding(obj)
-  }
-
+  # The old binding may hold the only current copy or have live aliases.
+  # Keep it until upload succeeds. The binder releases it if unshared.
   resident_key <- .amatrix_next_resident_key(backend_name)
 
   if (inherits(obj, "adgCMatrix")) {
@@ -118,8 +108,21 @@ amatrix_bind_resident <- function(x, backend = NULL, op = NULL, y = NULL) {
     if (!bound) .amatrix_release_resident_key(backend_name, resident_key),
     add = TRUE
   )
-  backend_obj$resident_store(resident_key, amatrix_materialize_host(obj))
+  .amatrix_store_dense(backend_obj, resident_key, obj)
   result <- .amatrix_bind_resident(obj, backend_name, resident_key)
   bound <- TRUE
   result
+}
+
+# Stores that convert a base matrix to device precision can read the
+# protected host view directly. Preserve dgeMatrix for other backends,
+# including MLX which reads its flat slot. Both routes resolve stale data.
+.amatrix_store_dense <- function(backend, key, x) {
+  store <- backend$resident_store
+  value <- if (isTRUE(attr(store, "amatrix.base_matrix", exact = TRUE))) {
+    as.matrix(x)
+  } else {
+    amatrix_materialize_host(x)
+  }
+  store(key, value)
 }

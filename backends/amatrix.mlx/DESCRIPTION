@@ -1,13 +1,17 @@
 Package: amatrix.mlx
 Type: Package
 Title: MLX Backend for 'amatrix' on Apple Silicon
-Version: 0.1.0
-Authors@R: person("Bradley", "Buchsbaum", email = "brad.buchsbaum@gmail.com", role = c("aut", "cre"))
+Version: 0.2.0
+Authors@R: c(
+    person("Bradley", "Buchsbaum", email = "brad.buchsbaum@gmail.com", role = c("aut", "cre")),
+    person("Apple Inc.", role = "cph", comment = "bundled MLX and mlx-c libraries, MIT license")
+    )
 Description: GPU-accelerated backend for the 'amatrix' package using Apple
     'MLX' via the 'mlx-c' C API. Registers dense float32 matrix products,
-    factorizations, and resident (GPU-memory) execution on Apple Silicon;
-    builds a mock bridge and reports itself unavailable when 'mlx-c' is
-    absent, so installation is safe on any platform.
+    factorizations, and resident (GPU-memory) execution on Apple Silicon.
+    'MLX' is downloaded when the package is built and installed with it.
+    Elsewhere a mock bridge is built that reports itself unavailable, so
+    installation is safe on any platform.
 License: MIT + file LICENSE
 URL: https://github.com/bbuchsbaum/amatrix
 BugReports: https://github.com/bbuchsbaum/amatrix/issues
@@ -16,15 +20,15 @@ LazyData: true
 Depends:
     R (>= 4.3)
 Imports:
-    amatrix,
+    amatrix (>= 0.2.0),
     methods
 Suggests:
     irlba,
     Matrix,
     testthat (>= 3.0.0)
 OS_type: unix
-SystemRequirements: mlx-c (>= 0.6, via Homebrew or MLX_C_PREFIX); Apple
-    Silicon macOS for GPU acceleration (a mock bridge is built when mlx-c is
-    unavailable)
+SystemRequirements: macOS 14 or later on Apple Silicon for GPU acceleration.
+    Building from source downloads MLX 0.31.1 and mlx-c 0.6.0, unless
+    MLX_C_PREFIX names an installed mlx-c
 NeedsCompilation: yes
 Config/testthat/edition: 3

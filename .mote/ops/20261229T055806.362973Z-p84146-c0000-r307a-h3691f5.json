@@ -1,0 +1,1 @@
+{"actor":"bbuchsbaum","entity":"bd-01MB0616RTPHC2J69FYD362WAQ","kind":"create","op":"20261229T055806.362973Z-p84146-c0000-r307a-h3691f5","set":{"priority":1,"status":"open","title":"Vectorize double division and avoid intermediate OpenMP startup costs on Windows"},"ts":"2026-12-29T05:58:06.362973Z","v":1}

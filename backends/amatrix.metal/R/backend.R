@@ -63,6 +63,21 @@
   .amatrix_metal_rhs_width(y)
 }
 
+# Cold sparse products must pay for packing the sparse layout and for
+# transferring the dense input and output. Work grows as nnz * width,
+# dense transfer as (rows + columns) * width. Registering an explicit
+# threshold or keeping the operands on the device bypasses this estimate.
+.amatrix_metal_cold_block <- function(op, x, width, nnz) {
+  if (is.na(width) || width < 64L) return(FALSE)
+  nr <- as.double(nrow(x))
+  nc <- as.double(ncol(x))
+  if (nnz < 48 * (nr + nc)) return(FALSE)
+  # A short inner product cannot amortize a long transposed output.
+  if (op == "crossprod" && nnz < 80 * nc) return(FALSE)
+  if (nnz < 1e6 || (nr < nc && nnz > 512 * nr)) return(width >= 256L)
+  width >= 128L || (nr >= nc && nnz >= 96 * (nr + nc))
+}
+
 amatrix_metal_capabilities <- function() {
   c("matmul", "crossprod", "tcrossprod")
 }
@@ -233,12 +248,12 @@ amatrix_metal_sparse_resident_drop <- function(key) {
 
 amatrix_metal_resident_store <- function(key, x) {
   key <- as.character(key)
-  x_mat <- .amatrix_metal_dense_host(x)
-
   if (isTRUE(amatrix_metal_native_available())) {
-    .Call("amatrix_metal_dense_store_bridge", key, x_mat, PACKAGE = "amatrix.metal")
+    if (!isS4(x) || !identical(class(x)[[1L]], "dgeMatrix"))
+      x <- .amatrix_metal_dense_host(x)
+    .Call("amatrix_metal_dense_store_bridge", key, x, PACKAGE = "amatrix.metal")
   } else {
-    assign(key, x_mat, envir = .amatrix_metal_host_resident)
+    assign(key, .amatrix_metal_dense_host(x), envir = .amatrix_metal_host_resident)
   }
   invisible(TRUE)
 }
@@ -297,7 +312,11 @@ amatrix_metal_transpose_resident <- function(x_key, out_key) {
 amatrix_metal_backend <- function() {
   cpu <- amatrix:::.amatrix_cpu_backend()
 
-  list(
+  # Cold uploads are expensive. Resident sparse products have separate
+  # thresholds and do not pay for a second upload.
+  sparse_min_nnz <- c(amatrix.metal.spmv_min_nnz = Inf,
+                      amatrix.metal.spmm_min_nnz = 500000)
+  backend <- list(
     capabilities = function() {
       amatrix_metal_capabilities()
     },
@@ -323,7 +342,7 @@ amatrix_metal_backend <- function() {
         return(FALSE)
       }
 
-      if (is.null(y)) {
+      if (is.null(y) || inherits(y, "sparseMatrix")) {
         return(FALSE)
       }
 
@@ -332,19 +351,13 @@ amatrix_metal_backend <- function() {
       }
 
       nnz <- length(x@x)
-      rhs_width <- .amatrix_metal_rhs_width(y)
-      min_nnz <- if (!is.na(rhs_width) && rhs_width <= 1L) {
-        # Cold sparse MV is rarely worthwhile on Apple GPUs; keep the default
-        # threshold high and rely on explicit resident prebinding for hot loops.
-        getOption("amatrix.metal.spmv_min_nnz", 2000000L)
-      } else {
-        # Warm resident SpMM is fast, but first-call upload cost is still high.
-        # Default to a conservative cold threshold and let resident reuse bypass
-        # this gate once the sparse operand is pinned on device.
-        getOption("amatrix.metal.spmm_min_nnz", 1000000L)
-      }
-
-      nnz >= as.integer(min_nnz)
+      rhs_width <- .amatrix_metal_product_width(op, y)
+      idx <- if (!is.na(rhs_width) && rhs_width <= 1L) 1L else 2L
+      # Cold conversion from CSC plus upload outweighs a narrow product.
+      # An explicit nnz limit still enables forced small runs.
+      override <- getOption(names(sparse_min_nnz)[idx])
+      if (!is.null(override)) return(nnz >= override)
+      nnz >= sparse_min_nnz[[idx]] && .amatrix_metal_cold_block(op, x, rhs_width, nnz)
     },
     matmul = function(x, y) {
       if (inherits(x, "adgCMatrix")) {
@@ -385,9 +398,24 @@ amatrix_metal_backend <- function() {
     resident_materialize = function(key) {
       amatrix_metal_resident_materialize(key)
     },
+    resident_view = function(key, dim) {
+      # Automatic selection can enable the probe after registration.
+      if (isTRUE(amatrix_metal_native_available())) {
+        return(.Call("amatrix_metal_resident_view_bridge", as.character(key), as.integer(dim),
+                     PACKAGE = "amatrix.metal"))
+      }
+      value <- amatrix_metal_resident_materialize(key)
+      if (!identical(base::dim(value), as.integer(dim))) stop("unexpected Metal result shape")
+      as.numeric(value)
+    },
     supports_resident = function(op, x, y = NULL) {
+      if (identical(op, "transpose")) {
+        return(inherits(x, "adgeMatrix") && identical(x@precision, "fast") &&
+                 amatrix_metal_is_available())
+      }
       if (!amatrix_metal_is_available() ||
           !inherits(x, "adgCMatrix") ||
+          inherits(y, "sparseMatrix") ||
           !(op %in% c("matmul", "crossprod", "tcrossprod")) ||
           !(x@precision %in% amatrix_metal_precision_modes())) {
         return(FALSE)
@@ -450,6 +478,9 @@ amatrix_metal_backend <- function() {
       )
     }
   )
+  # Cold sparse support is limited to binary products above these bounds.
+  attr(backend$supports, "amatrix.sparse_min_nnz") <- sparse_min_nnz
+  backend
 }
 
 amatrix_metal_register <- function(overwrite = TRUE) {

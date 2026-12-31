@@ -4,17 +4,63 @@
 \alias{with_amatrix}
 \title{Evaluate code with temporary amatrix defaults}
 \usage{
-with_amatrix(policy = NULL, precision = NULL, code)
+with_amatrix(
+  policy = NULL,
+  precision = NULL,
+  code,
+  wrap = FALSE,
+  keep_classes = FALSE
+)
 }
 \arguments{
 \item{policy}{Optional temporary policy. Must be one of
 \code{"auto"}, \code{"cpu"}, \code{"mlx"}, \code{"metal"},
-or \code{"arrayfire"}.}
+\code{"arrayfire"} or \code{"opencl"}.}
 
 \item{precision}{Optional temporary precision. Must be either
 \code{"strict"} or \code{"fast"}.}
 
 \item{code}{Expression to evaluate under the temporary defaults.}
+
+\item{wrap}{If \code{TRUE}, evaluate \code{code} in a local scope where
+\code{Matrix()}, \code{sparseMatrix()}, \code{rsparsematrix()}, \code{bandSparse()} and
+\code{bdiag()} automatically wrap general double dense and compressed-column
+results. Local product, margin summary and \code{as.matrix()} functions avoid repeated
+method lookup for these objects. Local \code{qrR()} and \code{qr2rankMatrix()}
+also accept wrapped QR factors. Other storage classes and explicitly qualified calls such as
+\code{Matrix::Matrix()} retain their Matrix behavior. Assignments in the
+block stay local. Return the objects you want to keep from the block.
+To use existing inputs, pass a character vector of variable names, for
+example \code{wrap = c("X", "Y")}. This also enables the local constructors.
+The block wraps each named numeric base matrix, \code{dgeMatrix} or
+\code{dgCMatrix} once. Already wrapped objects keep their policy and
+precision. Other Matrix classes keep their original storage and methods.}
+
+\item{keep_classes}{Use local operators on ordinary \code{dgeMatrix} and
+\code{dgCMatrix} inputs, preserving Matrix classes at intermediate steps.
+General products, cross-products, sums, means, arithmetic, transposes,
+diagonal and column extraction, dense solves, QR helpers and
+\code{as.matrix()} can use accelerated kernels. Dense solves cache
+factors privately and can leave the input's \code{factors} slot unchanged.
+For a previously wrapped matrix, unqualified \code{qr}, \code{lu},
+\code{chol}, \code{Cholesky}, \code{BunchKaufman} and \code{Schur}
+use the result classes of the installed Matrix version. Helpers such as
+\code{qr.R}, \code{solve} and \code{expand} can consume retained factors
+when the corresponding host method exists. Call
+\code{\link{amatrix_materialize_host}} to obtain the host factor explicitly.
+The block captures the current device preference and precision.
+Large eligible operations can use a GPU with \code{precision = "fast"}.
+An unread dense result can feed another product on MLX or Metal.
+MLX can also reuse this result for arithmetic and summaries.
+Reading the values, editing the data or changing dimensions ends this
+reuse. Set \code{options(amatrix.defer_host = FALSE)} for eager reads.
+The default \code{BunchKaufman} method on a packed symmetric matrix
+requires finite entries in this scope. Some LAPACK builds can crash on
+a non-finite pivot. A qualified \code{Matrix::BunchKaufman} call bypasses
+this check. Constructors and explicitly qualified functions retain their
+usual behavior. Use \code{wrap = FALSE} (the default).
+Assignments are local to the block. Functions defined elsewhere
+keep their own lexical scope.}
 }
 \value{
 The result of evaluating \code{code}.
@@ -24,9 +70,31 @@ Temporarily overrides the session-default dispatch policy and/or
 precision mode for the duration of \code{code}, then restores the
 previous values on exit, even when \code{code} errors.
 }
+\details{
+With \code{wrap} or \code{keep_classes}, \code{code} is evaluated
+  as in \code{\link{with}}: \code{return()} ends the block and not the
+  function that contains it, and \code{break} and \code{next} cannot refer to
+  a loop outside the block.
+
+  Results are missing in the same positions as in \pkg{Matrix}, but a product
+  of a transposed matrix can hold \code{NaN} where \pkg{Matrix} holds
+  \code{NA}, or the reverse. R leaves this to the platform; see
+  \code{\link{NA}}. Use \code{is.na()}, which is \code{TRUE} for both.
+}
 \examples{
 with_amatrix(policy = "auto", precision = "fast", {
   adgeMatrix(matrix(1:4, nrow = 2))
+})
+product <- with_amatrix(precision = "fast", wrap = TRUE, code = {
+  x <- Matrix(matrix(1:6, 3), sparse = FALSE)
+  crossprod(x)
+})
+X <- matrix(1:6, 3)
+Y <- matrix(1:4, 2)
+with_amatrix(wrap = c("X", "Y"), code = as.matrix(X \%*\% Y))
+with_amatrix(keep_classes = TRUE, code = {
+  x <- Matrix(X, sparse = FALSE)
+  class(crossprod(x))
 })
 
 }

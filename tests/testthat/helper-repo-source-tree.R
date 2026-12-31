@@ -36,3 +36,13 @@
   }
   normalizePath(matches[[1L]], winslash = "/", mustWork = TRUE)
 }
+
+# pkgload copies assignNativeRoutines() out of base::loadNamespace(). R-devel
+# r91074 made it call a second local function that pkgload 1.5.3 does not copy,
+# so load_all() fails there for every package with compiled code
+# (https://github.com/r-lib/pkgload/issues/348). This turns TRUE again by itself
+# once pkgload is fixed.
+.pkgload_loads_compiled_code <- function() {
+  needs <- any(grepl("registerNativeSpecs", deparse(base::loadNamespace), fixed = TRUE))
+  !needs || exists("registerNativeSpecs", envir = asNamespace("pkgload"))
+}

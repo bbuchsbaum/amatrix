@@ -44,8 +44,8 @@
 #' # resident_handle requires a backend with residency support (e.g. MLX, OpenCL)
 #' }
 #'
-#' @seealso \code{\link{am_sweep_inplace}}, \code{\link{rh_rowSums}},
-#'   \code{\link{rh_colSums}}
+#' @seealso \code{\link{am_sweep_inplace}}, \code{\link{am_rh_rowSums}},
+#'   \code{\link{am_rh_colSums}}
 #' @export
 resident_handle <- function(x, backend = NULL) {
   reused_existing_key <- FALSE
@@ -235,8 +235,8 @@ resident_handle <- function(x, backend = NULL) {
 #' @param h A \code{resident_handle}.
 #' @param MARGIN Integer. \code{1L} to sweep across rows (one value per
 #'   row), \code{2L} to sweep across columns.
-#' @param STATS Numeric vector of length equal to the number of rows or
-#'   columns selected by \code{MARGIN}.
+#' @param STATS A numeric scalar or one value for each row or column
+#'   selected by \code{MARGIN}.
 #' @param FUN Character string. Arithmetic operator to apply:
 #'   \code{"+"}, \code{"-"}, \code{"*"}, or \code{"/"}.
 #'   Default \code{"+"}.
@@ -253,9 +253,16 @@ resident_handle <- function(x, backend = NULL) {
 #' @export
 am_sweep_inplace <- function(h, MARGIN, STATS, FUN = "+") {
   .rh_check(h)
+  if (!is.numeric(MARGIN) || length(MARGIN) != 1L || !MARGIN %in% 1:2)
+    stop("MARGIN must be 1 or 2", call. = FALSE)
+  n <- h$dim[[MARGIN]]
+  if (length(STATS) != n && length(STATS) != 1L)
+    stop("STATS must be a scalar or match the selected dimension", call. = FALSE)
+  if (length(STATS) == 1L && n != 1L && !identical(h$backend_name, "mlx"))
+    STATS <- rep.int(STATS, n)
   backend <- .rh_backend(h)
-  if (is.function(backend$broadcast_ewise_resident_inplace)) {
-    backend$broadcast_ewise_resident_inplace(
+  if (is.function(backend[["broadcast_ewise_resident_inplace"]])) {
+    backend[["broadcast_ewise_resident_inplace"]](
       h$resident_key,
       as.double(STATS),
       as.integer(MARGIN),
@@ -264,7 +271,7 @@ am_sweep_inplace <- function(h, MARGIN, STATS, FUN = "+") {
     h$owns_key <- identical(.amatrix_update_resident_aliases(h$backend_name, h$resident_key), 0L)
     return(invisible(h))
   }
-  if (!is.function(backend$broadcast_ewise_resident))
+  if (!is.function(backend[["broadcast_ewise_resident"]]))
     stop("backend does not support broadcast_ewise_resident")
 
   old_key <- h$resident_key
@@ -276,7 +283,7 @@ am_sweep_inplace <- function(h, MARGIN, STATS, FUN = "+") {
   on.exit(if (!committed) .rh_drop_key(backend, new_key), add = TRUE)
   err <- NULL
   tryCatch(
-    backend$broadcast_ewise_resident(
+    backend[["broadcast_ewise_resident"]](
       old_key,
       as.double(STATS),
       as.integer(MARGIN),
@@ -309,8 +316,8 @@ am_sweep_inplace <- function(h, MARGIN, STATS, FUN = "+") {
 #' replacing the handle's device buffer with the result.
 #'
 #' @param h A \code{resident_handle}.
-#' @param rhs A length-1 numeric scalar, or a \code{resident_handle}
-#'   with identical dimensions to \code{h}.
+#' @param rhs A length-1 numeric scalar, or an active \code{resident_handle}
+#'   on the same backend with identical dimensions to \code{h}.
 #' @param op Character string. Arithmetic operator: \code{"+"}, \code{"-"},
 #'   \code{"*"}, or \code{"/"}.
 #'
@@ -329,9 +336,16 @@ am_ewise_inplace <- function(h, rhs, op) {
   if (!is.function(backend$ewise_resident))
     stop("backend does not support ewise_resident")
 
-  rhs_payload <- if (inherits(rhs, "resident_handle")) rhs$resident_key
-                 else if (is.numeric(rhs) && length(rhs) == 1L) as.double(rhs)
-                 else stop("rhs must be a scalar or resident_handle")
+  rhs_payload <- if (inherits(rhs, "resident_handle")) {
+    .rh_check(rhs)
+    if (!identical(h$backend_name, rhs$backend_name))
+      stop("resident handles must use the same backend")
+    if (!identical(h$dim, rhs$dim))
+      stop("resident handles must have identical dimensions")
+    rhs$resident_key
+  } else if (is.numeric(rhs) && length(rhs) == 1L) {
+    as.double(rhs)
+  } else stop("rhs must be a scalar or resident_handle")
 
   old_key <- h$resident_key
   new_key <- .amatrix_next_resident_key(h$backend_name)
@@ -380,14 +394,15 @@ am_ewise_inplace <- function(h, rhs, op) {
 #' # requires a backend with residency support (e.g. MLX, OpenCL)
 #' }
 #'
-#' @seealso \code{\link{rh_colSums}}, \code{\link{am_sweep_inplace}}
+#' @seealso \code{\link{am_rh_colSums}}, \code{\link{am_sweep_inplace}}
 #' @export
-rh_rowSums <- function(h) {
+am_rh_rowSums <- function(h) {
   .rh_check(h)
   backend <- .rh_backend(h)
-  if (is.function(backend$rowSums_resident))
-    return(backend$rowSums_resident(h$resident_key))
-  base::rowSums(as.matrix(h))
+  if (!is.function(backend[["rowSums_resident"]])) return(base::rowSums(as.matrix(h)))
+  ans <- backend[["rowSums_resident"]](h$resident_key)
+  if (!is.null(h$dimnames[[1L]])) names(ans) <- h$dimnames[[1L]]
+  ans
 }
 
 #' Column sums of a GPU-resident handle
@@ -406,14 +421,15 @@ rh_rowSums <- function(h) {
 #' # requires a backend with residency support (e.g. MLX, OpenCL)
 #' }
 #'
-#' @seealso \code{\link{rh_rowSums}}, \code{\link{am_sweep_inplace}}
+#' @seealso \code{\link{am_rh_rowSums}}, \code{\link{am_sweep_inplace}}
 #' @export
-rh_colSums <- function(h) {
+am_rh_colSums <- function(h) {
   .rh_check(h)
   backend <- .rh_backend(h)
-  if (is.function(backend$colSums_resident))
-    return(backend$colSums_resident(h$resident_key))
-  base::colSums(as.matrix(h))
+  if (!is.function(backend[["colSums_resident"]])) return(base::colSums(as.matrix(h)))
+  ans <- backend[["colSums_resident"]](h$resident_key)
+  if (!is.null(h$dimnames[[2L]])) names(ans) <- h$dimnames[[2L]]
+  ans
 }
 
 # ── Materialization ──────────────────────────────────────────────────────────
@@ -486,7 +502,7 @@ as_adgeMatrix.resident_handle <- function(h, ..., defer_host = FALSE) {
   obj
 }
 
-#' @export
+#' @exportS3Method print resident_handle
 print.resident_handle <- function(x, ...) {
   state <- if (isTRUE(x$active)) "active" else "inert"
   cat(sprintf("resident_handle [%dx%d | %s | %s]\n",

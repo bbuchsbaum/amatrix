@@ -1,0 +1,1 @@
+{"actor":"bbuchsbaum","entity":"bd-01MAZ8WQR156QMAPD6ARRT46NN","kind":"note","note_kind":"note","op":"20261228T214202.236406Z-p36954-c0001-r2f52-h74f848","text":"Setup files no longer turn disabled GPU probes back on. The regression and development suite passed in isolation and all four backends passed with native devices enabled.","ts":"2026-12-28T21:42:02.236406Z","v":1}

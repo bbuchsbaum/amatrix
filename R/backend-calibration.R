@@ -50,9 +50,10 @@
 #'   benchmark measurements).
 #'
 #' @examples
-#' # Benchmarks every registered non-CPU backend. With only the CPU backend
-#' # registered there is nothing to measure and this returns immediately.
-#' cal <- amatrix_calibrate(quiet = TRUE)
+#' # Time one small product on available accelerators for illustration.
+#' # Use the default grid for a full calibration.
+#' cal <- amatrix_calibrate(ops = "matmul", sizes = list(c(64L, 32L)),
+#'                          n_reps = 3L, quiet = TRUE)
 #' names(cal)
 #'
 #' @seealso \code{\link{amatrix_calibration_info}},
@@ -407,8 +408,22 @@ amatrix_benchmark_report <- function(baseline_path = file.path("tools", "baselin
 
 # Lazy-load calibration from disk on first use. Invalidates the cached file
 # when the sys_hash changes (hardware or R version).
-.amatrix_load_calibration <- function() {
+.amatrix_load_calibration <- function(use_negative_cache = FALSE) {
   if (!is.null(.amatrix_state$calibration)) return(invisible(NULL))
+  # This runs on every dispatch. Resolving the cache path (tools::R_user_dir)
+  # and probing the file cost ~10% of a small operation, and a stale or
+  # malformed file was re-read each time. Remember, per cache location, that
+  # there is nothing usable to load.
+  # Match tools::R_user_dir(..., "cache"), including the Windows default.
+  # Keep these names with the values for the native negative lookup.
+  location_key <- Sys.getenv(c("R_USER_CACHE_DIR", "XDG_CACHE_HOME",
+                               if (.Platform$OS.type == "windows") "LOCALAPPDATA" else "HOME"))
+  # Explicit queries must see a cache written or replaced since the last
+  # miss. Only automatic dispatch can reuse the negative lookup.
+  if (use_negative_cache && identical(.amatrix_state$calibration_absent_key, location_key)) {
+    return(invisible(NULL))
+  }
+  .amatrix_state$calibration_absent_key <- location_key
   path <- .amatrix_calibration_path()
   if (!file.exists(path)) return(invisible(NULL))
   cal <- tryCatch(readRDS(path), error = function(e) NULL)
@@ -439,9 +454,9 @@ amatrix_benchmark_report <- function(baseline_path = file.path("tools", "baselin
 # (backward compatible) or for the CPU backend.
 .amatrix_calibration_ok <- function(x, op, backend_name, y = NULL) {
   if (backend_name == "cpu") return(TRUE)
-  .amatrix_load_calibration()
+  .amatrix_load_calibration(use_negative_cache = TRUE)
   cal <- .amatrix_state$calibration
-  if (is.null(cal)) return(TRUE)
+  if (is.null(cal)) return(.amatrix_uncalibrated_ok(x, op, backend_name, y))
 
   op_key <- .amatrix_dispatch_signature(x, op, y = y)
   thresh <- cal$thresholds[[backend_name]][[op_key]]
@@ -452,6 +467,186 @@ amatrix_benchmark_report <- function(baseline_path = file.path("tools", "baselin
   if (!is.finite(workload) || workload == 0) return(TRUE)
 
   workload >= thresh
+}
+
+# Routing rule for the accelerator backends when the user has not run
+# amatrix_calibrate(). Without it every operation, however small, was sent to
+# the device. Two cases lose on any hardware and are kept on the CPU:
+#
+#   * small inputs, where the fixed cost of a device round trip exceeds the
+#     work (the recorded benchmarks lose at 256 x 32 against both a slow and a
+#     fast CPU BLAS);
+#   * element-wise operations and row/column reductions on data that is not
+#     already on the device: they are memory-bound, so uploading n values and
+#     downloading the result cannot beat one pass over host memory.
+#
+# This gates the cold path only; operands already resident on a device stay
+# there. It applies to the optional accelerator backends by name, so custom
+# and test backends are unaffected. options(amatrix.uncalibrated_min_elements
+# = 0) switches the rule off.
+.amatrix_transfer_bound_ops <- c("ewise", "broadcast_ewise", "rowSums", "colSums", "diag")
+.amatrix_accelerator_backend_names <- c("mlx", "opencl", "arrayfire", "metal")
+
+# Is R linked to an optimized BLAS (Accelerate, OpenBLAS, MKL, ...) or to the
+# reference implementation? The answer moves the break-even point of an
+# accelerator by about two orders of magnitude: recorded timings on one Apple
+# Silicon machine show MLX ~50x faster than the reference BLAS for a
+# 4096 x 1024 product but only ~1x-1.5x faster than Accelerate, and slower
+# than Accelerate for everything below a few million elements.
+# options(amatrix.host_blas = "optimized" | "reference") overrides detection.
+.amatrix_host_blas_class <- function() {
+  forced <- getOption("amatrix.host_blas", NULL)
+  if (is.character(forced) && length(forced) == 1L && forced %in% c("optimized", "reference")) {
+    return(forced)
+  }
+  cached <- .amatrix_state$host_blas_class
+  if (!is.null(cached)) return(cached)
+  out <- .amatrix_detect_host_blas()
+  .amatrix_state$host_blas_class <- out
+  out
+}
+
+.amatrix_detect_host_blas <- function() {
+  paths <- c(
+    tryCatch(unname(extSoftVersion()[["BLAS"]]), error = function(e) ""),
+    tryCatch(La_library(), error = function(e) "")
+  )
+  paths <- paths[nzchar(paths)]
+  resolved <- tryCatch(normalizePath(paths, mustWork = FALSE), error = function(e) paths)
+  optimized <- any(grepl(
+    "openblas|mkl|accelerate|veclib|libBLAS\\.dylib|blis|atlas|flexiblas|armpl|nvpl|essl",
+    c(paths, resolved), ignore.case = TRUE
+  ))
+  if (optimized) "optimized" else "reference"
+}
+
+.amatrix_reusable_view <- function(backend, x) {
+  check <- backend[["reusable_view"]]
+  is.function(check) && isTRUE(check(x))
+}
+
+.amatrix_uncalibrated_ok <- function(x, op, backend_name, y = NULL) {
+  if (!(backend_name %in% .amatrix_accelerator_backend_names)) {
+    return(TRUE)
+  }
+  setting <- getOption("amatrix.uncalibrated_min_elements")
+  min_elements <- setting %||% 32768
+  if (!is.numeric(min_elements) || length(min_elements) != 1L || is.na(min_elements) ||
+      min_elements <= 0) {
+    return(TRUE)
+  }
+  # Sparse products are gated by the backends' own nnz thresholds.
+  if (!inherits(x, "adgeMatrix")) return(TRUE)
+  check_shape <- FALSE
+  managed <- FALSE
+  parallel_upload <- FALSE
+  if (op %in% .amatrix_transfer_bound_ops) {
+    # A plain Matrix result can still own its native MLX storage. Keep
+    # larger continuations there only when *all* matrix operands are
+    # reusable. An extra host upload was slower even at 3072 square.
+    if (backend_name == "mlx" && op %in% c("ewise", "rowSums", "colSums") &&
+        length(x@x) >= max(min_elements, 2^21)) {
+      backend <- .amatrix_state$backends$mlx
+      if (.amatrix_reusable_view(backend, x) &&
+          (is.null(y) || (is.numeric(y) && !is.object(y) && is.null(dim(y)) && length(y) == 1L) ||
+           .amatrix_reusable_view(backend, y))) return(TRUE)
+    }
+    min_elements <- Inf
+  } else if (identical(.amatrix_host_blas_class(), "optimized")) {
+    # Cold factorizations did not beat an optimized BLAS. Matrix products
+    # amortize their uploads only for larger inputs.
+    if (op %in% c("svd", "chol")) min_elements <- Inf
+    if (op %in% c("matmul", "crossprod", "tcrossprod", "solve")) {
+      check_shape <- op != "solve"
+      managed <- check_shape && backend_name == "mlx" &&
+        isTRUE(attr(.amatrix_state$backends$mlx$supports, "amatrix.mlx.managed_upload"))
+      parallel_upload <- managed &&
+        isTRUE(attr(.amatrix_state$backends$mlx$supports, "amatrix.mlx.parallel_upload"))
+      element_floor <- if (parallel_upload) 1e6 else if (managed) 1250000 else 2097152
+      # The hybrid MLX solver keeps only the wide RHS and result on device.
+      # Its supports() method also checks RHS width against the system size.
+      if (op == "solve" && backend_name == "mlx" &&
+          is.function(.amatrix_state$backends$mlx$solve_host_resident)) {
+        element_floor <- 256^2
+        # Against optimized LAPACK the two cold transfers pay off at
+        # about two million RHS elements. Resident or explicitly selected
+        # solves retain the driver's wider range of supported shapes.
+        # The same object flag used for automatic sparse products records
+        # that the caller left the MLX preference to the package.
+        if (is.null(setting) && is.null(getOption("amatrix.mlx.available")) &&
+            isTRUE(x@finalizer_env$auto_spmm) && identical(x@policy, "auto") &&
+            identical(amatrix_default_policy(), "auto") &&
+            !is.null(y) && as.double(nrow(x)) * .amatrix_rhs_width(y) < 2^21 &&
+            !.amatrix_object_is_resident(y, backend_name)) return(FALSE)
+      }
+      min_elements <- max(min_elements, element_floor)
+    }
+  }
+
+  # The native CPU shortcut can reuse a negative decision for a smaller
+  # dense input. Store the rule, never a result. A different accelerator,
+  # calibration, option or cache directory invalidates the shortcut.
+  if (op %in% c("matmul", "crossprod", "tcrossprod", "ewise", "rowSums", "colSums")) {
+    .amatrix_state$cold_limits[[op]] <- list(
+      backend_name, setting, getOption("amatrix.host_blas"),
+      .amatrix_state$host_blas_class, as.double(min_elements), NULL
+    )
+  }
+  if (as.double(nrow(x)) * ncol(x) < min_elements) return(FALSE)
+  if (!check_shape || (is.null(y) && op == "matmul")) return(TRUE)
+
+  # Do this after saving the size rule. A narrow RHS must never disable
+  # a later wide product. A live LHS bypasses cold calibration entirely.
+  if (!is.null(y) && .amatrix_object_is_resident(y, backend_name)) return(TRUE)
+  m <- as.double(if (op == "crossprod") ncol(x) else nrow(x))
+  k <- as.double(if (op == "crossprod") nrow(x) else ncol(x))
+  rhs <- .amatrix_rhs_dims(y)
+  n <- if (is.null(y)) m else rhs[if (op == "tcrossprod") 1L else 2L]
+
+  # A self product uploads just one input. Matrix's symmetric kernel only
+  # computes one triangle. Charge that saving only for unary Gram products.
+  self <- is.null(y) || (inherits(y, "aMatrix") && identical(x@object_id, y@object_id))
+  transferred <- m * k + m * n + if (self) 0 else k * n
+  work <- m * k * n
+  worth_upload <- min(m, k, n) > 1
+  if (managed) {
+    # M3 Max cold timings including the final host read. Require enough
+    # work both to launch and to cover the bytes moved (quality tracking 3.7).
+    if (is.null(y)) work <- work / 2
+    if (parallel_upload) {
+      # Unary Gram products upload once. With parallel transfers, an
+      # aligned square LHS also pays for itself earlier than general
+      # rectangles. Include the final host read in both crossovers.
+      per_element <- 160
+      launch <- if (is.null(y)) {
+        0.75e9
+      } else if (any(c(m, k, n) %% 32 != 0)) {
+        1.25e9
+      } else if (op == "matmul" && m == k && m %% 64 == 0 && m >= 1536 && m <= 4096) {
+        # With a large aligned left operand the parallel bridge can also
+        # pay for narrower outputs. Retain the traffic bound so even a
+        # very large input cannot trigger a vector upload by size alone.
+        per_element <- 144
+        if (n %% 64 == 0) 0.75e9 else 0.80e9
+      } else if (op == "matmul" && m == k && all(c(m, n) %% 64 == 0)) {
+        0.90e9
+      } else {
+        1.15e9
+      }
+      worth_upload <- worth_upload && work >= max(launch, per_element * transferred)
+    } else {
+      worth_upload <- worth_upload && work >= max(1.05e9, 200 * transferred)
+    }
+  } else if (backend_name == "mlx") {
+    # Older bridges copy both inputs a second time.
+    worth_upload <- worth_upload && work >= 3e8 + 224 * transferred
+  }
+  if (!worth_upload && !self) {
+    # Remember one exact pair of shapes alongside the general size rule.
+    # Neither operand nor any computed data is retained.
+    .amatrix_state$cold_limits[[op]][[6L]] <- c(x@Dim, as.integer(rhs))
+  }
+  worth_upload
 }
 
 # Benchmark one (backend, op, size) cell. Returns a one-row list.
@@ -635,7 +830,8 @@ amatrix_benchmark_report <- function(baseline_path = file.path("tools", "baselin
   dims
 }
 
-.amatrix_rhs_width <- function(y) {
+.amatrix_rhs_width <- function(y, op = "matmul") {
+  if (identical(op, "tcrossprod") && length(dim(y)) == 2L) return(as.integer(nrow(y)))
   dims <- .amatrix_rhs_dims(y)
   if (is.null(dims)) {
     return(NA_integer_)
@@ -644,11 +840,15 @@ amatrix_benchmark_report <- function(baseline_path = file.path("tools", "baselin
 }
 
 .amatrix_dispatch_signature <- function(x, op, y = NULL) {
-  if (!identical(op, "matmul")) {
+  # A transposed sparse-by-dense product launches the same SpMM kernel.
+  # Unary Gram matrices and sparse pairs have separate implementations.
+  if (!identical(op, "matmul") &&
+      !(op %in% c("crossprod", "tcrossprod") && inherits(x, "adgCMatrix") &&
+        !is.null(y) && !inherits(y, "sparseMatrix"))) {
     return(op)
   }
 
-  width <- .amatrix_rhs_width(y)
+  width <- .amatrix_rhs_width(y, op)
   if (inherits(x, "adgCMatrix")) {
     bucket <- .amatrix_sparse_density_bucket(x)
     if (!is.na(width) && width <= 1L) {
@@ -666,7 +866,7 @@ amatrix_benchmark_report <- function(baseline_path = file.path("tools", "baselin
 
 .amatrix_dispatch_workload <- function(x, op, y = NULL) {
   sig <- .amatrix_dispatch_signature(x, op, y = y)
-  width <- .amatrix_rhs_width(y)
+  width <- .amatrix_rhs_width(y, op)
   width_eff <- if (is.na(width)) 1 else max(1, as.numeric(width))
 
   # Workloads are element counts and routinely exceed .Machine$integer.max
