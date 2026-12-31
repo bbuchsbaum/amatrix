@@ -343,7 +343,7 @@ If you maintain a package, see the *Using amatrix in Your Own Package* article (
 | Authoritative | `cpu` | Double-precision reference for the conformance tests. |
 | Provisional | `mlx` | First choice on Apple Silicon for eligible fast work. |
 | Experimental | `metal` | Can run eligible sparse products automatically alongside MLX. Call `amatrix_use_gpu("metal")` to select Metal directly. |
-| Provisional | `arrayfire` | Explicit probe. ArrayFire defaults to its CPU runtime on Apple Silicon. |
+| Provisional | `arrayfire` | Explicit probe. ArrayFire defaults to its CPU runtime on Apple Silicon, which `amatrix_use_gpu()` does not accept as a GPU. |
 | Experimental | `opencl` | Use `amatrix_use_gpu("opencl")` to request activation. Coverage depends on the device and driver. |
 | Experimental | Other registered backends | Check support and accuracy before use. |
 

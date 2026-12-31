@@ -41,6 +41,11 @@ session default policy to that backend) so subsequent matrices route
 to the GPU without per-object arguments. Undo with
 \code{amatrix_set_default_precision("strict")} /
 \code{amatrix_set_default_policy("auto")}.
+
+ArrayFire can also run on its own CPU runtime, which is its default on
+Apple Silicon. That runtime is not accepted as a GPU: it is skipped, the
+session defaults stay as they were, and \code{\link{amatrix_gpu_status}}
+gives the reason.
 }
 \examples{
 status <- amatrix_gpu_status()

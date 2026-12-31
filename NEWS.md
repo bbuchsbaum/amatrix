@@ -135,6 +135,10 @@ Initial public release.
 
 ## Error handling and diagnostics
 
+* `amatrix_use_gpu()` no longer accepts ArrayFire's CPU runtime as a GPU.
+  It used to report "GPU enabled" and switch the session to float32; it now
+  leaves the session defaults alone, and `amatrix_gpu_status()` gives the
+  reason.
 * User-facing errors in wrapper functions now emit classed conditions
   (`amatrix_bad_arg`, `amatrix_bad_backend`, `amatrix_backend_exists`,
   `amatrix_subspace_error`) with `call = NULL` so messages don't leak

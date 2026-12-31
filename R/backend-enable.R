@@ -42,6 +42,36 @@
   NA_character_
 }
 
+# ArrayFire also ships a CPU runtime, which reports a device and passes the
+# health canary like any GPU. Ask which runtime is active. TRUE only when
+# the driver positively answers "CPU" (AF_BACKEND_CPU = 1).
+.amatrix_arrayfire_on_cpu <- function(ns) {
+  active <- get0("amatrix_arrayfire_active_backend", envir = ns, inherits = FALSE)
+  is.function(active) &&
+    isTRUE(tryCatch(as.integer(active()) == 1L, error = function(e) FALSE))
+}
+
+.amatrix_arrayfire_cpu_reason <- paste0(
+  "ArrayFire is using its CPU runtime, not a GPU; if this machine has a ",
+  "supported GPU, set AMATRIX_ARRAYFIRE_BACKEND to its runtime (e.g. \"cuda\")"
+)
+
+# Undo a probe that amatrix_use_gpu() switched on, so that a refused CPU
+# runtime cannot be picked up later by automatic "fast" dispatch. A probe
+# the user had already enabled is left alone.
+.amatrix_arrayfire_restore_probe <- function(ns, probe_env, enable_option) {
+  if (identical(probe_env, "1")) return(invisible())
+  if (is.na(probe_env)) {
+    Sys.unsetenv("AMATRIX_ARRAYFIRE_PROBE_GPU")
+  } else {
+    Sys.setenv(AMATRIX_ARRAYFIRE_PROBE_GPU = probe_env)
+  }
+  options(amatrix.enable_arrayfire = enable_option)
+  clear <- get0(".amatrix_arrayfire_probe_cache_clear", envir = ns, inherits = FALSE)
+  if (is.function(clear)) clear()
+  invisible()
+}
+
 .amatrix_gpu_install_hint <- function() {
   repos_hint <- 'install.packages("amatrix.<backend>", repos = c("https://bbuchsbaum.r-universe.dev", "https://cloud.r-project.org"))'
   backend_hint <- if (identical(Sys.info()[["sysname"]], "Darwin") &&
@@ -74,6 +104,11 @@
 #' to the GPU without per-object arguments. Undo with
 #' \code{amatrix_set_default_precision("strict")} /
 #' \code{amatrix_set_default_policy("auto")}.
+#'
+#' ArrayFire can also run on its own CPU runtime, which is its default on
+#' Apple Silicon. That runtime is not accepted as a GPU: it is skipped, the
+#' session defaults stay as they were, and \code{\link{amatrix_gpu_status}}
+#' gives the reason.
 #'
 #' @param backend Optional backend name (\code{"mlx"}, \code{"metal"},
 #'   \code{"arrayfire"}, \code{"opencl"}). Default \code{NULL} tries
@@ -134,6 +169,8 @@ amatrix_use_gpu <- function(backend = NULL, quiet = FALSE) {
       failures[name] <- health$reason %||% "isolated GPU probe failed"
       next
     }
+    old_probe <- Sys.getenv("AMATRIX_ARRAYFIRE_PROBE_GPU", unset = NA)
+    old_enable <- getOption("amatrix.enable_arrayfire")
     wrapper <- .amatrix_backend_enable_wrappers[[name]]
     enable_fun <- get0(wrapper, envir = ns, inherits = FALSE)
     if (is.function(enable_fun)) {
@@ -143,6 +180,15 @@ amatrix_use_gpu <- function(backend = NULL, quiet = FALSE) {
     if (!isTRUE(.amatrix_try_register_optional_backend(name))) {
       health <- .amatrix_backend_health_get(name)
       failures[name] <- health$reason %||% "registration failed"
+      next
+    }
+
+    # Refuse before the session defaults change: float32 is only worth
+    # accepting in exchange for a GPU.
+    if (identical(name, "arrayfire") && .amatrix_arrayfire_on_cpu(ns)) {
+      .amatrix_arrayfire_restore_probe(ns, old_probe, old_enable)
+      failures[name] <- .amatrix_arrayfire_cpu_reason
+      .amatrix_backend_health_mark(name, "unprobed", failures[[name]])
       next
     }
 
@@ -238,6 +284,11 @@ amatrix_gpu_status <- function() {
     }
     if (!installed) {
       reason <- sprintf("package %s not installed", spec$package)
+    }
+    if (identical(name, "arrayfire") && available &&
+        isNamespaceLoaded(spec$package) &&
+        .amatrix_arrayfire_on_cpu(asNamespace(spec$package))) {
+      reason <- .amatrix_arrayfire_cpu_reason
     }
     if (identical(name, "opencl")) {
       clblast_hint <- .amatrix_opencl_clblast_hint()

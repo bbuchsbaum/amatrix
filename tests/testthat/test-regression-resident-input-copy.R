@@ -44,7 +44,13 @@ if (nzchar(Sys.getenv("AMATRIX_TEST_UPLOAD_BACKEND"))) {
     skip_if_not(capabilities("profmem"))
     name <- match.arg(Sys.getenv("AMATRIX_TEST_UPLOAD_BACKEND"),
                       c("mlx", "metal", "opencl", "arrayfire"))
-    expect_identical(amatrix_use_gpu(name, quiet = TRUE), name)
+    # ArrayFire's CPU runtime has the same upload path but is refused by
+    # amatrix_use_gpu(), so switch its probe on directly.
+    if (name == "arrayfire") {
+      expect_true(getFromNamespace("amatrix_arrayfire_enable_probe", "amatrix.arrayfire")())
+    } else {
+      expect_identical(amatrix_use_gpu(name, quiet = TRUE), name)
+    }
     backend <- .amatrix_get_backend(name)
     set.seed(7081)
     original <- matrix(rnorm(129L * 65L), 129L)
