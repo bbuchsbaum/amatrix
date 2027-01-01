@@ -48,7 +48,8 @@ library(amatrix)
 
 `amatrix` runs on the CPU unless you do two things: install a GPU package, and
 allow single precision. The GPU packages calculate in single precision, so
-`amatrix` doesn't use them until you say that is acceptable. This article
+`amatrix` normally waits until you say that is acceptable. A few functions are
+[exceptions](#wrap-a-matrix). This article
 shows how to allow it, how to check that the GPU was used, and what to do if it
 wasn't.
 
@@ -119,9 +120,16 @@ Only one of the two matrices in a product has to be wrapped. For a sparse
 matrix, use `as_adgCMatrix(S, mode = "fast")`. `as.matrix()` turns a dense
 result back into a plain matrix.
 
-The package's own functions, such as `am_many_lm()` and `am_rsvd()`, also
+Most of the package's own functions, such as `am_many_lm()` and `am_rsvd()`, also
 follow the matrix you give them. Pass a wrapped matrix if you want them to use
 the GPU.
+
+**A few functions allow single precision by default.** `am_block_lanczos()`,
+`am_block_svd()`, `am_irlba(implementation = "block")`, `am_irlba_native()` and
+`am_sinkhorn()` have their own `mode` argument, which is `"fast"` for plain
+matrices. They can use a GPU without being asked, even in a block with
+`precision = "strict"`. For double precision, set `mode = "exact"` or pass
+`adgeMatrix(m)`.
 
 ### Change the default for the session
 
@@ -188,7 +196,11 @@ the products in the default `method = "normal"` can use the GPU.
 
 `amatrix_gpu_status()` shows which GPU packages are installed and working. Its
 `reason` column says what's wrong if one isn't. In the `gpu` column, `TRUE` means a confirmed
-GPU. `amatrix_explain()` prints the plan for an operation without running it:
+GPU. `amatrix_explain()` prints the plan for an operation without running it.
+
+Metal can be listed as not registered or not available even though it works. `amatrix`
+loads it when it reaches the first large sparse product, so you don't need to turn
+it on:
 
 ```{r explain-gpu, eval = FALSE}
 amatrix_gpu_status()
@@ -214,9 +226,14 @@ size. Copying a matrix to the GPU and back can take longer than the calculation.
 These limits don't apply to a matrix that is already on the GPU. See
 `vignette("performance", package = "amatrix")` for the measurements behind them.
 
-To insist on the GPU, for example in a test, use
-`with_amatrix(policy = "gpu-required", precision = "fast", ...)`. It skips the size limits for
-supported products and stops with an error if nothing ran on a GPU.
+To insist on the GPU, for example in a test, use `policy = "gpu-required"`. It skips
+the size limits for supported products and stops with an error if nothing ran on
+a GPU:
+
+```{r gpu-required, eval = FALSE}
+with_amatrix(policy = "gpu-required", precision = "fast", keep_classes = TRUE,
+             code = crossprod(M))
+```
 
 ## How accurate is single precision?
 
@@ -232,8 +249,8 @@ sqrt(sum((observed - reference)^2) / sum(reference^2))
 #> [1] 8.1e-07
 ```
 
-To insist on double precision, use `mode = "exact"` for a matrix or
-`precision = "strict"` for a block.
+To insist on double precision, use `mode = "exact"` for a matrix. In a block, use
+`precision = "strict"` and name the inputs in `wrap`.
 
 ## Can I use sparse matrices?
 
@@ -251,8 +268,9 @@ class(out$sparse)[1]
 #> [1] "dgeMatrix"
 ```
 
-`amatrix` switches between MLX and Metal only when you let it choose. If you
-name one, for example with `amatrix_use_gpu("mlx")`, it doesn't switch.
+`amatrix` switches between MLX and Metal only when you let it choose. After
+`amatrix_use_gpu("mlx")`, sparse products like this one run on the CPU. Call
+`amatrix_set_default_policy("auto")` to let it choose again.
 
 ## How do I reuse a function or a result?
 
@@ -279,7 +297,7 @@ and accuracy have been measured only on Apple hardware.
 |:--|:--|:--|:--|
 | `amatrix.mlx` | Apple Silicon, macOS 14 or later | Nothing. It contains MLX, a download of about 40 MB | Provisional |
 | `amatrix.metal` | macOS | Nothing. Building from source needs the Xcode Command Line Tools | Experimental |
-| `amatrix.arrayfire` | Any system with ArrayFire | ArrayFire 3.8 or later, installed first | Provisional |
+| `amatrix.arrayfire` | Systems with an NVIDIA GPU | ArrayFire 3.8 or later, installed first | Provisional |
 | `amatrix.opencl` | macOS, Linux and Windows | An OpenCL driver and CLBlast | Experimental |
 
 *Provisional* packages still need a longer run of clean nightly tests.
@@ -300,8 +318,8 @@ amatrix_use_gpu("opencl")      # or "arrayfire"
 - **ArrayFire:** install ArrayFire first, then the package with
   `type = "source"`. If ArrayFire is in an unusual place, set the environment
   variable `ARRAYFIRE_PREFIX`. On Apple Silicon it uses ArrayFire's CPU version
-  by default, which `amatrix` doesn't count as a GPU. Only its CUDA version is
-  currently confirmed as one.
+  by default. `amatrix_use_gpu("arrayfire")` accepts only ArrayFire's CUDA version,
+  for NVIDIA GPUs, and refuses the others.
 
 ## What happens when the GPU fails?
 

@@ -45,7 +45,7 @@ cat(sprintf(
 
 `amatrix` helps in two separate ways. On the CPU, its own routines are faster
 than Matrix's for many operations, mostly on small and medium matrices. On a GPU, it
-can speed up the largest products and some iterative methods. This article
+can speed up the largest products and a few other operations. This article
 shows where each one helps, where neither does, and how to check your own code.
 
 The short version:
@@ -54,7 +54,7 @@ The short version:
   It was faster than Matrix for all 14 operations we timed, at sizes up to 512,
   on the CPU alone.
 - **Consider a GPU for dense matrices with a few million values or more,** or for
-  iterative methods that reuse the same matrix. See
+  Sinkhorn scaling. See
   `vignette("gpu", package = "amatrix")` for how to turn it on.
 - **Don't expect a GPU to help** with small matrices, or with a single Cholesky
   factorization, SVD or solve when R uses a fast BLAS.
@@ -117,25 +117,25 @@ Rscript -e 'source("tools/benchmark-matrix-core.R")' --paired --tiny --keep-clas
 ## When is a GPU faster?
 
 It depends mostly on size, on the operation, and on how fast your CPU is. The
-table compares MLX with `amatrix` on the CPU, on an Apple M3 Max with R set to
-use Accelerate. It shows the range over five benchmark runs on 29 and 30 December
-2026. A value above 1 means that the GPU was faster. Each operation had already
-run once on the same matrix, so the first copy to the GPU isn't included.
+table compares a GPU, using MLX, with `amatrix` on the CPU. It was measured on an
+Apple M3 Max with R set to use Accelerate, and shows the range over five
+benchmark runs on 29 and 30 December 2026. A value above 1 means that the GPU was
+faster. The times include copying the data to the GPU. For `%*%` and
+`crossprod()`, they also include copying the result back.
 
-| Operation | Size | MLX speed relative to the CPU |
+| Operation | Size | GPU speed relative to the CPU |
 |:--|:--|--:|
-| `am_sinkhorn()`, 25 steps | 2048 × 2048 | 12.0 to 12.4× |
-| `%*%` | 4096 × 1024 by 1024 × 1024 | 2.8 to 4.4× |
-| `am_covariance()` | 4096 × 1024 | 2.6 to 3.5× |
-| `am_eigh()` | 1024 × 1024 | 2.0 to 3.4× |
-| `am_many_lm()` | 4096 × 1024 | 1.7 to 3.0× |
-| `crossprod()` | 4096 × 1024 | 1.4 to 2.2× |
+| `am_sinkhorn()`, 25 steps | 2048 × 2048 | 12.1 to 13.0× |
+| `am_covariance()` | 4096 × 1024 | 3.1 to 3.6× |
+| `%*%` | 4096 × 1024 by 1024 × 1024 | 2.1 to 2.7× |
+| `crossprod()` | 4096 × 1024 | 1.4 to 2.6× |
 | `am_rsvd()` | 4096 × 1024 | 1.0 to 1.3× |
-| `am_block_lanczos()` | 4096 × 128 | 0.5 to 1.0× |
-| `solve()`, 3 right-hand sides | 1024 × 1024 | 0.1× |
-| `chol()` and `svd()` | up to 4096 × 1024 | Stayed on the CPU |
+| `am_block_lanczos()` | 4096 × 128 | 0.5 to 1.4× |
 
-At 1024 × 128, only `am_sinkhorn()` (on a 512 × 512 matrix) was faster on the GPU in every run.
+MLX computes some operations on the CPU, with its own library. In the same runs,
+`am_eigh()` on a 1024 × 1024 matrix was about twice as fast that way.
+`chol()` and `svd()` stayed in `amatrix`'s own CPU code.
+
 These runs are in
 [`tools/benchmark-history.csv`](https://github.com/bbuchsbaum/amatrix/blob/main/tools/benchmark-history.csv).
 GPUs other than Apple's haven't been measured.
@@ -150,8 +150,8 @@ products, but not for factorizations. To see which BLAS you have, run
 
 ## How does amatrix choose between the CPU and the GPU?
 
-Without single precision, everything runs on the CPU. With it, `amatrix` uses these
-rules by default:
+Work in double precision always runs on the CPU. When single precision is allowed,
+`amatrix` uses these rules by default:
 
 - **Under 32,768 values:** the CPU.
 - **Elementwise arithmetic, `rowSums()` and `colSums()`:** the CPU, unless the
@@ -162,12 +162,16 @@ rules by default:
 - **`chol()` and `svd()`, with a fast BLAS:** the CPU.
 - **`solve()`, with a fast BLAS:** the CPU, unless there are a great many
   right-hand sides.
+- **Other operations,** including `am_rsvd()`, `am_covariance()`, `am_eigh()` and
+  QR: MLX from 32,768 values. That can be too early. At 4096 × 128, `am_rsvd()` was
+  slower with MLX than without it, so time it on your own data.
 - **Data that is already on the GPU:** stays there if the GPU package supports
   the operation.
 
 "A fast BLAS" includes Accelerate, OpenBLAS and MKL. On a Mac it also covers
-dense products when R uses its reference BLAS. To switch the size rules off, set
-`options(amatrix.uncalibrated_min_elements = 0)`.
+dense products when R uses its reference BLAS. To switch most of these
+size rules off, set `options(amatrix.uncalibrated_min_elements = 0)`. The GPU
+packages still have some minimum sizes of their own.
 
 To see the choice for your own matrix, ask for the plan. Use `mode = "fast"`,
 because a matrix in double precision always gets the CPU:
@@ -205,7 +209,9 @@ Reading the values, editing the data or changing the shape ends the reuse. Set
 ### Should I calibrate?
 
 Usually not, although `amatrix_explain()` suggests it. `amatrix_calibrate()` times the GPU on your computer and replaces
-the size rules above for the operations it measured. Its default test
+the size rules above for the operations it measured. It also removes them for
+the operations it didn't measure, so elementwise arithmetic can start using the GPU.
+Its default test
 matrices stop at 1024 × 512, which is below the size where a GPU usually starts to
 win, and its timer is too coarse for the fastest operations. On the M3 Max, running it with
 its default settings turned the GPU off for `%*%` at every size, including large

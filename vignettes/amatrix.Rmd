@@ -203,7 +203,7 @@ The session default doesn't change calls on plain R or Matrix objects.
 
 These examples use the default `method = "normal"`, because its products can run on a GPU. With `amatrix.mlx`, `method = "qr"` is computed on the CPU. The normal equations are less accurate when predictors are nearly collinear, more so in single precision, so check the results on your own data.
 
-`amatrix` uses the GPU only when it expects that to be faster. The small matrices in this article would stay on the CPU either way. `vignette("gpu", package = "amatrix")` covers installation, all three routes, and what to do if the GPU isn't used.
+For products, `amatrix` uses the GPU only when it expects that to be faster. The small matrices in this article would stay on the CPU either way. `vignette("gpu", package = "amatrix")` covers installation, all three routes, and what to do if the GPU isn't used.
 
 ## Where next?
 
