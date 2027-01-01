@@ -2762,8 +2762,9 @@ am_addmm <- function(A, B, C = NULL, alpha = 1.0, beta = 1.0) {
         backend$broadcast_ewise_resident(neg2_key, as.double(x_norms), 1L, "+", d1_key))
     run("broadcast_ewise",
         backend$broadcast_ewise_resident(d1_key, as.double(c_norms), 2L, "+", d_key))
-    labels0 <- run("rowargmin", backend$rowargmin_resident(d_key))
-    labels0 + 1L   # 0-indexed → 1-indexed
+    # Drivers return 1-based indices, as am_rowargmin() expects.
+    .amatrix_device_call("rowargmin", backend_name, X@precision, null_declines = TRUE,
+                         backend$rowargmin_resident(d_key))
   }, error = function(e) NULL,
   finally = {
     .amatrix_cleanup_temp_resident(temps, backend_name)

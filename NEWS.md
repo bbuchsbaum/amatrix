@@ -158,6 +158,8 @@ Initial public release.
   requires confirmed GPU work and allows planned CPU steps. It applies the
   check even when `return()` or `break` leaves the block early, and its error
   lists what ran.
+* `am_pairwise_sqdist_argmin()` returned labels one too high when it ran on a
+  GPU. It now returns the same 1-based labels as the CPU version.
 * `am_kernel_matrix()` and `am_dist_matrix()` now use the GPU for a plain
   matrix under `policy = "gpu"` with fast precision, as they already did under
   `"auto"`. They used to stay on the CPU, so these results are now float32.

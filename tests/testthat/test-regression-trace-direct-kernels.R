@@ -141,3 +141,39 @@ test_that("MLX confirms its direct GPU kernels and reports QR and eigen as CPU",
     expect_identical(events$device, "cpu")
   }
 })
+
+# Mote bd-01MB9AMHXTHV5FH84V7K8Y73M3. Drivers return 1-based indices, and the
+# caller added 1 again. Every centroid is used, so the top label would be K + 1.
+.nearest_case <- function() {
+  x <- matrix(sin(1:600 * 1.7), 60)
+  centroids <- x[c(3, 17, 29, 44, 58), ]
+  d <- sapply(seq_len(nrow(centroids)), function(k) colSums((t(x) - centroids[k, ])^2))
+  list(x = x, Ct = t(centroids), labels = max.col(-d, ties.method = "first"))
+}
+
+test_that("nearest-centroid labels from a device kernel are 1-based", {
+  withr::local_options(amatrix.optional_backends = FALSE)
+  b <- .direct_driver()
+  get_key <- function(key) b$resident_materialize(key)
+  b$matmul_resident <- function(a, c, out, ...) b$resident_store(out, get_key(a) %*% get_key(c))
+  b$ewise_resident <- function(a, v, op, out, ...) b$resident_store(out, match.fun(op)(get_key(a), v))
+  b$rowargmin_resident <- function(key) max.col(-get_key(key), ties.method = "first")
+  case <- .nearest_case()
+  amatrix_with_test_backend({
+    X <- adgeMatrix(case$x, mode = "fast", backend = "amatrix_test")
+    run <- amatrix_trace(am_pairwise_sqdist_argmin(X, case$Ct))
+    expect_identical(tail(run$events$op, 1), "rowargmin")
+    expect_identical(run$value, case$labels)
+  }, backend = b)
+})
+
+test_that("nearest-centroid labels agree with the CPU on MLX", {
+  skip_if_not(identical(Sys.getenv("AMATRIX_TEST_REQUIRED_GPU"), "mlx"))
+  skip_if_not("mlx" %in% with(amatrix_gpu_status(), backend[gpu]))
+  withr::local_options(amatrix.mlx.available = TRUE)
+  case <- .nearest_case()
+  X <- adgeMatrix(case$x, mode = "fast", backend = "mlx")
+  labels <- with_amatrix(policy = "gpu-required", precision = "fast",
+                         code = am_pairwise_sqdist_argmin(X, case$Ct))
+  expect_identical(labels, case$labels)
+})
