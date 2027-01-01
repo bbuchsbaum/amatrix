@@ -67,11 +67,15 @@
     crossprod = Matrix::crossprod(lhs_host, rhs_mat),
     tcrossprod = Matrix::tcrossprod(lhs_host, rhs_mat)
   )
-  as.matrix(value)
+  out <- as.matrix(value)
+  .amatrix_execution_event(op, "cpu", "host", "strict")
+  out
 }
 
 .amatrix_product_plan_matrix_result <- function(lhs_bound, y, op, backend_name, lhs_host = NULL) {
-  if (is.null(backend_name) || identical(backend_name, "cpu") || !inherits(lhs_bound, "aMatrix")) {
+  if (isTRUE(.amatrix_state$strict_scope) ||
+      (inherits(y, "aMatrix") && y@precision == "strict") ||
+      is.null(backend_name) || identical(backend_name, "cpu") || !inherits(lhs_bound, "aMatrix")) {
     return(NULL)
   }
 
@@ -106,6 +110,8 @@
         if (!is.double(out)) {
           storage.mode(out) <- "double"
         }
+        .amatrix_execution_event(op, backend_name, "resident", lhs_bound@precision,
+                                 sparse = inherits(lhs_bound, "adgCMatrix"))
         return(out)
       }
     } else {
@@ -145,6 +151,8 @@
   if (!is.double(out)) {
     storage.mode(out) <- "double"
   }
+  .amatrix_execution_event(op, backend_name, "resident", lhs_bound@precision,
+                           sparse = inherits(lhs_bound, "adgCMatrix"))
   out
 }
 

@@ -724,6 +724,7 @@ matching these patterns are exempt by the coverage-table test:
 
 - `amatrix_*` — policy, calibration, residency, dispatch, memory, warmup, execution, explain, register, backend-query, cache (`test-backend-integration.R`, `test-residency-lifecycle.R`, `test-dispatch-*.R`)
 - `with_amatrix` — scope helper
+- `amatrix_trace` — dispatch diagnostics, covered by `test-gpu-policy-trace.R` and hardware regressions
 - `adgeMatrix`, `adgCMatrix`, `as_adgeMatrix`, `as_adgCMatrix` — constructors / coercions (`test-constructors.R`)
 - `resident_handle`, `as.matrix.resident_handle`, `ncol.resident_handle`, `nrow.resident_handle`, `rh_rowSums`, `rh_colSums` — resident-handle helpers (`test-bind-resident.R`, `test-residency-lifecycle.R`)
 - `kron_matrix`, `as.matrix.KronMatrix` — KronMatrix wrappers (the op `kron` is covered below)

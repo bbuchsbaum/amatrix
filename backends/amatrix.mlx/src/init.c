@@ -33,6 +33,8 @@ extern SEXP amatrix_mlx_tcrossprod_resident_bridge(SEXP x_key, SEXP y_key, SEXP 
 extern SEXP amatrix_mlx_ewise_resident_bridge(SEXP lhs_key, SEXP rhs, SEXP op, SEXP out_key, SEXP defer);
 extern SEXP amatrix_mlx_broadcast_ewise_resident_bridge(SEXP lhs_key, SEXP v, SEXP margin, SEXP op, SEXP out_key, SEXP defer);
 extern SEXP amatrix_mlx_sinkhorn_steps_bridge(SEXP key, SEXP count, SEXP floor_r);
+extern SEXP amatrix_mlx_last_axis_gpu_bridge(void);
+extern SEXP amatrix_mlx_last_spmm_gpu_bridge(void);
 extern SEXP amatrix_mlx_sum_axis_resident_bridge(SEXP x_key, SEXP axis, SEXP remove);
 extern SEXP amatrix_mlx_mean_omit_resident_bridge(SEXP key, SEXP axis, SEXP empty);
 extern SEXP amatrix_mlx_shared_margin_bridge(SEXP key, SEXP kind, SEXP remove, SEXP empty, SEXP matrix_na);
@@ -60,6 +62,7 @@ extern SEXP amatrix_mlx_spmm_resident_key_bridge(SEXP sp_key_r, SEXP y_key_r, SE
 extern SEXP amatrix_mlx_spmm_resident_key_opts_bridge(SEXP sp_key_r, SEXP y_key_r, SEXP out_key_r, SEXP trans_lhs_r, SEXP defer);
 
 static const R_CallMethodDef call_methods[] = {
+    {"amatrix_mlx_last_spmm_gpu_bridge", (DL_FUNC) &amatrix_mlx_last_spmm_gpu_bridge, 0},
     {"amatrix_mlx_native_available_bridge", (DL_FUNC) &amatrix_mlx_native_available_bridge, 0},
     {"amatrix_mlx_configured_available_bridge", (DL_FUNC) &amatrix_mlx_configured_available_bridge, 0},
     {"amatrix_mlx_bridge_info_bridge", (DL_FUNC) &amatrix_mlx_bridge_info_bridge, 0},
@@ -90,6 +93,7 @@ static const R_CallMethodDef call_methods[] = {
     {"amatrix_mlx_ewise_resident_bridge",           (DL_FUNC) &amatrix_mlx_ewise_resident_bridge,           5},
     {"amatrix_mlx_broadcast_ewise_resident_bridge", (DL_FUNC) &amatrix_mlx_broadcast_ewise_resident_bridge, 6},
     {"amatrix_mlx_sinkhorn_steps_bridge", (DL_FUNC) &amatrix_mlx_sinkhorn_steps_bridge, 3},
+    {"amatrix_mlx_last_axis_gpu_bridge", (DL_FUNC) &amatrix_mlx_last_axis_gpu_bridge, 0},
     {"amatrix_mlx_sum_axis_resident_bridge", (DL_FUNC) &amatrix_mlx_sum_axis_resident_bridge, 3},
     {"amatrix_mlx_mean_omit_resident_bridge", (DL_FUNC) &amatrix_mlx_mean_omit_resident_bridge, 3},
     {"amatrix_mlx_shared_margin_bridge", (DL_FUNC) &amatrix_mlx_shared_margin_bridge, 5},

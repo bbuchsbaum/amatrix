@@ -20,7 +20,7 @@ if (!requireNamespace("bench", quietly = TRUE)) stop("Install bench to run this 
 if (auto) {
   if (!any(c("--single", "--grouped", "--blocks", "--prepared") %in% args))
     stop("Use --auto with --single, --grouped, --blocks or --prepared")
-  device <- amatrix_use_gpu(quiet = TRUE)
+  device <- amatrix_use_gpu(quiet = TRUE, precision = "fast")
   if (identical(device, FALSE)) stop("No accelerator enabled")
   message("Enabled ", device, " in ", amatrix_default_precision(), " precision")
 }

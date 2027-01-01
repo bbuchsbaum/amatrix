@@ -158,6 +158,24 @@ Initial public release.
 
 ## Error handling and diagnostics
 
+* GPU activation preserves session precision by default. Use
+  `amatrix_use_gpu(precision = "fast")` to opt into float32.
+  An explicitly strict block uses double copies of the fast inputs it names.
+* `amatrix_trace()` reports completed operations and failed device attempts,
+  with the reason for a planned CPU step where it is known.
+  `policy = "gpu"` prefers an eligible GPU. A `"gpu-required"` block
+  requires confirmed GPU work and allows planned CPU steps. It applies the
+  check even when `return()` or `break` leaves the block early, and its error
+  lists what ran.
+* `am_pairwise_sqdist_argmin()` returned labels one too high when it ran on a
+  GPU. It now returns the same 1-based labels as the CPU version.
+* `am_kernel_matrix()` and `am_dist_matrix()` now use the GPU for a plain
+  matrix under `policy = "gpu"` with fast precision, as they already did under
+  `"auto"`. They used to stay on the CPU, so these results are now float32.
+* `amatrix_use_gpu()` no longer accepts ArrayFire's CPU runtime as a GPU.
+  It used to report "GPU enabled" and switch the session to float32; it now
+  leaves the session defaults alone, and `amatrix_gpu_status()` gives the
+  reason.
 * User-facing errors in wrapper functions now emit classed conditions
   (`amatrix_bad_arg`, `amatrix_bad_backend`, `amatrix_backend_exists`,
   `amatrix_subspace_error`) with `call = NULL` so messages don't leak

@@ -136,7 +136,9 @@ resident_handle <- function(x, backend = NULL) {
   out_key <- .amatrix_next_resident_key(h$backend_name)
   ok <- FALSE
   tryCatch({
-    fn(h$resident_key, out_key, na.rm = na.rm, dims = dims)
+    .amatrix_device_call(if (identical(as.integer(margin), 1L)) "rowSums" else "colSums",
+                         h$backend_name, h$precision,
+                         fn(h$resident_key, out_key, na.rm = na.rm, dims = dims))
     ok <- TRUE
   }, error = function(e) {
     .rh_drop_key(backend, out_key)
@@ -155,12 +157,13 @@ resident_handle <- function(x, backend = NULL) {
   if (is.function(backend$broadcast_ewise_resident_inplace_key)) {
     ok <- FALSE
     tryCatch({
-      backend$broadcast_ewise_resident_inplace_key(
-        h$resident_key,
-        as.character(stats_key),
-        as.integer(MARGIN),
-        as.character(FUN)
-      )
+      .amatrix_device_call("broadcast_ewise", h$backend_name, h$precision,
+        backend$broadcast_ewise_resident_inplace_key(
+          h$resident_key,
+          as.character(stats_key),
+          as.integer(MARGIN),
+          as.character(FUN)
+        ))
       ok <- TRUE
     }, error = function(e) NULL)
 
@@ -192,14 +195,15 @@ resident_handle <- function(x, backend = NULL) {
   ok <- FALSE
 
   tryCatch({
-    backend$broadcast_ewise_resident_key(
-      old_key,
-      as.character(stats_key),
-      as.integer(MARGIN),
-      as.character(FUN),
-      new_key,
-      defer = TRUE
-    )
+    .amatrix_device_call("broadcast_ewise", h$backend_name, h$precision,
+      backend$broadcast_ewise_resident_key(
+        old_key,
+        as.character(stats_key),
+        as.integer(MARGIN),
+        as.character(FUN),
+        new_key,
+        defer = TRUE
+      ))
     ok <- TRUE
   }, error = function(e) NULL)
 
@@ -262,12 +266,13 @@ am_sweep_inplace <- function(h, MARGIN, STATS, FUN = "+") {
     STATS <- rep.int(STATS, n)
   backend <- .rh_backend(h)
   if (is.function(backend[["broadcast_ewise_resident_inplace"]])) {
-    backend[["broadcast_ewise_resident_inplace"]](
-      h$resident_key,
-      as.double(STATS),
-      as.integer(MARGIN),
-      as.character(FUN)
-    )
+    .amatrix_device_call("broadcast_ewise", h$backend_name, h$precision,
+      backend[["broadcast_ewise_resident_inplace"]](
+        h$resident_key,
+        as.double(STATS),
+        as.integer(MARGIN),
+        as.character(FUN)
+      ))
     h$owns_key <- identical(.amatrix_update_resident_aliases(h$backend_name, h$resident_key), 0L)
     return(invisible(h))
   }
@@ -283,14 +288,15 @@ am_sweep_inplace <- function(h, MARGIN, STATS, FUN = "+") {
   on.exit(if (!committed) .rh_drop_key(backend, new_key), add = TRUE)
   err <- NULL
   tryCatch(
-    backend[["broadcast_ewise_resident"]](
-      old_key,
-      as.double(STATS),
-      as.integer(MARGIN),
-      as.character(FUN),
-      new_key,
-      defer = TRUE
-    ),
+    .amatrix_device_call("broadcast_ewise", h$backend_name, h$precision,
+      backend[["broadcast_ewise_resident"]](
+        old_key,
+        as.double(STATS),
+        as.integer(MARGIN),
+        as.character(FUN),
+        new_key,
+        defer = TRUE
+      )),
     error = function(e) {
       err <<- e
     }
@@ -356,7 +362,8 @@ am_ewise_inplace <- function(h, rhs, op) {
   on.exit(if (!committed) .rh_drop_key(backend, new_key), add = TRUE)
   err <- NULL
   tryCatch(
-    backend$ewise_resident(old_key, rhs_payload, op, new_key, defer = TRUE),
+    .amatrix_device_call("ewise", h$backend_name, h$precision,
+      backend$ewise_resident(old_key, rhs_payload, op, new_key, defer = TRUE)),
     error = function(e) {
       err <<- e
     }
@@ -400,7 +407,8 @@ am_rh_rowSums <- function(h) {
   .rh_check(h)
   backend <- .rh_backend(h)
   if (!is.function(backend[["rowSums_resident"]])) return(base::rowSums(as.matrix(h)))
-  ans <- backend[["rowSums_resident"]](h$resident_key)
+  ans <- .amatrix_device_call("rowSums", h$backend_name, h$precision,
+                              backend[["rowSums_resident"]](h$resident_key))
   if (!is.null(h$dimnames[[1L]])) names(ans) <- h$dimnames[[1L]]
   ans
 }
@@ -427,7 +435,8 @@ am_rh_colSums <- function(h) {
   .rh_check(h)
   backend <- .rh_backend(h)
   if (!is.function(backend[["colSums_resident"]])) return(base::colSums(as.matrix(h)))
-  ans <- backend[["colSums_resident"]](h$resident_key)
+  ans <- .amatrix_device_call("colSums", h$backend_name, h$precision,
+                              backend[["colSums_resident"]](h$resident_key))
   if (!is.null(h$dimnames[[2L]])) names(ans) <- h$dimnames[[2L]]
   ans
 }

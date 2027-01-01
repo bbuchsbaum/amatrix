@@ -1142,7 +1142,29 @@ amatrix_mlx_backend <- function() {
     available = function() {
       amatrix_mlx_is_available()
     },
-    supports = function(op, x, y = NULL) {
+    execution_device = function(op, path) {
+      if (op == "spmm") {
+        if (path == "cold") return("cpu")
+        gpu <- .Call(amatrix_mlx_last_spmm_gpu_bridge)
+        return(if (isTRUE(gpu)) "gpu" else if (isFALSE(gpu)) "fallback" else "unknown")
+      }
+      # MLX has no GPU kernel for these. The bridges always use its CPU stream.
+      # A tall SVD mixes both devices, so "svd" stays unknown.
+      if (op %in% c("chol", "qr", "eigen")) return("cpu")
+      if (op %in% c("rowSums", "colSums")) {
+        gpu <- .Call(amatrix_mlx_last_axis_gpu_bridge)
+        return(if (isTRUE(gpu)) "gpu" else if (isFALSE(gpu)) "cpu" else "unknown")
+      }
+      # These bridges stop if there is no GPU stream, so a result came from it.
+      if (op %in% c("matmul", "crossprod", "tcrossprod", "covariance") ||
+          (path == "resident" && op %in% c(
+            "ewise", "broadcast_ewise", "addmm", "sinkhorn", "segment_sum", "segment_mean",
+            "scatter_mean", "rowMeans", "colMeans",
+            "rowargmax", "rowargmin", "colargmax", "colargmin"
+          ))) return("gpu")
+      "unknown"
+    },
+    supports = function(op, x, y = NULL, ignore_size = FALSE) {
       # ── Sparse SpMM path ─────────────────────────────────────────────────
       if (is(x, "adgCMatrix")) {
         if (!(op %in% c("matmul", "crossprod", "tcrossprod"))) return(FALSE)
@@ -1151,7 +1173,7 @@ amatrix_mlx_backend <- function() {
         rhs_width <- .amatrix_mlx_rhs_width(y, op)
         idx <- if (!is.na(rhs_width) && rhs_width <= 1L) 1L else 2L
         min_nnz <- getOption(names(sparse_min_nnz)[idx], sparse_min_nnz[[idx]])
-        return(nnz >= min_nnz)
+        return((ignore_size && is.finite(min_nnz)) || nnz >= min_nnz)
       }
 
       if (!is(x, "adgeMatrix") || !(op %in% capabilities)) {
@@ -1162,6 +1184,10 @@ amatrix_mlx_backend <- function() {
         return(FALSE)
       }
 
+      # Required execution can bypass cost estimates, never shape checks.
+      if (ignore_size && op %in% c("matmul", "crossprod", "tcrossprod", "ewise",
+                                  "broadcast_ewise", "rowSums", "colSums"))
+        return(all(dim(x) > 0L))
       # Test and benchmarking workflows use the availability override to force
       # MLX dispatch below the normal size thresholds.
       if (.amatrix_mlx_forced_available()) {

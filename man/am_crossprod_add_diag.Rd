@@ -18,8 +18,8 @@ An \code{adgeMatrix} of shape \code{[p, p]}: the perturbed
 }
 \description{
 Computes \eqn{X^T X + \lambda I} (scalar \code{lambda}) or
-\eqn{X^T X + \mathrm{diag}(\lambda)} (vector \code{lambda}) in a
-single fused call.
+\eqn{X^T X + \mathrm{diag}(\lambda)} (vector \code{lambda}).
+The cross-product can run on a device. The diagonal update uses a host copy.
 }
 \examples{
 X <- matrix(rnorm(20), nrow = 5)

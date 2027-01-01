@@ -218,7 +218,8 @@ am_sinkhorn <- function(
 }
 
 .amatrix_sinkhorn_host <- function(host, initial, meta, max_iter, tol, check_every, eps) {
-  fit <- .Call(am_sinkhorn_host, host, initial, max_iter, tol, check_every, eps)
+  fit <- .amatrix_cpu_call("sinkhorn",
+    .Call(am_sinkhorn_host, host, initial, max_iter, tol, check_every, eps))
   result <- .amatrix_new_dense(
     fit[[1L]], dim = dim(host), dimnames = base::dimnames(host),
     preferred_backend = meta$preferred_backend,
@@ -258,7 +259,8 @@ am_sinkhorn <- function(
     # Bound the size of a lazy device graph and keep R interruptible.
     batch <- min(32L, max_iter - iter)
     if (tol > 0) batch <- min(batch, check_every - iter %% check_every)
-    if (!is.function(steps) || !isTRUE(steps(h$resident_key, batch, eps))) {
+    if (!is.function(steps) || !isTRUE(.amatrix_device_call("sinkhorn", backend_name, A@precision,
+                                     steps(h$resident_key, batch, eps)))) {
       # Older backends cannot floor a resident vector of divisors.
       for (i in seq_len(batch)) {
         am_sweep_inplace(h, 1L, pmax(am_rh_rowSums(h), eps), "/")

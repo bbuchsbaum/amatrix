@@ -156,6 +156,10 @@ test_that("direct-file and sourced benchmark entrypoints classify OpenCL dense r
   direct_summary <- benchmark_summary_classification(direct_summary_path)
 
   expect_identical(direct_summary, source_summary)
+  for (path in c(source_dir, direct_dir)) {
+    expect_true(file.exists(file.path(path, "baseline.csv")))
+    expect_true(file.exists(file.path(path, "benchmark-history.csv")))
+  }
 })
 
 test_that("benchmark regression worker marks dense Metal groups unsupported instead of timing CPU fallback", {

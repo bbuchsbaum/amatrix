@@ -82,7 +82,7 @@ benchmark_mixed_auto <- function() {
   message(R.version.string, " / ", R.version$platform, " / Matrix ",
           packageDescription("Matrix")$Version, " / seed ", seed, " / rounds ", rounds)
   set.seed(seed)
-  amatrix_use_gpu()
+  amatrix_use_gpu(precision = "fast")
   amatrix_fallback_log_reset()
   plain <- "--plain" %in% commandArgs(trailingOnly = TRUE)
   cases <- expand.grid(op = c("matmul", "crossprod", "tcrossprod"),

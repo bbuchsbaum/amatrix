@@ -5,7 +5,7 @@
 # for verification outside the timed loop. MLX evaluates the key on write.
 suppressPackageStartupMessages(library(amatrix))
 stopifnot(requireNamespace("bench", quietly = TRUE),
-          identical(amatrix_use_gpu(quiet = TRUE), "mlx"),
+          identical(amatrix_use_gpu(quiet = TRUE, precision = "fast"), "mlx"),
           amatrix.mlx::amatrix_mlx_native_available())
 driver <- amatrix.mlx::amatrix_mlx_backend()
 amatrix_fallback_log_reset()

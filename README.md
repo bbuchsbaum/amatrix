@@ -90,11 +90,13 @@ only when it expects that to be faster, so small calculations stay on the CPU. C
 use `"fast"` for a whole analysis.
 
 MLX starts by itself when you allow single precision. For OpenCL or ArrayFire,
-call `amatrix_use_gpu("opencl")` or `amatrix_use_gpu("arrayfire")` first.
+call `amatrix_use_gpu("opencl")` or `amatrix_use_gpu("arrayfire")` first. That
+call enables the GPU but leaves precision alone.
 
-- `amatrix_use_gpu()` allows single precision for the rest of the session, in
-  `with_amatrix()` blocks and newly wrapped matrices. To undo it, call
-  `amatrix_set_default_precision("strict")`.
+- `amatrix_use_gpu(precision = "fast")` also allows single precision for the rest
+  of the session, in `with_amatrix()` blocks that set no precision of their own and
+  in newly wrapped matrices. To undo it, call `amatrix_set_default_precision("strict")`.
+- `amatrix_trace()` around a call shows which operations ran on the GPU.
 - `amatrix_gpu_status()` shows which GPU packages work, and what's wrong if one doesn't.
 - `amatrix_explain(adgeMatrix(big, mode = "fast"), "crossprod")` shows where an
   operation would run, and why.

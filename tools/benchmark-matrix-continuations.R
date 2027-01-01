@@ -4,7 +4,7 @@
 # output. Trace a separate preflight so timings contain no instrumentation.
 suppressPackageStartupMessages(library(amatrix))
 if (!requireNamespace("bench", quietly = TRUE)) stop("Install bench to run this script")
-device <- amatrix_use_gpu(quiet = TRUE)
+device <- amatrix_use_gpu(quiet = TRUE, precision = "fast")
 amatrix_fallback_log_reset()
 read_slot <- get("am_force_host", asNamespace("amatrix"))
 values <- function(x) if (isS4(x)) x@x else x

@@ -8,7 +8,7 @@ amatrix_gpu_status()
 }
 \value{
 A data frame with columns \code{backend}, \code{package},
-  \code{installed}, \code{registered}, \code{available},
+  \code{installed}, \code{registered}, \code{available} (usable runtime), \code{gpu} (confirmed GPU),
   \code{health}, and \code{reason}.
 }
 \description{

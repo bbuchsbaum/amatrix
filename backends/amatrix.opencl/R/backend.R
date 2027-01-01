@@ -1343,6 +1343,12 @@ amatrix_opencl_backend <- function() {
     features = function() amatrix_opencl_features(),
     precision_modes = function() amatrix_opencl_precision_modes(),
     available = function() amatrix_opencl_is_available(),
+    execution_device = function(op, path) {
+      if (!op %in% c("spmm", "matmul", "crossprod", "tcrossprod")) return("unknown")
+      info <- amatrix_opencl_availability_reason()
+      if (isFALSE(info$product_on_device)) return("fallback")
+      if (isTRUE(info$product_on_device) && isTRUE(info$is_gpu)) "gpu" else "unknown"
+    },
     supports_resident = function(op, x, y = NULL) {
       if (!isTRUE(amatrix_opencl_is_available())) {
         return(FALSE)
@@ -1372,7 +1378,7 @@ amatrix_opencl_backend <- function() {
       }
       TRUE
     },
-    supports = function(op, x, y = NULL) {
+    supports = function(op, x, y = NULL, ignore_size = FALSE) {
       if (!isTRUE(amatrix_opencl_is_available())) {
         return(FALSE)
       }
@@ -1393,6 +1399,8 @@ amatrix_opencl_backend <- function() {
       }
 
       if (op %in% c("matmul", "crossprod", "tcrossprod")) {
+        if (ignore_size && all(dim(x) > 0L))
+          return(isTRUE(amatrix_opencl_availability_reason()$clblast_loaded))
         return(.amatrix_opencl_dense_product_supported(op, x, y = y))
       }
 

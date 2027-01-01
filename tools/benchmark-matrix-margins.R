@@ -17,7 +17,7 @@ single_pass <- "--single-pass" %in% args
 keep <- "--keep-classes" %in% args
 scoped <- "--scoped" %in% args
 if (keep && scoped) stop("Choose one type of block")
-device <- if (auto) amatrix_use_gpu(quiet = TRUE) else "cpu"
+device <- if (auto) amatrix_use_gpu(quiet = TRUE, precision = "fast") else "cpu"
 if (identical(device, FALSE)) stop("No accelerator enabled")
 rounds <- as.integer(Sys.getenv("AMATRIX_BENCH_ROUNDS", "7"))
 stopifnot(rounds > 0L)

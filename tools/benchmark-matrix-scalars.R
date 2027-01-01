@@ -12,7 +12,7 @@ suppressPackageStartupMessages(library(amatrix))
 if (!requireNamespace("bench", quietly = TRUE)) stop("Install bench to run this script")
 if (packageVersion("Matrix") < "1.6-5")
   stop("This timing grid requires Matrix 1.6-5 or later for the dense coercion methods")
-enabled <- if (auto) amatrix_use_gpu(quiet = TRUE) else "cpu"
+enabled <- if (auto) amatrix_use_gpu(quiet = TRUE, precision = "fast") else "cpu"
 if (identical(enabled, FALSE)) stop("No accelerator enabled")
 rounds <- as.integer(Sys.getenv("AMATRIX_BENCH_ROUNDS", "7"))
 stopifnot(rounds > 0L)

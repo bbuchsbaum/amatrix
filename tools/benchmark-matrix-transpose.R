@@ -4,7 +4,7 @@
 suppressPackageStartupMessages(library(amatrix))
 if (!requireNamespace("bench", quietly = TRUE)) stop("Install bench to run this script")
 auto <- "--auto" %in% commandArgs(trailingOnly = TRUE)
-if (auto) amatrix_use_gpu(quiet = TRUE) else options(amatrix.optional_backends = FALSE)
+if (auto) amatrix_use_gpu(quiet = TRUE, precision = "fast") else options(amatrix.optional_backends = FALSE)
 amatrix_fallback_log_reset()
 force_data <- get("am_force_host", asNamespace("amatrix"))
 values <- function(x) if (isS4(x)) x@x else x

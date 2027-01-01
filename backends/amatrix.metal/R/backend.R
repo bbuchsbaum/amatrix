@@ -329,7 +329,12 @@ amatrix_metal_backend <- function() {
     available = function() {
       amatrix_metal_is_available()
     },
-    supports = function(op, x, y = NULL) {
+    execution_device = function(op, path) {
+      if (op != "spmm") return("unknown")
+      gpu <- .Call(amatrix_metal_last_spmm_gpu_bridge)
+      if (isTRUE(gpu)) "gpu" else if (isFALSE(gpu)) "fallback" else "unknown"
+    },
+    supports = function(op, x, y = NULL, ignore_size = FALSE) {
       if (!amatrix_metal_is_available()) {
         return(FALSE)
       }
@@ -356,23 +361,24 @@ amatrix_metal_backend <- function() {
       # Cold conversion from CSC plus upload outweighs a narrow product.
       # An explicit nnz limit still enables forced small runs.
       override <- getOption(names(sparse_min_nnz)[idx])
+      if (ignore_size && nnz > 0L && (is.null(override) || is.finite(override))) return(TRUE)
       if (!is.null(override)) return(nnz >= override)
       nnz >= sparse_min_nnz[[idx]] && .amatrix_metal_cold_block(op, x, rhs_width, nnz)
     },
     matmul = function(x, y) {
-      if (inherits(x, "adgCMatrix")) {
+      if (inherits(x, "dgCMatrix")) {
         return(amatrix_metal_spmm(.amatrix_metal_sparse_host(x), y, trans_lhs = FALSE))
       }
       cpu$matmul(x, y)
     },
     crossprod = function(x, y = NULL) {
-      if (inherits(x, "adgCMatrix") && !is.null(y)) {
+      if (inherits(x, "dgCMatrix") && !is.null(y)) {
         return(amatrix_metal_spmm(.amatrix_metal_sparse_host(x), y, trans_lhs = TRUE))
       }
       cpu$crossprod(x, y)
     },
     tcrossprod = function(x, y = NULL) {
-      if (inherits(x, "adgCMatrix") && !is.null(y)) {
+      if (inherits(x, "dgCMatrix") && !is.null(y)) {
         return(amatrix_metal_spmm(.amatrix_metal_sparse_host(x), t(.amatrix_metal_dense_host(y)), trans_lhs = FALSE))
       }
       cpu$tcrossprod(x, y)

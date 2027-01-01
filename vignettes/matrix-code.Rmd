@@ -99,7 +99,7 @@ stopifnot(isTRUE(all.equal(as.matrix(result$gram), as.matrix(Matrix::crossprod(r
 ```
 
 The block computes in double precision unless you have called
-`amatrix_use_gpu()`, which allows single precision for the session. Add `precision = "fast"` to
+`amatrix_use_gpu(precision = "fast")`, which allows single precision for the session. Add `precision = "fast"` to
 allow single precision on a GPU. `vignette("gpu", package = "amatrix")` covers
 that choice.
 
@@ -167,7 +167,8 @@ class(Y)[1]
 ```
 
 Each named base matrix, `dgeMatrix` or `dgCMatrix` is wrapped once. Matrices
-that are already wrapped keep their settings.
+that are already wrapped keep their settings, except that a block with
+`precision = "strict"` uses double-precision copies of any fast ones.
 
 With `wrap = TRUE`, the block also wraps new matrices made by `Matrix()`,
 `sparseMatrix()`, `rsparsematrix()`, `bandSparse()` and `bdiag()`. Structured

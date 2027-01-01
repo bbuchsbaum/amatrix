@@ -7,7 +7,7 @@
 amatrix_default_policy()
 }
 \value{
-Character string, one of \code{"auto"}, \code{"cpu"},
+Character string, one of \code{"auto"}, \code{"cpu"}, \code{"gpu"},
   \code{"mlx"}, \code{"metal"}, \code{"arrayfire"}, or
   \code{"opencl"}.
 }

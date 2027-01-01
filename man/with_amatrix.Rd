@@ -13,9 +13,20 @@ with_amatrix(
 )
 }
 \arguments{
-\item{policy}{Optional temporary policy. Must be one of
-\code{"auto"}, \code{"cpu"}, \code{"mlx"}, \code{"metal"},
-\code{"arrayfire"} or \code{"opencl"}.}
+\item{policy}{Leave \code{NULL} to inherit the current policy. Choose
+\code{"auto"}, \code{"cpu"}, \code{"gpu"}, \code{"gpu-required"},
+\code{"mlx"}, \code{"metal"}, \code{"arrayfire"} or \code{"opencl"}.
+\code{"gpu"} prefers a confirmed GPU for eligible work and allows CPU
+fallback. \code{"gpu-required"} applies only to a block. It requires
+fast precision and a confirmed device on entry. Participating drivers
+can skip product size thresholds. The block must complete at least
+one confirmed GPU operation with no runtime fallback, including when
+\code{return()} or \code{break} leaves it early. Otherwise it stops with
+an error that lists the operations it traced. That error replaces a
+warning or message that a handler outside the block catches, unless
+the GPU work was already done. Planned CPU steps
+are allowed. See \code{\link{amatrix_trace}} for coverage. The check
+on exit does not undo side effects in the expression.}
 
 \item{precision}{Optional temporary precision. Must be either
 \code{"strict"} or \code{"fast"}.}
@@ -33,8 +44,10 @@ block stay local. Return the objects you want to keep from the block.
 To use existing inputs, pass a character vector of variable names, for
 example \code{wrap = c("X", "Y")}. This also enables the local constructors.
 The block wraps each named numeric base matrix, \code{dgeMatrix} or
-\code{dgCMatrix} once. Already wrapped objects keep their policy and
-precision. Other Matrix classes keep their original storage and methods.}
+\code{dgCMatrix} once. An explicitly strict scope takes local double
+snapshots of named fast inputs. Strict inputs stay strict in fast
+scopes. This cannot recover precision already lost. Other Matrix
+classes keep their original storage and methods.}
 
 \item{keep_classes}{Use local operators on ordinary \code{dgeMatrix} and
 \code{dgCMatrix} inputs, preserving Matrix classes at intermediate steps.
