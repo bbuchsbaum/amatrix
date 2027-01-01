@@ -1,7 +1,7 @@
 Package: amatrix.metal
 Type: Package
 Title: Metal Sparse Backend for 'amatrix' on macOS
-Version: 0.1.0
+Version: 0.2.0
 Authors@R: person("Bradley", "Buchsbaum", email = "brad.buchsbaum@gmail.com", role = c("aut", "cre"))
 Description: Experimental sparse-first GPU backend for the 'amatrix' package
     using Apple 'Metal'. Provides a direct Objective-C++ bridge for sparse
@@ -15,7 +15,7 @@ Encoding: UTF-8
 Depends:
     R (>= 4.3)
 Imports:
-    amatrix,
+    amatrix (>= 0.2.0),
     methods
 Suggests:
     Matrix,

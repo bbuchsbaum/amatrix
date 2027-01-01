@@ -21,7 +21,8 @@ SEXP am_sinkhorn_validate(SEXP x)
 {
     int n = order_of(x);
     const double *src = (const double *)DATAPTR_RO(x);
-    long double *rows = (long double *)R_alloc(n, sizeof(long double));
+    /* R_alloc aligns to 8 bytes only, and long double can need 16. */
+    long double *rows = R_allocLD(n);
     for (int i = 0; i < n; ++i) rows[i] = 0;
     double smallest = DBL_MAX, largest = 0;
     int zero_col = 0;
@@ -75,7 +76,7 @@ SEXP am_sinkhorn_host(SEXP x, SEXP initial, SEXP limit, SEXP tolerance,
     double *dst = REAL(work);
     const double *src = (const double *)DATAPTR_RO(x);
     double *scale = (double *)R_alloc(n, sizeof(double));
-    long double *rows = (long double *)R_alloc(n, sizeof(long double));
+    long double *rows = R_allocLD(n);
     int overflow = 0;
     for (int i = 0; i < n; ++i) {
         scale[i] = REAL(initial)[i];

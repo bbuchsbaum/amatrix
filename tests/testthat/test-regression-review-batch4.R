@@ -93,8 +93,20 @@ test_that("mean, which and isSymmetric work on amatrix objects", {
 
 test_that("mean() and which() work with only amatrix attached", {
   skip_if_not_installed("callr")
-  out <- callr::r(function() {
-    library(amatrix)
+  # Load the copy under test. A bare library(amatrix) fails when the tests run
+  # from the source tree, or finds another version installed on this machine.
+  path <- getNamespaceInfo(asNamespace("amatrix"), "path")
+  installed <- file.exists(file.path(path, "Meta", "package.rds"))
+  if (!installed) {
+    skip_if_not_installed("pkgload")
+    skip_if_not(.pkgload_loads_compiled_code(), "pkgload cannot load compiled code on this R")
+  }
+  out <- callr::r(function(path, installed) {
+    if (installed) {
+      library(amatrix, lib.loc = dirname(path))
+    } else {
+      pkgload::load_all(path, export_all = FALSE, helpers = FALSE, quiet = TRUE)
+    }
     A <- adgeMatrix(matrix(c(1, 0, 3, 0, 5, 6), 2, 3))
     list(
       matrix_attached = "package:Matrix" %in% search(),
@@ -102,7 +114,7 @@ test_that("mean() and which() work with only amatrix attached", {
       which = as.integer(which(A > 2)),
       sym = isSymmetric(adgeMatrix(diag(2)))
     )
-  })
+  }, list(path = path, installed = installed))
   expect_false(out$matrix_attached)
   expect_identical(out$mean, 2.5)
   expect_identical(out$which, c(3L, 5L, 6L))

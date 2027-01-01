@@ -71,26 +71,38 @@ static SEXP scope_binding(SEXP env, SEXP name) {
 #endif
 }
 
+/* The descriptor is well formed, and its driver is still the registered
+ * one, healthy and not turned off by an option. */
+static int first_usable(SEXP state, SEXP entry) {
+    if (TYPEOF(entry) != VECSXP || XLENGTH(entry) != 5) return 0;
+    SEXP key = VECTOR_ELT(entry, 1), flag = VECTOR_ELT(entry, 3);
+    SEXP ready = VECTOR_ELT(entry, 4);
+    if (TYPEOF(key) != SYMSXP || TYPEOF(flag) != SYMSXP ||
+        (TYPEOF(ready) != CLOSXP && TYPEOF(ready) != ENVSXP)) return 0;
+    SEXP registry = PROTECT(scope_binding(state, s_backends));
+    int registered = scope_binding(registry, key) == VECTOR_ELT(entry, 0);
+    UNPROTECT(1);
+    if (!registered) return 0;
+    SEXP table = PROTECT(scope_binding(state, s_health));
+    SEXP health = scope_binding(table, key);
+    UNPROTECT(1);
+    if (TYPEOF(health) != VECSXP || !XLENGTH(health)) return 0;
+    SEXP status = VECTOR_ELT(health, 0);
+    return TYPEOF(status) == STRSXP && XLENGTH(status) == 1 &&
+           STRING_ELT(status, 0) == s_healthy && Rf_GetOption1(flag) == R_NilValue;
+}
+
 /* Only a positive result from the live first-choice driver is conclusive.
  * A driver can supply a prepared .Call in its own R environment and
  * remove it on unload. Never copy a device handle or a native pointer.
  * The descriptor is rebuilt on registration in .amatrix_index_cold_support. */
 SEXP am_first_fast(SEXP state) {
-    SEXP entry = scope_binding(state, s_first_fast);
-    if (TYPEOF(entry) != VECSXP || XLENGTH(entry) != 5) return R_NilValue;
-    SEXP key = VECTOR_ELT(entry, 1), flag = VECTOR_ELT(entry, 3);
+    SEXP entry = PROTECT(scope_binding(state, s_first_fast));
+    if (!first_usable(state, entry)) {
+        UNPROTECT(1);
+        return R_NilValue;
+    }
     SEXP ready = VECTOR_ELT(entry, 4);
-    if (TYPEOF(key) != SYMSXP || TYPEOF(flag) != SYMSXP ||
-        (TYPEOF(ready) != CLOSXP && TYPEOF(ready) != ENVSXP) ||
-        scope_binding(scope_binding(state, s_backends), key) != VECTOR_ELT(entry, 0))
-        return R_NilValue;
-    SEXP health = scope_binding(scope_binding(state, s_health), key);
-    if (TYPEOF(health) != VECSXP || !XLENGTH(health)) return R_NilValue;
-    SEXP status = VECTOR_ELT(health, 0);
-    if (TYPEOF(status) != STRSXP || XLENGTH(status) != 1 ||
-        STRING_ELT(status, 0) != s_healthy || Rf_GetOption1(flag) != R_NilValue)
-        return R_NilValue;
-    PROTECT(entry);
     int prepared = TYPEOF(ready) == ENVSXP;
     SEXP call = PROTECT(prepared ? scope_binding(ready, s_probe) : Rf_lang1(ready));
     if (TYPEOF(call) != LANGSXP) {
@@ -333,8 +345,8 @@ static SEXP eval_short(void *data) {
         if (s->route != R_NilValue && TYPEOF(expr) == LANGSXP && CAR(expr) == s_list &&
             ordinary_base(env, s_list) && bindings_unchanged(s, env))
             ans = simple_result(s, env, expr);
-        if (TYPEOF(expr) == SYMSXP && expr != R_MissingArg &&
-            R_existsVarInFrame(env, expr) && !R_BindingIsActive(expr, env)) {
+        else if (TYPEOF(expr) == SYMSXP && expr != R_MissingArg &&
+                 R_existsVarInFrame(env, expr) && !R_BindingIsActive(expr, env)) {
             ans = PROTECT(Rf_allocVector(VECSXP, 2));
             SET_VECTOR_ELT(ans, 0, scope_binding(env, expr));
             SET_VECTOR_ELT(ans, 1, Rf_ScalarLogical(TRUE));
@@ -385,19 +397,24 @@ static SEXP short_template(am_scope *s, int keep) {
     SEXP precision = s->set_precision == R_NilValue ? s->precision : s->set_precision;
     SEXP policy = s->set_policy == R_NilValue ? s->policy : s->set_policy;
     if (!plain_setting(precision) || !plain_setting(policy)) return R_NilValue;
-    SEXP cache = scope_binding(s->state, s_scopes);
-    if (TYPEOF(cache) != ENVSXP) return R_NilValue;
-    SEXP key = STRING_ELT(policy, 0);
-    if (STRING_ELT(precision, 0) != s_strict) {
-        if (STRING_ELT(precision, 0) != s_fast) return R_NilValue;
-        if (key == PRINTNAME(s_cpu)) return scope_binding(cache, s_cpu_fast);
-        if (key != PRINTNAME(s_auto)) return R_NilValue;
-        SEXP tmpl = scope_binding(cache, s_auto_fast);
+    SEXP key = STRING_ELT(policy, 0), name;
+    int fast = STRING_ELT(precision, 0) != s_strict;
+    if (fast && (STRING_ELT(precision, 0) != s_fast ||
+                 (key != PRINTNAME(s_cpu) && key != PRINTNAME(s_auto)))) return R_NilValue;
+    SEXP cache = PROTECT(scope_binding(s->state, s_scopes));
+    if (TYPEOF(cache) != ENVSXP) {
+        UNPROTECT(1);
+        return R_NilValue;
+    }
+    if (fast) name = key == PRINTNAME(s_cpu) ? s_cpu_fast : s_auto_fast;
+    else name = key == PRINTNAME(s_auto) ? s_auto : Rf_installTrChar(key);
+    SEXP tmpl = scope_binding(cache, name);
+    UNPROTECT(1);
+    if (fast && name == s_auto_fast) {
         if (TYPEOF(tmpl) != VECSXP || XLENGTH(tmpl) < 5) return R_NilValue;
         s->preferred = VECTOR_ELT(tmpl, 3);
-        return tmpl;
     }
-    return scope_binding(cache, key == PRINTNAME(s_auto) ? s_auto : Rf_installTrChar(key));
+    return tmpl;
 }
 
 static int prepare_scope(am_scope *s, SEXP tmpl) {
@@ -453,8 +470,13 @@ static SEXP short_scope(SEXP state, SEXP wrap, SEXP keep, SEXP code, SEXP caller
     s.precision = PROTECT(scope_binding(state, s_precision));
     s.policy = PROTECT(scope_binding(state, s_policy));
     SEXP tmpl = PROTECT(short_template(&s, LOGICAL(keep)[0]));
-    if (!prepare_scope(&s, tmpl) ||
-        (named && LOGICAL(am_scope_masked(wrap, Rf_getAttrib(s.local, R_NamesSymbol)))[0])) {
+    int ready = prepare_scope(&s, tmpl);
+    if (ready && named) {
+        SEXP keys = PROTECT(Rf_getAttrib(s.local, R_NamesSymbol));
+        ready = !LOGICAL(am_scope_masked(wrap, keys))[0];
+        UNPROTECT(1);
+    }
+    if (!ready) {
         UNPROTECT(3);
         return R_NilValue;
     }

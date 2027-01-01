@@ -8,7 +8,7 @@ amatrix_skip_if_no_accelerator()
 }
 \value{
 Invisibly \code{TRUE} when the test may proceed; otherwise the test
-is skipped.
+  is skipped.
 }
 \description{
 For use inside \code{testthat} tests of packages that build on amatrix:

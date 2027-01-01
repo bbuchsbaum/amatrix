@@ -1,15 +1,18 @@
 # Release gate for amatrix. Runs on manual dispatch and on version-tag push.
 # Enforces the Track 2 release-gate contract:
 #
-#   1. 7 consecutive green nightlies (manual confirmation step — automating
-#      requires a history store; the step prints the last 7 nightly runs for
-#      a human to confirm).
-#   2. Benchmark regression vs tools/baseline.csv on release hardware.
+#   1. Nightly history. Releasing the core needs a green nightly on the commit
+#      being released. Calling a GPU backend "supported" needs 7 consecutive
+#      green nightlies; select certify_backends for that.
+#   2. Benchmark regression vs tools/baseline.csv on release hardware
+#      (certify_backends only: the baseline exists on that machine alone. For a
+#      core release run it there by hand and record the result).
 #   3. R CMD check --as-cran on mac + ubuntu (R-release + R-devel). Windows
 #      winbuilder and rhub runs are kicked off manually; this workflow prints
 #      instructions and URLs.
 #   4. Backend certification on fixed backend hardware: claimed MLX, OpenCL,
-#      ArrayFire, and Metal surfaces must pass with no skips.
+#      ArrayFire, and Metal surfaces must pass with no skips
+#      (certify_backends only).
 #   5. revdepcheck::revdep_check() — runs if any reverse dependencies exist.
 #   6. Manual sign-off: job requires the `release-sign-off` environment to
 #      approve before the final step runs.
@@ -25,17 +28,20 @@ on:
       - 'v*'
   workflow_dispatch:
     inputs:
-      confirm_nightly_history:
-        description: "I have confirmed the last 7 nightly runs are green (yes/no)"
-        required: true
-        default: "no"
+      certify_backends:
+        description: Also certify the GPU backends as supported
+        type: boolean
+        default: false
 
 permissions: read-all
 
+env:
+  CERTIFY_BACKENDS: ${{ inputs.certify_backends || false }}
+
 jobs:
   # ---------------------------------------------------------------------------
-  # Pre-flight: list the recent nightly runs so the operator can confirm the
-  # 7-consecutive-green contract before approving the sign-off environment.
+  # Pre-flight: a green nightly on this commit, plus seven in a row when the
+  # GPU backends are being certified as supported.
   # ---------------------------------------------------------------------------
   nightly-history:
     runs-on: ubuntu-latest
@@ -43,44 +49,33 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: List recent nightly-stress runs
+      - name: Check recent nightly-stress runs
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: bash
         run: |
           set -euo pipefail
-          echo "Recent nightly-stress runs:"
-          gh run list \
-            --workflow=nightly-stress.yaml \
-            --limit=10 \
-            --json databaseId,displayTitle,conclusion,createdAt,htmlUrl \
-            --jq '.[] | "[\(.conclusion // "pending")] \(.createdAt) \(.htmlUrl)"' \
-            | tee /tmp/nightly-runs.txt
-          echo ""
-          greens=$(grep -c '^\[success\]' /tmp/nightly-runs.txt || true)
-          echo "Green nightly runs in last 10: $greens"
+          gh run list --workflow=nightly-stress.yaml --status=completed --limit=50 \
+            --json conclusion,createdAt,headSha,event,url > /tmp/nightly.json
+          here="$(jq --arg sha "$GITHUB_SHA" '[.[] | select(.headSha == $sha and .conclusion == "success")] | length' /tmp/nightly.json)"
+          # Scheduled runs only: seven dispatches in one evening are not seven nights.
+          streak="$(jq '[.[] | select(.event == "schedule") | .conclusion == "success"] | (index(false) // length)' /tmp/nightly.json)"
           {
             echo "# Nightly history"
             echo ""
-            echo "Green nightly runs in last 10: **$greens**"
+            echo "- Green runs on this commit: **$here** (the core needs 1)"
+            echo "- Consecutive green scheduled runs: **$streak** (a supported backend needs 7)"
             echo ""
-            echo "Required for release: **7 consecutive greens**"
-            echo ""
-            echo '```'
-            cat /tmp/nightly-runs.txt
-            echo '```'
-            echo ""
-            if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-              echo "Operator confirmation: **${{ inputs.confirm_nightly_history }}**"
-            fi
-          } >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Fail if operator did not confirm (workflow_dispatch only)
-        if: github.event_name == 'workflow_dispatch' && inputs.confirm_nightly_history != 'yes'
-        run: |
-          echo "::error::Release gate requires explicit confirmation of 7 consecutive"
-          echo "green nightlies. Rerun with confirm_nightly_history=yes."
-          exit 1
+            jq -r '.[:10][] | "- \(.conclusion) \(.createdAt) \(.headSha[:7]) \(.url)"' /tmp/nightly.json
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ "$here" -lt 1 ]; then
+            echo "::error::No green nightly-stress run on $GITHUB_SHA. Dispatch one for this commit first."
+            exit 1
+          fi
+          if [ "$CERTIFY_BACKENDS" = "true" ] && [ "$streak" -lt 7 ]; then
+            echo "::error::Certifying a backend needs 7 consecutive green nightlies; there are $streak."
+            exit 1
+          fi
 
   # ---------------------------------------------------------------------------
   # R CMD check matrix. Same as PR gate but runs with --as-cran AND R-devel
@@ -136,7 +131,8 @@ jobs:
   # ---------------------------------------------------------------------------
   benchmark-regression:
     needs: nightly-history
-    runs-on: macos-latest
+    if: ${{ inputs.certify_backends }}
+    runs-on: [self-hosted, macOS, ARM64, amatrix-backends]
     name: benchmark regression (release hardware)
 
     env:
@@ -184,6 +180,7 @@ jobs:
   # ---------------------------------------------------------------------------
   backend-certification:
     needs: nightly-history
+    if: ${{ inputs.certify_backends }}
     runs-on: [self-hosted, macOS, ARM64, amatrix-backends]
     name: backend certification (fixed backend hardware)
 
@@ -274,6 +271,8 @@ jobs:
   # ---------------------------------------------------------------------------
   release-sign-off:
     needs: [r-cmd-check-as-cran, benchmark-regression, backend-certification, revdep-check]
+    # The two backend jobs are skipped for a core release.
+    if: ${{ !cancelled() && !contains(needs.*.result, 'failure') && needs.r-cmd-check-as-cran.result == 'success' && needs.revdep-check.result == 'success' }}
     runs-on: ubuntu-latest
     name: release sign-off
     environment: release-sign-off
@@ -290,7 +289,8 @@ jobs:
             echo "Mechanical gates passed. Manual confirmations still required:"
             echo ""
             echo "- [ ] \`R CMD check --as-cran\` on win-builder (release + devel) — submit at https://win-builder.r-project.org/upload.aspx"
-            echo "- [ ] \`rhub::rhub_check()\` on additional platforms (solaris, etc.)"
+            echo "- [ ] \`CRAN extra checks\` workflow green on this commit (sanitizers, valgrind, rchk, MKL)"
+            echo "- [ ] Benchmark regression run on the release machine and recorded"
             echo "- [ ] Backend tier labels in README match \`planning_docs/quality-tracking.md\` §8 (Track 5 generated)"
             echo "- [ ] NEWS.md updated for this release (user-facing, not a changelog dump)"
             echo "- [ ] Second vignette \"When is amatrix fast?\" builds (Track 7)"

@@ -1,10 +1,32 @@
 #!/bin/sh
+# Choose the MLX library to build against:
+#
+#   1. MLX_C_PREFIX, when set: an existing mlx-c installation, for example
+#      MLX_C_PREFIX=/opt/homebrew/opt/mlx-c. The package then depends on it.
+#   2. A pinned copy of MLX, downloaded here and installed inside the package.
+#      AMATRIX_MLX_DOWNLOADS may name a directory that keeps the two files
+#      between builds, or that already holds them on a machine without network.
+#   3. Homebrew's mlx-c, if the download failed.
+#   4. A mock bridge without GPU support, which installs on any platform.
 
 set -eu
 
-src_dir="src"
-makevars="${src_dir}/Makevars"
+# mlx-c 0.6.0 is written for MLX 0.31.1. Change the two together, and rerun the
+# certification in planning_docs/backend-certification.md.
+mlx_version=0.31.1
+mlx_file="mlx_metal-${mlx_version}-py3-none-macosx_14_0_arm64.whl"
+mlx_url="https://files.pythonhosted.org/packages/39/66/2313497fdbc7fbadf8e026c09366e3f049f9114e65ca4edc23cdb8699186/${mlx_file}"
+mlx_sha=70741174131dbf7fdd479cb730e06e08c358eac3bf7905d9e884e7960cfdd5b8
+mlxc_version=0.6.0
+mlxc_file="mlx-c-${mlxc_version}.tar.gz"
+mlxc_url="https://github.com/ml-explore/mlx-c/archive/refs/tags/v${mlxc_version}.tar.gz"
+mlxc_sha=6ec2eab86ed3ce661c0d9b834027870651546138b7b4470fa8ef5533498c79aa
+
+makevars="src/Makevars"
+work="src/mlx-build"
+lib_dir="inst/mlx/lib"
 prefix=""
+bundled=no
 
 # An Intel R running under Rosetta can still find the native Homebrew
 # installation. It cannot link or load the Apple Silicon bridge.
@@ -17,18 +39,98 @@ case "${R_PLATFORM:-}" in
   *) native=no ;;
 esac
 
+# Usage: fetch file url sha256. Leaves a verified copy in ${work}.
+fetch() {
+  if [ -n "${AMATRIX_MLX_DOWNLOADS:-}" ] && [ -f "${AMATRIX_MLX_DOWNLOADS}/$1" ]; then
+    cp "${AMATRIX_MLX_DOWNLOADS}/$1" "${work}/$1"
+  else
+    echo "configure: downloading $1"
+    curl --fail --silent --show-error --location --retry 3 \
+      --connect-timeout 20 --max-time 900 --output "${work}/$1" "$2" || return 1
+  fi
+  actual="$(shasum -a 256 "${work}/$1" | cut -d ' ' -f 1)"
+  if [ "${actual}" != "$3" ]; then
+    echo "configure: $1 has checksum ${actual}, expected $3" >&2
+    return 1
+  fi
+  if [ -n "${AMATRIX_MLX_DOWNLOADS:-}" ] && [ ! -f "${AMATRIX_MLX_DOWNLOADS}/$1" ]; then
+    mkdir -p "${AMATRIX_MLX_DOWNLOADS}" && cp "${work}/$1" "${AMATRIX_MLX_DOWNLOADS}/$1"
+  fi
+}
+
+# Every step returns its own status: 'set -e' does not apply inside a function
+# that is called from an 'if'.
+build_bundle() {
+  rm -rf "${work}" inst/mlx
+  mkdir -p "${work}/obj" "${lib_dir}" || return 1
+  fetch "${mlx_file}" "${mlx_url}" "${mlx_sha}" || return 1
+  fetch "${mlxc_file}" "${mlxc_url}" "${mlxc_sha}" || return 1
+  unzip -q -o "${work}/${mlx_file}" -d "${work}/mlx" || return 1
+  tar -xzf "${work}/${mlxc_file}" -C "${work}" || return 1
+
+  source_dir="${work}/mlx-c-${mlxc_version}"
+  # Until a caller installs its own handler, mlx-c prints an error and ends the
+  # process, which here is R. Return the error status to the bridge instead.
+  error_source="${source_dir}/mlx/c/error.cpp"
+  sed -e '/^  printf("MLX error: /d' -e '/^  exit(-1);$/d' "${error_source}" > "${work}/error.cpp" || return 1
+  if grep -qE '^ *(printf|exit)\(' "${work}/error.cpp"; then
+    echo "configure: the default error handler of mlx-c has changed" >&2
+    return 1
+  fi
+  mv "${work}/error.cpp" "${error_source}" || return 1
+  : "${R_HOME:=$(R RHOME)}"
+  cxx="$("${R_HOME}/bin/R" CMD config CXX17) $("${R_HOME}/bin/R" CMD config CXX17STD)"
+  echo "configure: compiling mlx-c ${mlxc_version} for MLX ${mlx_version}"
+  # object.cpp is excluded by the mlx-c build as well.
+  for f in "${source_dir}"/mlx/c/*.cpp; do
+    case "$f" in */object.cpp) ;; *) echo "$f" ;; esac
+  done | CXX_COMMAND="${cxx}" xargs -P 2 -I '{}' sh -c '
+    ${CXX_COMMAND} -O2 -DNDEBUG -fPIC -w -I"$1" -I"$2" -c "$3" -o "$4/$(basename "$3" .cpp).o" || exit 255
+  ' sh "${source_dir}" "${work}/mlx/mlx/include" '{}' "${work}/obj" || return 1
+  ar -rcs "${work}/libmlxc.a" "${work}"/obj/*.o || return 1
+
+  # MLX looks for its shader library next to libmlx.dylib.
+  mv "${work}/mlx/mlx/lib/libmlx.dylib" "${work}/mlx/mlx/lib/mlx.metallib" "${lib_dir}/" || return 1
+  cp "${source_dir}/LICENSE" inst/mlx/LICENSE-mlx-c || return 1
+  cp "${work}/mlx/mlx_metal-${mlx_version}.dist-info/licenses/LICENSE" inst/mlx/LICENSE-mlx || return 1
+  rm -rf "${work}/mlx" "${work}/obj" "${work}/${mlx_file}" "${work}/${mlxc_file}"
+}
+
 if [ "$native" = no ]; then
   echo "configure: MLX needs an Apple Silicon build of R"
-elif [ -n "${MLX_C_PREFIX:-}" ] && [ -d "${MLX_C_PREFIX}" ]; then
+elif [ -n "${MLX_C_PREFIX:-}" ]; then
   prefix="${MLX_C_PREFIX}"
-elif command -v brew >/dev/null 2>&1; then
-  maybe_prefix="$(brew --prefix mlx-c 2>/dev/null || true)"
-  if [ -n "${maybe_prefix}" ] && [ -d "${maybe_prefix}" ]; then
-    prefix="${maybe_prefix}"
+elif build_bundle; then
+  bundled=yes
+else
+  rm -rf "${work}" inst/mlx
+  echo "configure: could not prepare the bundled MLX library" >&2
+  if command -v brew >/dev/null 2>&1; then
+    maybe_prefix="$(brew --prefix mlx-c 2>/dev/null || true)"
+    if [ -n "${maybe_prefix}" ] && [ -d "${maybe_prefix}" ]; then
+      prefix="${maybe_prefix}"
+    fi
   fi
 fi
 
-if [ -n "${prefix}" ] && [ -f "${prefix}/include/mlx/c/mlx.h" ] && [ -f "${prefix}/lib/libmlxc.dylib" ]; then
+if [ "${bundled}" = yes ]; then
+  # pkgload copies the shared object from src/ to a temporary directory and
+  # loads it there, so a build in a source tree needs that tree's path as well.
+  # R CMD INSTALL unpacks a source package into a directory named R.INSTALL*,
+  # which will not exist later. (A library that is not found must be avoided:
+  # R copies the loader's message, which can be long, to a buffer of 1000 bytes.)
+  tree_rpath=""
+  case "$(pwd)" in
+    */R.INSTALL*|*[\ \|\&]*) ;;
+    *) tree_rpath="-Wl,-rpath,$(pwd)/${lib_dir}" ;;
+  esac
+  sed \
+    -e "s|@MLX_CPPFLAGS@|-DHAVE_MLXC -Imlx-build/mlx-c-${mlxc_version}|g" \
+    -e "s|@MLX_LIBS@|mlx-build/libmlxc.a -L../${lib_dir} -lmlx -Wl,-rpath,@loader_path/../mlx/lib ${tree_rpath} -lc++ -framework Metal -framework Foundation|g" \
+    -e "s|@METAL_OBJECT@|metal_probe.o|g" \
+    src/Makevars.in > "${makevars}"
+  echo "configure: using bundled MLX ${mlx_version}"
+elif [ -n "${prefix}" ] && [ -f "${prefix}/include/mlx/c/mlx.h" ] && [ -f "${prefix}/lib/libmlxc.dylib" ]; then
   # libmlxc links against the MLX C++ core (libmlx). Derive its prefix from
   # MLX_PREFIX or Homebrew, and only append the extra -L/-rpath when it
   # resolves so a missing brew doesn't emit a bogus "-L/lib" flag.
@@ -54,13 +156,13 @@ if [ -n "${prefix}" ] && [ -f "${prefix}/include/mlx/c/mlx.h" ] && [ -f "${prefi
     -e "s|@MLX_CPPFLAGS@|-DHAVE_MLXC -I${mlx_prefix_escaped}/include|g" \
     -e "s|@MLX_LIBS@|${mlx_libs}|g" \
     -e "s|@METAL_OBJECT@|metal_probe.o|g" \
-    "${src_dir}/Makevars.in" > "${makevars}"
+    src/Makevars.in > "${makevars}"
   echo "configure: using mlx-c from ${prefix}"
 else
   sed \
     -e "s|@MLX_CPPFLAGS@||g" \
     -e "s|@MLX_LIBS@||g" \
     -e "s|@METAL_OBJECT@||g" \
-    "${src_dir}/Makevars.in" > "${makevars}"
-  echo "configure: native mlx-c unavailable, building mock bridge only"
+    src/Makevars.in > "${makevars}"
+  echo "configure: MLX unavailable, building a mock bridge WITHOUT GPU support"
 fi

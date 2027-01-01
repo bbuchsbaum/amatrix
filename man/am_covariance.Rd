@@ -4,7 +4,13 @@
 \alias{am_covariance}
 \title{Backend-dispatched covariance matrix}
 \usage{
-am_covariance(X, center = TRUE, sample = TRUE, weights = NULL, block_size = NULL)
+am_covariance(
+  X,
+  center = TRUE,
+  sample = TRUE,
+  weights = NULL,
+  block_size = NULL
+)
 }
 \arguments{
 \item{X}{Numeric matrix, \code{adgeMatrix}, or sparse \code{adgCMatrix} /

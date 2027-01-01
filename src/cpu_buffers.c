@@ -102,17 +102,15 @@ SEXP am_buffer_acquire(SEXP pool, R_xlen_t n, int *reused) {
     trim(slots, stats, stats[LIMIT]);
     if (bytes > stats[LIMIT]) return Rf_allocVector(REALSXP, n);
 
-    SEXP data = R_NilValue;
-    for (int i = (int) stats[COUNT] - 1; i >= 0; --i) {
-        if (XLENGTH(VECTOR_ELT(slots, i)) == n) {
-            data = PROTECT(VECTOR_ELT(slots, i));
-            remove_slot(slots, stats, i);
-            stats[REUSES]++;
-            if (reused) *reused = 1;
-            break;
-        }
-    }
-    if (data == R_NilValue) {
+    SEXP data;
+    int found = (int) stats[COUNT] - 1;
+    while (found >= 0 && XLENGTH(VECTOR_ELT(slots, found)) != n) --found;
+    if (found >= 0) {
+        data = PROTECT(VECTOR_ELT(slots, found));
+        remove_slot(slots, stats, found);
+        stats[REUSES]++;
+        if (reused) *reused = 1;
+    } else {
         trim(slots, stats, stats[LIMIT] - bytes);
         data = PROTECT(Rf_allocVector(REALSXP, n));
     }

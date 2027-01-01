@@ -214,4 +214,6 @@ Use `amatrix_bind_resident()` only when you need to optimize a particularly hot 
 
 ## Where next?
 
+If you already have code that uses Matrix, see `vignette("matrix-code", package = "amatrix")`.
+
 The next functions to explore are `adgeMatrix()`, `am_many_lm()`, `amatrix_backend_status()`, and `amatrix_explain()`. If you want to audit a single operation more deeply, start with `amatrix_backend_plan()` and then compare that compact plan to the printed explanation from `amatrix_explain()`.

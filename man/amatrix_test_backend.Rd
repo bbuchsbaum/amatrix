@@ -16,8 +16,8 @@ amatrix_test_backend(
 }
 \value{
 A backend list suitable for \code{\link{amatrix_register_backend}}.
-Its \code{calls} element is an environment holding one integer counter
-per operation that has been invoked.
+  Its \code{calls} element is an environment holding one integer counter
+  per operation that has been invoked.
 }
 \description{
 Builds a backend that satisfies the amatrix backend contract by delegating

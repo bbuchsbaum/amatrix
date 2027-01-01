@@ -31,7 +31,11 @@ test_that("amatrix_use_gpu is quiet when asked and returns name or FALSE", {
   old_precision <- amatrix_default_precision()
   old_policy <- amatrix_default_policy()
   old_env <- Sys.getenv("AMATRIX_MLX_PROBE_GPU", unset = NA)
+  # The flag carries the cached probe verdict to the driver, so undo both.
+  verdicts <- amatrix:::.amatrix_contained_probe_cache
+  old_verdict <- verdicts$mlx
   on.exit({
+    if (is.null(old_verdict)) rm(list = intersect("mlx", ls(verdicts)), envir = verdicts)
     amatrix_set_default_precision(old_precision)
     amatrix_set_default_policy(old_policy)
     if (is.na(old_env)) Sys.unsetenv("AMATRIX_MLX_PROBE_GPU")

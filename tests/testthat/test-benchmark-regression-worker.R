@@ -36,8 +36,8 @@ run_benchmark_regression_entry <- function(ctx, mode, output_dir, args) {
   script_path <- ctx$script_path
   rscript <- file.path(R.home("bin"), "Rscript")
 
-  # A missing baseline is created by the harness, which also appends
-  # history next to it. Keep both inside the disposable test output.
+  # The harness writes a missing baseline and appends to the history beside it.
+  # Keep both out of the repository's tools directory.
   cli_args <- c(args, paste0("--output-dir=", output_dir),
                 paste0("--baseline=", file.path(output_dir, "baseline.csv")))
   if (identical(mode, "direct-file")) {

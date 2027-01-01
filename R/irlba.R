@@ -341,7 +341,7 @@ am_irlba_native <- function(A,
 
   compiled <- tryCatch(
     .Call(
-      "amatrix_block_reorth_bridge", PACKAGE = "amatrix",
+      amatrix_block_reorth_bridge,
       z_mat,
       basis_mat,
       as.logical(return_projection)
@@ -404,7 +404,7 @@ am_irlba_native <- function(A,
 
   compiled <- tryCatch(
     .Call(
-      "amatrix_block_reorth_prefix_bridge", PACKAGE = "amatrix",
+      amatrix_block_reorth_prefix_bridge,
       z_mat,
       basis_mat,
       basis_cols,
@@ -442,7 +442,7 @@ am_irlba_native <- function(A,
   }
 
   compiled <- tryCatch(
-    .Call("amatrix_block_thin_qr_bridge", z_mat, PACKAGE = "amatrix"),
+    .Call(amatrix_block_thin_qr_bridge, z_mat),
     error = function(e) NULL
   )
   if (!is.null(compiled)) {

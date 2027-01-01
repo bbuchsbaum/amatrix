@@ -336,9 +336,14 @@ optional_backend_specs <- function() {
 }
 
 skip_if_backend_package_missing <- function(spec) {
-  if (is.null(optional_backend_namespace(spec$package))) {
+  ns <- optional_backend_namespace(spec$package)
+  if (is.null(ns)) {
     testthat::skip(sprintf("Optional backend package '%s' is not installed", spec$package))
   }
+  # The core refuses such a package. test-backend-contract.R checks that the
+  # packages in this source tree match.
+  mismatch <- amatrix:::.amatrix_backend_contract_problem(spec$package, ns)
+  if (!is.na(mismatch)) testthat::skip(mismatch)
 }
 
 optional_backend_namespace <- function(package) {
@@ -435,6 +440,9 @@ backend_package_available <- function(spec) {
   ns <- optional_backend_namespace(spec$package)
   if (is.null(ns)) {
     stop(sprintf("backend package '%s' is unavailable", spec$package), call. = FALSE)
+  }
+  if (!is.na(amatrix:::.amatrix_backend_contract_problem(spec$package, ns))) {
+    return(FALSE)
   }
   # The availability probe itself can error in degraded harnesses (e.g. the
   # namespace loaded from source without its compiled bridge, so .Call cannot

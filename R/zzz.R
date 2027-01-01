@@ -263,7 +263,7 @@
       if (!.amatrix_optional_backend_enabled(spec)) next
       policy <- .amatrix_optional_backend_probe_policy(name, spec)
       parts[name] <- if (isTRUE(policy$allowed) && isTRUE(spec$auto_probe)) {
-        sprintf("%s ready (activates on first use)", name)
+        sprintf("%s installed (activates on first use)", name)
       } else if (isTRUE(policy$allowed)) {
         sprintf("%s installed (enable with amatrix_use_gpu())", name)
       } else {

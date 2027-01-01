@@ -15,7 +15,13 @@ A data frame with columns \code{backend}, \code{package},
 One row per known GPU backend with the state of every gate between
 "installed" and "computing on the GPU": package installed, backend
 registered, device available, health, and the registry's recorded
-reason when something is off.
+reason when something is off. The reason says so when a backend package
+was built without its GPU library, or for another version of
+\pkg{amatrix}, and gives the command that replaces it.
+}
+\details{
+If \pkg{amatrix.mlx} is installed, this call loads it and checks the
+device in a separate process, unless that was already done or is disabled.
 }
 \examples{
 amatrix_gpu_status()
