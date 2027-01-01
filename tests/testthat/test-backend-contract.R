@@ -73,8 +73,29 @@ test_that("status explains a build without GPU support", {
   info <- amatrix.mlx::amatrix_mlx_bridge_info()
   if (identical(info$engine, "mock-c-bridge")) {
     expect_match(reason, "built without its GPU library", fixed = TRUE)
+    # An earlier test can leave the flag at "0" after a failed probe, with the
+    # driver unregistered. Status would then report the flag. Probing a build
+    # without a GPU library is safe.
+    withr::local_envvar(AMATRIX_MLX_PROBE_GPU = NA)
+    withr::local_options(amatrix.auto_probe = TRUE)
+    state <- amatrix:::.amatrix_state
+    driver <- get0("mlx", envir = state$backends, inherits = FALSE)
+    health <- state$backend_health[["mlx"]]
+    withr::defer({
+      if (is.null(driver)) {
+        suppressWarnings(rm("mlx", envir = state$backends))
+      } else {
+        assign("mlx", driver, envir = state$backends)
+      }
+      state$backend_health[["mlx"]] <- health
+    })
+    # An installed build of another version is refused before it is probed.
+    mismatch <- amatrix:::.amatrix_backend_contract_problem("amatrix.mlx")
     status <- amatrix_gpu_status()
-    expect_identical(status$reason[status$backend == "mlx"], reason)
+    expect_identical(
+      status$reason[status$backend == "mlx"],
+      if (is.na(mismatch)) reason else mismatch
+    )
   } else {
     expect_identical(reason, NA_character_)
   }

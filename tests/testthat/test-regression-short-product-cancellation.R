@@ -6,7 +6,7 @@ test_that("short products defer ill-conditioned sums to the linked BLAS", {
     x <- new("dgeMatrix", Dim = c(n, n),
              x = rep(rep_len(c(2^53, 1, -2^53, 2), n), each = n))
     y <- new("dgeMatrix", Dim = c(n, n), x = rep(1, n * n))
-    ref <- x %*% y
+    ref <- linked_blas_product(x, y)
     got <- adgeMatrix(x, mode = "exact") %*% adgeMatrix(y, mode = "exact")
     expect_identical(got@x, ref@x)
     expect_identical(with_amatrix(keep_classes = TRUE, code = x %*% y), ref)
