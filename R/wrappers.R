@@ -1612,7 +1612,8 @@ am_qr <- function(x, ...) {
     z_info <- .amatrix_prepare_resident_arg(z_am, backend_name)
     if (!is.null(z_info)) {
       q_key <- .amatrix_next_resident_key(backend_name)
-      backend$qr_Q_resident(z_info$key, q_key)
+      .amatrix_device_call("qr", backend_name, z_am@precision,
+                           backend$qr_Q_resident(z_info$key, q_key))
       .amatrix_cleanup_temp_resident(list(z_info), backend_name)
       # Materialize Q for the host slot (dims/fallback paths).
       # Q is p×k_over — small relative to the data matrix.
@@ -1752,8 +1753,10 @@ am_crossprod_weighted <- function(X, w) {
           .amatrix_cleanup_temp_resident_safe(list(lhs), backend_name)
         }, add = TRUE)
         result <- tryCatch({
-          backend$broadcast_ewise_resident(lhs$key, sqrt_w, 1L, "*", scaled_key)
-          val <- backend$crossprod_resident(scaled_key, NULL, out_key)
+          .amatrix_device_call("broadcast_ewise", backend_name, X_arg@precision,
+            backend$broadcast_ewise_resident(lhs$key, sqrt_w, 1L, "*", scaled_key))
+          val <- .amatrix_device_call("crossprod", backend_name, X_arg@precision,
+            backend$crossprod_resident(scaled_key, NULL, out_key))
           val
         }, error = function(e) NULL)
         if (!is.null(result)) {
@@ -1822,8 +1825,10 @@ am_tcrossprod_weighted <- function(X, w) {
           .amatrix_cleanup_temp_resident_safe(list(lhs), backend_name)
         }, add = TRUE)
         result <- tryCatch({
-          backend$broadcast_ewise_resident(lhs$key, sqrt_w, 1L, "*", scaled_key)
-          val <- backend$tcrossprod_resident(scaled_key, NULL, out_key)
+          .amatrix_device_call("broadcast_ewise", backend_name, X_arg@precision,
+            backend$broadcast_ewise_resident(lhs$key, sqrt_w, 1L, "*", scaled_key))
+          val <- .amatrix_device_call("tcrossprod", backend_name, X_arg@precision,
+            backend$tcrossprod_resident(scaled_key, NULL, out_key))
           val
         }, error = function(e) NULL)
         if (!is.null(result)) {
@@ -1911,12 +1916,15 @@ am_xty_weighted <- function(X, w, y) {
         }, add = TRUE)
         result <- tryCatch({
           # Scale X rows by sqrt(w) on GPU
-          backend$broadcast_ewise_resident(lhs$key, sqrt_w, 1L, "*", x_scaled_key)
+          .amatrix_device_call("broadcast_ewise", backend_name, X_arg@precision,
+            backend$broadcast_ewise_resident(lhs$key, sqrt_w, 1L, "*", x_scaled_key))
           # Upload and scale y rows by sqrt(w) on GPU
           backend$resident_store(y_key, y_mat)
-          backend$broadcast_ewise_resident(y_key, sqrt_w, 1L, "*", y_scaled_key)
+          .amatrix_device_call("broadcast_ewise", backend_name, X_arg@precision,
+            backend$broadcast_ewise_resident(y_key, sqrt_w, 1L, "*", y_scaled_key))
           # crossprod(X_scaled, y_scaled)
-          val <- backend$crossprod_resident(x_scaled_key, y_scaled_key, out_key)
+          val <- .amatrix_device_call("crossprod", backend_name, X_arg@precision,
+            backend$crossprod_resident(x_scaled_key, y_scaled_key, out_key))
           val
         }, error = function(e) NULL)
         if (!is.null(result)) {
@@ -2055,7 +2063,7 @@ am_crossprod_add_diag <- function(X, lambda) {
       stop("lambda must be a scalar or length ncol(X)", call. = FALSE)
     diag(xtx_m) <- diag(xtx_m) + as.double(lambda)
   }
-  .amatrix_execution_event("add_diag", "cpu", "host", "strict")
+  .amatrix_execution_event("add_diag", "cpu", "host", "strict", "host-only step")
   .amatrix_rewrap_like(X_arg, xtx_m)
 }
 
@@ -2391,7 +2399,8 @@ am_dot <- function(x, y) {
   lhs <- .amatrix_prepare_resident_arg(x, backend_name)
   if (is.null(lhs)) return(NULL)
   out_key <- .amatrix_next_resident_key(backend_name)
-  value   <- backend[[fn_name]](lhs$key, labels, K, out_key)
+  value   <- .amatrix_device_call(op_name, backend_name, x@precision,
+                                  backend[[fn_name]](lhs$key, labels, K, out_key))
   .amatrix_cleanup_temp_resident(list(lhs), backend_name)
   # Bridge returns a plain R matrix; fall back to resident_materialize if not
   if (!is.matrix(value)) value <- backend$resident_materialize(out_key)
@@ -2435,16 +2444,18 @@ am_segment_sum <- function(x, labels, K) {
     return(out)
   }
   if (!inherits(x, "adgeMatrix"))
-    return(.am_segment_sum_cpu(as.matrix(x), labels, K))
+    return(.amatrix_cpu_call("segment_sum", .am_segment_sum_cpu(as.matrix(x), labels, K)))
   # Size gate: GPU kernel launch overhead exceeds compute for small matrices.
   # Fall back to CPU when n*p < amatrix.segment_min_size (default 500k).
   seg_min <- as.numeric(getOption("amatrix.segment_min_size", 500000L))
   if (nrow(x) * ncol(x) < seg_min)
-    return(.am_segment_sum_cpu(as.matrix(amatrix_materialize_host(x)), labels, K))
+    return(.amatrix_cpu_call("segment_sum",
+      .am_segment_sum_cpu(as.matrix(amatrix_materialize_host(x)), labels, K)))
   choice   <- .amatrix_backend_for(x, "segment_sum")
   resident <- .am_try_resident_segment_op(x, labels, K, choice$name, "segment_sum")
   if (is.null(resident))
-    return(.am_segment_sum_cpu(as.matrix(amatrix_materialize_host(x)), labels, K))
+    return(.amatrix_cpu_call("segment_sum",
+      .am_segment_sum_cpu(as.matrix(amatrix_materialize_host(x)), labels, K)))
   .am_segment_resident_wrap(x, resident, choice$name)
 }
 
@@ -2484,15 +2495,17 @@ am_segment_mean <- function(x, labels, K) {
     return(out)
   }
   if (!inherits(x, "adgeMatrix"))
-    return(.am_segment_mean_cpu(as.matrix(x), labels, K))
+    return(.amatrix_cpu_call("segment_mean", .am_segment_mean_cpu(as.matrix(x), labels, K)))
   # Size gate: same as segment_sum — CPU is faster for small n*p.
   seg_min <- as.numeric(getOption("amatrix.segment_min_size", 500000L))
   if (nrow(x) * ncol(x) < seg_min)
-    return(.am_segment_mean_cpu(as.matrix(amatrix_materialize_host(x)), labels, K))
+    return(.amatrix_cpu_call("segment_mean",
+      .am_segment_mean_cpu(as.matrix(amatrix_materialize_host(x)), labels, K)))
   choice   <- .amatrix_backend_for(x, "segment_mean")
   resident <- .am_try_resident_segment_op(x, labels, K, choice$name, "segment_mean")
   if (is.null(resident))
-    return(.am_segment_mean_cpu(as.matrix(amatrix_materialize_host(x)), labels, K))
+    return(.amatrix_cpu_call("segment_mean",
+      .am_segment_mean_cpu(as.matrix(amatrix_materialize_host(x)), labels, K)))
   .am_segment_resident_wrap(x, resident, choice$name)
 }
 
@@ -2653,7 +2666,8 @@ setMethod("sweep", "adgCMatrix", function(x, MARGIN, STATS, FUN = "-", check.mar
   lhs <- .amatrix_prepare_resident_arg(A, backend_name)
   if (is.null(lhs)) return(NULL)
   out_key <- .amatrix_next_resident_key(backend_name)
-  value   <- backend$addmm_resident(lhs$key, B_mat, C_mat, alpha, beta, out_key)
+  value   <- .amatrix_device_call("addmm", backend_name, A@precision,
+    backend$addmm_resident(lhs$key, B_mat, C_mat, alpha, beta, out_key))
   .amatrix_cleanup_temp_resident(list(lhs), backend_name)
   if (!is.matrix(value)) value <- backend$resident_materialize(out_key)
   list(value = value, key = out_key)
@@ -2682,7 +2696,7 @@ am_addmm <- function(A, B, C = NULL, alpha = 1.0, beta = 1.0) {
 
   if (!inherits(A, "adgeMatrix")) {
     A_mat <- as.matrix(A); storage.mode(A_mat) <- "double"
-    return(.am_addmm_cpu(A_mat, B_mat, C_mat, alpha, beta))
+    return(.amatrix_cpu_call("addmm", .am_addmm_cpu(A_mat, B_mat, C_mat, alpha, beta)))
   }
 
   choice   <- .amatrix_backend_for(A, "addmm")
@@ -2696,7 +2710,7 @@ am_addmm <- function(A, B, C = NULL, alpha = 1.0, beta = 1.0) {
   }
 
   A_mat <- as.matrix(amatrix_materialize_host(A)); storage.mode(A_mat) <- "double"
-  .am_addmm_cpu(A_mat, B_mat, C_mat, alpha, beta)
+  .amatrix_cpu_call("addmm", .am_addmm_cpu(A_mat, B_mat, C_mat, alpha, beta))
 }
 
 # ── pairwise_sqdist_argmin (amatrix-zas) ───────────────────────────────────
@@ -2737,12 +2751,15 @@ am_addmm <- function(A, B, C = NULL, alpha = 1.0, beta = 1.0) {
   d1_key     <- .amatrix_next_resident_key(backend_name)
   d_key      <- .amatrix_next_resident_key(backend_name)
 
+  run <- function(op, code) .amatrix_device_call(op, backend_name, X@precision, code)
   tryCatch({
-    backend$matmul_resident(lhs_X$key, Ct_key, cross_key)
-    backend$ewise_resident(cross_key, -2.0, "*", neg2_key)
-    backend$broadcast_ewise_resident(neg2_key, as.double(x_norms), 1L, "+", d1_key)
-    backend$broadcast_ewise_resident(d1_key, as.double(c_norms), 2L, "+", d_key)
-    labels0 <- backend$rowargmin_resident(d_key)
+    run("matmul", backend$matmul_resident(lhs_X$key, Ct_key, cross_key))
+    run("ewise", backend$ewise_resident(cross_key, -2.0, "*", neg2_key))
+    run("broadcast_ewise",
+        backend$broadcast_ewise_resident(neg2_key, as.double(x_norms), 1L, "+", d1_key))
+    run("broadcast_ewise",
+        backend$broadcast_ewise_resident(d1_key, as.double(c_norms), 2L, "+", d_key))
+    labels0 <- run("rowargmin", backend$rowargmin_resident(d_key))
     labels0 + 1L   # 0-indexed → 1-indexed
   }, error = function(e) NULL,
   finally = {
@@ -2803,7 +2820,8 @@ am_pairwise_sqdist_argmin <- function(X, Ct, x_norms = NULL, c_norms = NULL) {
   if (!inherits(X, "adgeMatrix")) {
     X_mat <- if (is.null(X_mat)) as.matrix(X) else X_mat
     storage.mode(X_mat) <- "double"
-    return(.pairwise_sqdist_argmin_cpu(X_mat, Ct_mat, x_norms, c_norms))
+    return(.amatrix_cpu_call("pairwise_sqdist_argmin",
+      .pairwise_sqdist_argmin_cpu(X_mat, Ct_mat, x_norms, c_norms)))
   }
 
   choice <- .amatrix_backend_for(X, "matmul")
@@ -2813,7 +2831,8 @@ am_pairwise_sqdist_argmin <- function(X, Ct, x_norms = NULL, c_norms = NULL) {
   # Fallback: materialize and use CPU
   X_mat <- if (is.null(X_mat)) as.matrix(amatrix_materialize_host(X)) else X_mat
   storage.mode(X_mat) <- "double"
-  .pairwise_sqdist_argmin_cpu(X_mat, Ct_mat, x_norms, c_norms)
+  .amatrix_cpu_call("pairwise_sqdist_argmin",
+                    .pairwise_sqdist_argmin_cpu(X_mat, Ct_mat, x_norms, c_norms))
 }
 
 .am_scatter_mean_cpu <- function(X_mat, labels, K) {
@@ -2840,7 +2859,8 @@ am_pairwise_sqdist_argmin <- function(X, Ct, x_norms = NULL, c_norms = NULL) {
   if (!is.function(backend$scatter_mean_resident)) return(NULL)
   lhs <- .amatrix_prepare_resident_arg(x, backend_name)
   if (is.null(lhs)) return(NULL)
-  result <- backend$scatter_mean_resident(lhs$key, labels, K)
+  result <- .amatrix_device_call("scatter_mean", backend_name, x@precision,
+                                 backend$scatter_mean_resident(lhs$key, labels, K))
   .amatrix_cleanup_temp_resident(list(lhs), backend_name)
   result
 }
@@ -2870,14 +2890,15 @@ am_scatter_mean <- function(x, labels, K) {
   counts <- tabulate(labels, nbins = K)   # O(n), always on CPU
 
   if (!inherits(x, "adgeMatrix")) {
-    return(.am_scatter_mean_cpu(as.matrix(x), labels, K))
+    return(.amatrix_cpu_call("scatter_mean", .am_scatter_mean_cpu(as.matrix(x), labels, K)))
   }
 
   choice <- .amatrix_backend_for(x, "scatter_mean")
   sums   <- .amatrix_try_resident_scatter_mean(x, labels, K, choice$name)
 
   if (is.null(sums)) {
-    return(.am_scatter_mean_cpu(as.matrix(amatrix_materialize_host(x)), labels, K))
+    return(.amatrix_cpu_call("scatter_mean",
+      .am_scatter_mean_cpu(as.matrix(amatrix_materialize_host(x)), labels, K)))
   }
 
   # sums is K×p; divide each row by cluster count
@@ -2973,7 +2994,7 @@ am_sweep <- function(x, MARGIN, STATS, FUN = "-") {
   if (!is.function(backend[[fn_name]])) return(NULL)
   lhs <- .amatrix_prepare_resident_arg(x, backend_name)
   if (is.null(lhs)) return(NULL)
-  result <- backend[[fn_name]](lhs$key)
+  result <- .amatrix_device_call(kind, backend_name, x@precision, backend[[fn_name]](lhs$key))
   .amatrix_cleanup_temp_resident(list(lhs), backend_name)
   result
 }
@@ -2989,11 +3010,11 @@ am_sweep <- function(x, MARGIN, STATS, FUN = "-") {
 }
 
 .am_argreduce <- function(x, kind) {
-  if (!inherits(x, "adgeMatrix")) return(.am_argreduce_cpu(x, kind))
+  if (!inherits(x, "adgeMatrix")) return(.amatrix_cpu_call(kind, .am_argreduce_cpu(x, kind)))
   choice <- .amatrix_backend_for(x, "argmax")
   result <- .amatrix_try_resident_argreduce(x, kind, choice$name)
   if (!is.null(result)) return(result)
-  .am_argreduce_cpu(x, kind)
+  .amatrix_cpu_call(kind, .am_argreduce_cpu(x, kind))
 }
 
 #' Row and column argmax/argmin
@@ -3200,6 +3221,9 @@ am_set_dimnames <- function(x, value) {
     name <- preferred_backend
   }
 
+  # A plain matrix takes the session policy. "gpu" is not a driver name.
+  if (identical(name, "gpu")) name <- .amatrix_gpu_preference()
+
   # Both direct bridges compute in float32. A device preference cannot
   # relax either operand's precision or an explicit CPU policy.
   if (isTRUE(.amatrix_state$strict_scope) || identical(precision, "strict") || identical(policy, "cpu")) {
@@ -3230,15 +3254,18 @@ am_set_dimnames <- function(x, value) {
   y_host <- if (is.null(Y)) NULL else .am_as_double_matrix(Y)
 
   if (identical(spec$name, "cpu")) {
-    return(if (is.null(y_host)) tcrossprod(x_host) else tcrossprod(x_host, y_host))
+    return(.amatrix_cpu_call("tcrossprod",
+      if (is.null(y_host)) tcrossprod(x_host) else tcrossprod(x_host, y_host)))
   }
 
   if (identical(spec$name, "arrayfire") && isTRUE(.am_af_ok())) {
-    return(getExportedValue("amatrix.arrayfire", "amatrix_arrayfire_tcrossprod_host_bridge")(x_host, y_host))
+    return(.amatrix_device_call("tcrossprod", "arrayfire", spec$precision, path = "cold",
+      getExportedValue("amatrix.arrayfire", "amatrix_arrayfire_tcrossprod_host_bridge")(x_host, y_host)))
   }
 
   if (identical(spec$name, "mlx") && isTRUE(.am_mlx_ok())) {
-    return(getExportedValue("amatrix.mlx", "amatrix_mlx_tcrossprod_host_bridge")(x_host, y_host))
+    return(.amatrix_device_call("tcrossprod", "mlx", spec$precision, path = "cold",
+      getExportedValue("amatrix.mlx", "amatrix_mlx_tcrossprod_host_bridge")(x_host, y_host)))
   }
 
   if (identical(spec$name, "opencl")) {
@@ -3249,14 +3276,17 @@ am_set_dimnames <- function(x, value) {
 
   if (identical(spec$name, "auto")) {
     if (isTRUE(.am_af_ok())) {
-      return(getExportedValue("amatrix.arrayfire", "amatrix_arrayfire_tcrossprod_host_bridge")(x_host, y_host))
+      return(.amatrix_device_call("tcrossprod", "arrayfire", spec$precision, path = "cold",
+      getExportedValue("amatrix.arrayfire", "amatrix_arrayfire_tcrossprod_host_bridge")(x_host, y_host)))
     }
     if (isTRUE(.am_mlx_ok())) {
-      return(getExportedValue("amatrix.mlx", "amatrix_mlx_tcrossprod_host_bridge")(x_host, y_host))
+      return(.amatrix_device_call("tcrossprod", "mlx", spec$precision, path = "cold",
+      getExportedValue("amatrix.mlx", "amatrix_mlx_tcrossprod_host_bridge")(x_host, y_host)))
     }
   }
 
-  if (is.null(y_host)) tcrossprod(x_host) else tcrossprod(x_host, y_host)
+  .amatrix_cpu_call("tcrossprod",
+    if (is.null(y_host)) tcrossprod(x_host) else tcrossprod(x_host, y_host))
 }
 
 # MLX is preferred on Apple Silicon (39x vs 9x speedup in benchmarks).
@@ -3272,11 +3302,13 @@ am_set_dimnames <- function(x, value) {
   y_eff <- if (is.null(y_host)) x_host else y_host
 
   if (identical(spec$name, "arrayfire") && isTRUE(.am_af_ok())) {
-    return(getExportedValue("amatrix.arrayfire", "amatrix_arrayfire_dist_sq_host_bridge")(x_host, y_host))
+    return(.amatrix_device_call("dist", "arrayfire", spec$precision, path = "cold",
+      getExportedValue("amatrix.arrayfire", "amatrix_arrayfire_dist_sq_host_bridge")(x_host, y_host)))
   }
 
   if (identical(spec$name, "auto") && isTRUE(.am_af_ok())) {
-    return(getExportedValue("amatrix.arrayfire", "amatrix_arrayfire_dist_sq_host_bridge")(x_host, y_host))
+    return(.amatrix_device_call("dist", "arrayfire", spec$precision, path = "cold",
+      getExportedValue("amatrix.arrayfire", "amatrix_arrayfire_dist_sq_host_bridge")(x_host, y_host)))
   }
 
   G <- .am_metric_tcrossprod_backend(X, Y, spec = spec)
@@ -3292,15 +3324,17 @@ am_set_dimnames <- function(x, value) {
 
   # AF bridge computes entire kernel in C — no R allocation overhead.
   if ((identical(spec$name, "arrayfire") || identical(spec$name, "auto")) && isTRUE(.am_af_ok())) {
-    out <- getExportedValue("amatrix.arrayfire", "amatrix_arrayfire_kernel_host_bridge")(
-      x_host, y_host, kernel,
-      as.double(sigma), as.integer(degree), as.double(coef)
-    )
+    out <- .amatrix_device_call("kernel", "arrayfire", spec$precision, path = "cold",
+      getExportedValue("amatrix.arrayfire", "amatrix_arrayfire_kernel_host_bridge")(
+        x_host, y_host, kernel,
+        as.double(sigma), as.integer(degree), as.double(coef)
+      ))
     return(.am_kernel_finalize(out, kernel, y_host, zero_diag))
   }
   # MLX: GPU GEMM + R-level transforms (cheap for linear/poly/cosine; heavier for rbf/lap)
   if (identical(spec$name, "mlx") && isTRUE(.am_mlx_ok())) {
-    G <- getExportedValue("amatrix.mlx", "amatrix_mlx_tcrossprod_host_bridge")(x_host, y_host)
+    G <- .amatrix_device_call("tcrossprod", "mlx", spec$precision, path = "cold",
+      getExportedValue("amatrix.mlx", "amatrix_mlx_tcrossprod_host_bridge")(x_host, y_host))
     return(.am_kernel_finalize(switch(kernel,
       linear     = G,
       polynomial = (coef + G)^degree,
@@ -3525,11 +3559,12 @@ am_kernel_matrix <- function(X, Y = NULL,
       out_key    <- .amatrix_next_resident_key(spec$name)
       bound <- FALSE
       on.exit(if (!bound) try(backend$resident_drop(out_key), silent = TRUE), add = TRUE)
-      result_mat <- backend$kernel_resident(
-        out_key, X_mat, Y_mat, kernel,
-        as.double(sigma), as.integer(degree), as.double(coef),
-        isTRUE(zero_diag) && is.null(Y_mat)
-      )
+      result_mat <- .amatrix_device_call("kernel", spec$name, spec$precision,
+        backend$kernel_resident(
+          out_key, X_mat, Y_mat, kernel,
+          as.double(sigma), as.integer(degree), as.double(coef),
+          isTRUE(zero_diag) && is.null(Y_mat)
+        ))
       obj <- new_adgeMatrix(result_mat, preferred_backend = spec$name,
                             policy = spec$policy, precision = spec$precision)
       result <- .amatrix_bind_resident(obj, spec$name, out_key)

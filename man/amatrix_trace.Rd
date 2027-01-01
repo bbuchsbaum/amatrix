@@ -15,8 +15,11 @@ A list with the expression's \code{value} and an \code{events}
 }
 \description{
 Records core matrix products, arithmetic, margins, solves, Cholesky
-and generic backend dispatch, including logged fallbacks. A CPU step
-can be planned in a mixed calculation. A failed attempt has path
+and generic backend dispatch. Covariance, pairwise distances, kernels,
+segment and scatter reductions, row and column argmax, Sinkhorn scaling
+and resident handle updates are also recorded. A CPU step can be planned
+in a mixed calculation. Its \code{reason} says why the planner chose
+the CPU when that is known. A failed attempt has path
 \code{"fallback"} and a reason. The device is \code{"unknown"} when
 the driver does not establish where a kernel ran. Precision describes
 the dispatch contract, not measured floating point accuracy.
@@ -24,7 +27,8 @@ the dispatch contract, not measured floating point accuracy.
 \details{
 Tracing uses the instrumented dispatch path. It excludes ordinary R
 computation, direct driver calls and operations outside these dispatch
-paths. It is intended for diagnosis, not for timing.
+paths, such as LU, batched factorizations and solves that reuse a
+saved factor. It is intended for diagnosis, not for timing.
 }
 \examples{
 x <- adgeMatrix(diag(3), mode = "exact")

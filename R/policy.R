@@ -308,8 +308,10 @@ amatrix_set_default_precision <- function(precision) {
 #'   \code{"gpu"} prefers a confirmed GPU for eligible work and allows CPU
 #'   fallback. \code{"gpu-required"} applies only to a block. It requires
 #'   fast precision and a confirmed device on entry. Participating drivers
-#'   can skip product size thresholds. A normal return requires at least
-#'   one confirmed GPU operation and no runtime fallback. Planned CPU steps
+#'   can skip product size thresholds. The block must complete at least
+#'   one confirmed GPU operation with no runtime fallback, including when
+#'   \code{return()} or \code{break} leaves it early. Otherwise it stops with
+#'   an error that lists the operations it traced. Planned CPU steps
 #'   are allowed. See \code{\link{amatrix_trace}} for coverage. The check
 #'   on exit does not undo side effects in the expression.
 #' @param precision Optional temporary precision. Must be either
@@ -447,12 +449,15 @@ with_amatrix <- function(policy = NULL, precision = NULL, code, wrap = FALSE,
     .amatrix_state$execution <- execution
     on.exit({
       .amatrix_state$execution <- execution$outer
-      # Do not replace an error or interrupt from user code.
-      if (!identical(returnValue(execution), execution)) .amatrix_check_required(execution)
+      # Do not replace an error or interrupt from user code. A return() or
+      # break that leaves the block early still has to pass the check.
+      if (execution$leaving || !identical(returnValue(execution), execution))
+        .amatrix_check_required(execution)
     }, add = TRUE, after = TRUE)
   }
 
-  if (!wrap && !keep_classes) return(force(code))
+  if (!wrap && !keep_classes)
+    return(if (required) .amatrix_watch(execution, code) else force(code))
 
   # Cache only the package functions. Look up the caller's functions every
   # time, including in nested blocks and after another package is attached.
@@ -465,7 +470,10 @@ with_amatrix <- function(policy = NULL, precision = NULL, code, wrap = FALSE,
   # Explicit settings and automatic device selection have already been
   # resolved above. Use that exact template, without a second probe.
   if (is.null(inputs)) {
-    result <- .Call(am_prepared_scope, .amatrix_state, bindings, substitute(code), caller)
+    result <- if (required)
+      .amatrix_watch(execution, .Call(am_prepared_scope, .amatrix_state, bindings,
+                                      substitute(code), caller))
+    else .Call(am_prepared_scope, .amatrix_state, bindings, substitute(code), caller)
     if (!is.null(result)) {
       if (result[[2L]]) return(result[[1L]])
       return(invisible(result[[1L]]))
@@ -512,9 +520,12 @@ with_amatrix <- function(policy = NULL, precision = NULL, code, wrap = FALSE,
     for (i in which(locals == 1L | locals == 3L))
       .amatrix_delay_binding(keys[[i]], locals[[i]] == 3L, bindings, keep_classes, env, caller)
     if (!is.null(inputs)) env <- list2env(values, parent = env, hash = FALSE)
-    return(eval(substitute(code), envir = env))
+    return(if (required) .amatrix_watch(execution, eval(substitute(code), envir = env))
+           else eval(substitute(code), envir = env))
   }
   if (!is.null(inputs)) scope <- c(scope, values)
+  if (required)
+    return(.amatrix_watch(execution, eval(substitute(code), envir = scope, enclos = caller)))
   eval(substitute(code), envir = scope, enclos = caller)
 }
 

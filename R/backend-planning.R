@@ -105,7 +105,13 @@ amatrix_execution_info <- function(
   ))
 }
 
-.amatrix_backend_for <- function(x, op, y = NULL) {
+.amatrix_backend_for <- function(x, op, y = NULL, traced = FALSE) {
+  if (!traced && !is.null(.amatrix_state$execution)) {
+    choice <- .amatrix_backend_for(x, op, y, traced = TRUE)
+    frame <- .amatrix_state$execution
+    frame$why <- if (identical(choice$name, "cpu")) .amatrix_cpu_reason(x, y)
+    return(choice)
+  }
   if (isTRUE(.amatrix_state$strict_scope) ||
       (inherits(y, "aMatrix") && y@precision == "strict" && x@precision == "fast"))
     return(list(name = "cpu", backend = .amatrix_get_backend("cpu")))

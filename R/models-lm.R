@@ -678,7 +678,8 @@
           .amatrix_cleanup_temp_resident_safe(list(lhs), backend_name)
         }, add = TRUE)
         result <- tryCatch({
-          backend$broadcast_ewise_resident(lhs$key, sqrt_w, 1L, "*", out_key)
+          .amatrix_device_call("broadcast_ewise", backend_name, X_arg@precision,
+            backend$broadcast_ewise_resident(lhs$key, sqrt_w, 1L, "*", out_key))
         }, error = function(e) NULL)
         if (!is.null(result)) {
           value <- .amatrix_rewrap_like(X_arg, result)
@@ -884,10 +885,12 @@ am_covariance <- function(X, center = TRUE, sample = TRUE, weights = NULL, block
   # Fused GPU path: center + XtX + scale in one MLX lazy graph.
   # Only available when weights and block_size are NULL (unweighted, non-blockwise).
   if (is.null(weights) && is.null(block_size)) {
-    bk <- .amatrix_covariance_backend(X_arg)
+    choice <- .amatrix_covariance_backend(X_arg)
+    bk <- choice$backend
     if (!is.null(bk)) {
       x_mat <- as.matrix(amatrix_materialize_host(X_arg))
-      cov_mat <- bk$covariance(x_mat, center = center, denom = denom)
+      cov_mat <- .amatrix_device_call("covariance", choice$name, X_arg@precision, path = "cold",
+        bk$covariance(x_mat, center = center, denom = denom))
       return(adgeMatrix(
         cov_mat,
         preferred_backend = X_arg@preferred_backend,
@@ -921,8 +924,8 @@ am_covariance <- function(X, center = TRUE, sample = TRUE, weights = NULL, block
 # calibration checks as a product before passing a host matrix to the driver.
 .amatrix_covariance_backend <- function(x) {
   if (identical(x@policy, "cpu")) return(NULL)
-  backend <- .amatrix_backend_for(x, "covariance")$backend
-  if (is.function(backend[["covariance"]])) backend else NULL
+  choice <- .amatrix_backend_for(x, "covariance")
+  if (is.function(choice$backend[["covariance"]])) choice else NULL
 }
 
 #' Compute a correlation matrix

@@ -19,8 +19,10 @@ with_amatrix(
 \code{"gpu"} prefers a confirmed GPU for eligible work and allows CPU
 fallback. \code{"gpu-required"} applies only to a block. It requires
 fast precision and a confirmed device on entry. Participating drivers
-can skip product size thresholds. A normal return requires at least
-one confirmed GPU operation and no runtime fallback. Planned CPU steps
+can skip product size thresholds. The block must complete at least
+one confirmed GPU operation with no runtime fallback, including when
+\code{return()} or \code{break} leaves it early. Otherwise it stops with
+an error that lists the operations it traced. Planned CPU steps
 are allowed. See \code{\link{amatrix_trace}} for coverage. The check
 on exit does not undo side effects in the expression.}
 

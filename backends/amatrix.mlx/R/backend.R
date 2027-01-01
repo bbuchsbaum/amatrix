@@ -1148,13 +1148,19 @@ amatrix_mlx_backend <- function() {
         gpu <- .Call(amatrix_mlx_last_spmm_gpu_bridge)
         return(if (isTRUE(gpu)) "gpu" else if (isFALSE(gpu)) "fallback" else "unknown")
       }
-      if (op == "chol") return("cpu")
+      # MLX has no GPU kernel for these. The bridges always use its CPU stream.
+      # A tall SVD mixes both devices, so "svd" stays unknown.
+      if (op %in% c("chol", "qr", "eigen")) return("cpu")
       if (op %in% c("rowSums", "colSums")) {
         gpu <- .Call(amatrix_mlx_last_axis_gpu_bridge)
         return(if (isTRUE(gpu)) "gpu" else if (isFALSE(gpu)) "cpu" else "unknown")
       }
-      if (op %in% c("matmul", "crossprod", "tcrossprod") ||
-          (path == "resident" && op %in% c("ewise", "broadcast_ewise"))) return("gpu")
+      # These bridges stop if there is no GPU stream, so a result came from it.
+      if (op %in% c("matmul", "crossprod", "tcrossprod", "covariance") ||
+          (path == "resident" && op %in% c(
+            "ewise", "broadcast_ewise", "addmm", "sinkhorn", "segment_sum", "segment_mean",
+            "scatter_mean", "rowargmax", "rowargmin", "colargmax", "colargmin"
+          ))) return("gpu")
       "unknown"
     },
     supports = function(op, x, y = NULL, ignore_size = FALSE) {

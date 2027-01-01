@@ -1,11 +1,14 @@
-# One frame per trace or required block. Required blocks keep only a count
-# and the first failure. An enclosing trace sees nested dispatches as well.
+# One frame per trace or required block. Required blocks keep a tally of
+# distinct operations and the first failure. An enclosing trace sees nested
+# dispatches as well.
 .amatrix_execution_frame <- function(required = FALSE) {
   frame <- new.env(parent = emptyenv())
   frame$outer <- .amatrix_state$execution
   frame$required <- required
   frame$enforce <- required || isTRUE(frame$outer$enforce)
   frame$used <- FALSE
+  frame$leaving <- FALSE
+  frame$tally <- integer()
   frame$n <- 0L
   frame
 }
@@ -15,6 +18,11 @@
   frame <- .amatrix_state$execution
   if (is.null(frame)) return(invisible())
   failed <- identical(path, "fallback")
+  if (!failed) {
+    # The planner left its reason for a CPU choice on the innermost frame.
+    if (identical(name, "cpu") && is.na(reason)) reason <- frame$why %||% reason
+    frame$why <- NULL
+  }
   backend <- .amatrix_state$backends[[name]]
   device <- if (identical(name, "cpu")) "cpu" else "unknown"
   if (!failed && .amatrix_gpu_device(name, backend)) {
@@ -35,6 +43,12 @@
     if (frame$required) {
       if (failed && is.null(frame$failure)) frame$failure <- reason
       if (device == "gpu") frame$used <- TRUE
+      where <- if (failed) paste(name, "failed") else if (device == "unknown")
+        paste0(name, ", device not confirmed") else if (device == name) device else
+        paste0(name, ", on ", device)
+      key <- paste0(op, ": ", where, if (!is.na(reason)) paste0(" (", reason, ")"))
+      if (key %in% names(frame$tally)) frame$tally[[key]] <- frame$tally[[key]] + 1L
+      else if (length(frame$tally) < 50L) frame$tally[[key]] <- 1L
     } else {
       frame$n <- frame$n + 1L
       frame[[as.character(frame$n)]] <- list(
@@ -47,25 +61,76 @@
   invisible()
 }
 
+# Why the planner would give this operation to the CPU. Used for messages
+# only, never to make the choice.
+.amatrix_cpu_reason <- function(x, y = NULL) {
+  if (isTRUE(.amatrix_state$strict_scope)) return("strict block")
+  if (identical(x@precision, "strict")) return("strict input")
+  if (inherits(y, "aMatrix") && identical(y@precision, "strict")) return("strict second input")
+  if (identical(x@policy, "cpu") ||
+      (x@policy %in% c("", "auto") && identical(.amatrix_state$default_policy, "cpu")))
+    return("CPU policy")
+  "no eligible GPU kernel for this input"
+}
+
+# Run a kernel that calls a driver directly, outside amatrix_dispatch_op(),
+# and record how it ended. Callers still decide what to do about an error.
+# A driver returns FALSE to decline the work.
+.amatrix_device_call <- function(op, name, precision, code, path = "resident") {
+  if (is.null(.amatrix_state$execution)) return(code)
+  value <- withCallingHandlers(code, error = function(e)
+    .amatrix_execution_event(op, name, "fallback", NA_character_,
+                             sprintf("%s runtime error: %s", op, conditionMessage(e))))
+  if (!identical(value, FALSE)) .amatrix_execution_event(op, name, path, precision)
+  value
+}
+
+.amatrix_cpu_call <- function(op, code) {
+  value <- code
+  .amatrix_execution_event(op, "cpu", "cold", "strict")
+  value
+}
+
+# Evaluate the code of a required block. A return() or break in that code can
+# leave with_amatrix() without returning from it, so note whether an error, an
+# interrupt or a skipped test is the cause. Those must keep their own message.
+.amatrix_watch <- function(frame, code) {
+  frame$leaving <- TRUE
+  stopped <- function(e) frame$leaving <- FALSE
+  withCallingHandlers(code, error = stopped, interrupt = stopped, skip = stopped)
+}
+
 .amatrix_check_required <- function(frame) {
   if (!is.null(frame$failure))
     stop("gpu-required: runtime fallback: ", frame$failure, call. = FALSE)
-  if (!frame$used)
-    stop("gpu-required: no confirmed GPU operation completed in this block", call. = FALSE)
+  if (frame$used) return(invisible())
+  ran <- names(frame$tally)
+  times <- ifelse(frame$tally > 1L, paste0(" x", frame$tally), "")
+  shown <- utils::head(paste0("  ", ran, times), 8L)
+  if (length(ran) > 8L) shown <- c(shown, sprintf("  and %d more", length(ran) - 8L))
+  stop("gpu-required: no confirmed GPU operation completed in this block. ",
+       "Only traced operations count.\n",
+       if (length(ran)) paste(c("Traced operations:", shown), collapse = "\n") else
+         "No traced operation ran. Ordinary R code and some functions are not traced.",
+       "\nSee ?amatrix_trace.", call. = FALSE)
 }
 
 #' Trace completed amatrix dispatches in an expression
 #'
 #' Records core matrix products, arithmetic, margins, solves, Cholesky
-#' and generic backend dispatch, including logged fallbacks. A CPU step
-#' can be planned in a mixed calculation. A failed attempt has path
+#' and generic backend dispatch. Covariance, pairwise distances, kernels,
+#' segment and scatter reductions, row and column argmax, Sinkhorn scaling
+#' and resident handle updates are also recorded. A CPU step can be planned
+#' in a mixed calculation. Its \code{reason} says why the planner chose
+#' the CPU when that is known. A failed attempt has path
 #' \code{"fallback"} and a reason. The device is \code{"unknown"} when
 #' the driver does not establish where a kernel ran. Precision describes
 #' the dispatch contract, not measured floating point accuracy.
 #'
 #' Tracing uses the instrumented dispatch path. It excludes ordinary R
 #' computation, direct driver calls and operations outside these dispatch
-#' paths. It is intended for diagnosis, not for timing.
+#' paths, such as LU, batched factorizations and solves that reuse a
+#' saved factor. It is intended for diagnosis, not for timing.
 #'
 #' @param code Expression to run once.
 #' @return A list with the expression's \code{value} and an \code{events}
