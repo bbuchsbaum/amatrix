@@ -1,9 +1,11 @@
 #' Randomized truncated SVD (Halko et al. 2011)
 #'
 #' Computes the leading singular values and vectors by random projection. An
-#' \code{adgeMatrix} in \code{"fast"} precision can use a GPU backend. All other
-#' input uses \code{irlba::svdr()} on the CPU, or \code{svd()} if 'irlba' isn't
-#' installed.
+#' \code{adgeMatrix} in \code{"fast"} precision can use a GPU backend, except in
+#' a strict block or with \code{policy = "cpu"}. All other input uses
+#' \code{irlba::svdr()}, or \code{svd()} if 'irlba' isn't installed. For a
+#' sparse or transposed matrix, \code{svdr()} calls this package's products,
+#' which follow their own rules.
 #'
 #' With the MLX backend, the products with \code{x} run on the GPU in single
 #' precision. The smaller steps between them run on the CPU in double precision.
@@ -44,6 +46,15 @@ am_rsvd <- function(x, k, n_oversamples = 10L, n_iter = 2L, ...) {
     stop(sprintf("k must be a single integer between 1 and min(dim(x)) = %d", min(dim(x))), call. = FALSE)
   }
 
+  for (arg in c("n_oversamples", "n_iter")) {
+    value <- get(arg)
+    if (length(value) != 1L || is.na(value) || value < 0L) {
+      stop(sprintf("%s must be a non-negative integer", arg), call. = FALSE)
+    }
+  }
+  # The sketch is never wider than x. This keeps k + n_oversamples an integer.
+  n_oversamples <- min(n_oversamples, max(dim(x)))
+
   if (is(x, "adgeMatrix")) {
     bk_name <- tryCatch(.amatrix_svd_factor_rsvd_backend(x), error = function(e) NULL)
     # am_svd_factor() has its own size rule and passes .any_size.
@@ -77,7 +88,9 @@ am_rsvd <- function(x, k, n_oversamples = 10L, n_iter = 2L, ...) {
   mat <- if (is(x, "adgeMatrix")) as.matrix(x) else x
   if (requireNamespace("irlba", quietly = TRUE)) {
     res <- irlba::svdr(mat, k = k, extra = n_oversamples, it = n_iter)
-    return(list(u = res$u, d = res$d, v = res$v))
+    # svdr() returns plain vectors when k is 1.
+    column <- function(v) if (is.null(dim(v))) matrix(v, ncol = 1L) else v
+    return(list(u = column(res$u), d = res$d, v = column(res$v)))
   }
 
   # Last resort: base svd (full decomposition — only for small matrices)

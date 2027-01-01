@@ -25,9 +25,11 @@ A list with components \code{u} (m x k), \code{d} (length-k
 }
 \description{
 Computes the leading singular values and vectors by random projection. An
-\code{adgeMatrix} in \code{"fast"} precision can use a GPU backend. All other
-input uses \code{irlba::svdr()} on the CPU, or \code{svd()} if 'irlba' isn't
-installed.
+\code{adgeMatrix} in \code{"fast"} precision can use a GPU backend, except in
+a strict block or with \code{policy = "cpu"}. All other input uses
+\code{irlba::svdr()}, or \code{svd()} if 'irlba' isn't installed. For a
+sparse or transposed matrix, \code{svdr()} calls this package's products,
+which follow their own rules.
 }
 \details{
 With the MLX backend, the products with \code{x} run on the GPU in single

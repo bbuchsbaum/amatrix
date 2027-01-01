@@ -97,3 +97,35 @@ test_that("small problems go to the CPU and the option changes that", {
   on.exit(options(limit), add = TRUE, after = FALSE)
   expect_identical(device(small, 3L), "gpu")
 })
+
+test_that("one vector, no extra columns and no extra passes keep the shape", {
+  old <- .use_native()
+  on.exit(options(old), add = TRUE)
+  set.seed(6)
+  x <- .signal(60L, 40L)
+  exact <- svd(x)$d
+  for (safe in c(FALSE, TRUE)) {
+    options(amatrix.mlx.safe_spectral = safe)
+    fit <- .rsvd(x, k = 1L)
+    expect_identical(dim(fit$u), c(60L, 1L))
+    expect_identical(dim(fit$v), c(40L, 1L))
+  }
+  options(amatrix.mlx.safe_spectral = FALSE)
+  # A sketch as wide as the matrix is exact without any passes.
+  fit <- .rsvd(x, k = 40L, n_oversamples = 0L, n_iter = 0L)
+  expect_equal(fit$d, exact, tolerance = 1e-5)
+  expect_equal(fit$u %*% (fit$d * t(fit$v)), x, tolerance = 1e-5)
+})
+
+test_that("a plain matrix leaves nothing on the device", {
+  old <- .use_native()
+  on.exit(options(old), add = TRUE)
+  x <- matrix(rnorm(2000L), 50L)
+  entries <- function() length(amatrix:::.amatrix_state$residency)
+  invisible(gc())
+  before <- entries()
+  .rsvd(x, k = 3L)
+  x[1L] <- NA
+  expect_error(.rsvd(x, k = 3L))
+  expect_identical(entries(), before)
+})

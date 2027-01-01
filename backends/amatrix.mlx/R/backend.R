@@ -118,9 +118,10 @@ amatrix_mlx_bridge_info <- function() {
   if (requireNamespace("irlba", quietly = TRUE)) {
     res <- irlba::svdr(mat, k = as.integer(k), extra = as.integer(n_oversamples), it = as.integer(n_iter))
     return(list(
-      u = res$u,
+      # svdr() returns plain vectors when k is 1.
+      u = matrix(res$u, ncol = k),
       d = res$d,
-      v = res$v,
+      v = matrix(res$v, ncol = k),
       iter = if (is.null(res$iter)) NA_integer_ else res$iter,
       mprod = if (is.null(res$mprod)) NA_integer_ else res$mprod
     ))
@@ -1024,7 +1025,7 @@ amatrix_mlx_rsvd <- function(x, k, n_oversamples = 10L, n_iter = 2L) {
   p <- min(as.integer(k) + as.integer(n_oversamples), dim(x))
   n_iter <- as.integer(n_iter)
   # Draw the sketch in R, so that set.seed() applies.
-  omega <- matrix(stats::rnorm(n * p), nrow = n, ncol = p)
+  omega <- matrix(stats::rnorm(as.double(n) * p), nrow = n, ncol = p)
   out <- .Call("amatrix_mlx_rsvd_bridge",
                amatrix:::.amatrix_resident_entry(x)$resident_key,
                min(as.integer(k), p), omega, n_iter,

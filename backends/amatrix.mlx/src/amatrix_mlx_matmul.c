@@ -4779,23 +4779,24 @@ static SEXP amatrix_mlx_rsvd_real(SEXP x_key, SEXP k_r, SEXP omega, SEXP n_iter_
   copy_r_to_row_major_float(qn, REAL(omega), n, p);
 
   amatrix_mlx_install_error_handler();
-  mlx_stream stream;
-  if (!amatrix_mlx_gpu_stream_ok(&stream)) error("mlx GPU stream is unavailable");
-  mlx_array At = mlx_array_new();
-  const char *failure = NULL;
-  if (mlx_transpose(&At, A, stream) != 0) failure = "transpose";
-
   /* Each pass orthonormalizes A^T Q and then A Q. The last one ends with
    * A^T Q = B^T = qn r, where B = Q^T A. */
-  for (int pass = 0; pass <= n_iter && !failure; pass++) {
-    if (rsvd_product(A, qn, n, p, y, m, stream)) failure = "product";
+  for (int pass = 0; pass <= n_iter; pass++) {
+    /* This can leave the function, so no MLX object may be live here. */
+    R_CheckUserInterrupt();
+    mlx_stream stream;
+    if (!amatrix_mlx_gpu_stream_ok(&stream)) error("mlx GPU stream is unavailable");
+    mlx_array At = mlx_array_new();
+    const char *failure = NULL;
+    if (mlx_transpose(&At, A, stream) != 0) failure = "transpose";
+    else if (rsvd_product(A, qn, n, p, y, m, stream)) failure = "product";
     else if (rsvd_orthonormalize(y, m, p, qm, r, work)) failure = "orthonormalization";
     else if (rsvd_product(At, qm, m, p, y, n, stream)) failure = "product";
     else if (rsvd_orthonormalize(y, n, p, qn, r, work)) failure = "orthonormalization";
+    amatrix_mlx_free_array_if_needed(At);
+    mlx_stream_free(stream);
+    if (failure) error("rsvd: the %s step failed", failure);
   }
-  amatrix_mlx_free_array_if_needed(At);
-  mlx_stream_free(stream);
-  if (failure) error("rsvd: the %s step failed", failure);
 
   /* r = L S R^T gives B = R S (qn L)^T, so u = qm R and v = qn L. */
   double *a = work, *left = work + pp, *right_t = work + 2 * pp;

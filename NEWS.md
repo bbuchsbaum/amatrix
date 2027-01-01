@@ -17,9 +17,12 @@
   problems now stay on the CPU. The option `amatrix.mlx.rsvd_min_work` sets the
   limit. The option `amatrix.mlx.rsvd.engine` is gone. Its `"native"` setting
   returned inaccurate vectors.
-* `am_rsvd()` now runs on the CPU in a strict block and for a matrix with
-  `policy = "cpu"`. It used to run on the GPU in single precision. It also
-  appears in `amatrix_trace()`.
+* `am_rsvd()` and `am_svd_factor()` now run on the CPU in a strict block and for
+  a matrix with `policy = "cpu"`. They could run on the GPU in single precision,
+  and a strict block could return a factor saved by an earlier GPU call.
+  `amatrix_trace()` now records randomized SVDs.
+* `am_rsvd()` with `k = 1` always returns `u` and `v` as matrices, and it checks
+  `n_oversamples` and `n_iter`.
 
 # amatrix 0.2.0
 
