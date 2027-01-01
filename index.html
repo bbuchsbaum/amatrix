@@ -174,7 +174,7 @@
 </h2>
 <p><strong>Good fit:</strong> large matrices, repeated fits or solves with the same matrix, and iterative algorithms that can keep their data on the GPU.</p>
 <p><strong>Little or no gain:</strong> a single dense product or factorization when R already uses an optimized BLAS such as Accelerate, OpenBLAS or MKL.</p>
-<p><strong>Slower on one common setup:</strong> Apple Silicon with R 4.5, its default BLAS and CRAN’s Matrix 1.7-8. That build of Matrix uses Apple’s Accelerate by itself, and <code>amatrix</code> uses the BLAS that R is set to. Large dense products on the CPU then take about 10 times as long as in Matrix.</p>
+<p><strong>On a Mac with R’s default BLAS:</strong> <code>amatrix</code> uses Apple’s Accelerate for large dense products without any setup. Factorizations still use R’s own libraries.</p>
 <p>On an Apple M3 Max with R set to use Accelerate, <code>amatrix</code> was faster than Matrix in all 98 benchmark cases inside a <code><a href="reference/with_amatrix.html">with_amatrix()</a></code> block, with a median speedup of 3.2× on the CPU. At 512 × 512, the gain ranged from 1.1× for a dense product to 10× for a dense matrix times a sparse one. Those timings leave out the few microseconds it takes to enter the block, which matter for a single operation on a tiny matrix. See the <a href="https://bbuchsbaum.github.io/amatrix/articles/performance.html">performance article</a> for the results and how to repeat them.</p>
 </div>
 <div class="section level2">

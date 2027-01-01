@@ -41,6 +41,10 @@
     </div>
 
     <div class="section level2">
+<h2 class="pkg-version" data-toc-text="development version" id="amatrix-development-version">amatrix (development version)<a class="anchor" aria-label="anchor" href="#amatrix-development-version"></a></h2>
+<ul><li>On a Mac whose R uses its default reference BLAS, large dense products now call Apple’s Accelerate. They were about 10 times slower than in CRAN’s Matrix 1.7-8 for R 4.5, which calls Accelerate itself. The GPU planner takes the faster CPU into account. Calibrations saved earlier on these Macs are ignored, so run <code>amatrix_calibrate(persist = TRUE)</code> again if you use one. <code>options(amatrix.host_blas = "reference")</code> turns this off.</li>
+</ul></div>
+    <div class="section level2">
 <h2 class="pkg-version" data-toc-text="0.2.0" id="amatrix-020">amatrix 0.2.0<a class="anchor" aria-label="anchor" href="#amatrix-020"></a></h2>
 <ul><li>New article, <code><a href="../articles/matrix-code.html">vignette("matrix-code")</a></code>, on speeding up code that already uses the Matrix package.</li>
 <li>The core refuses a GPU backend package that doesn’t match it and uses the CPU instead. Mismatched versions could previously return wrong values without an error. Reinstall the backends together with the core.</li>
