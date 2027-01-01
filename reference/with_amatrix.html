@@ -67,9 +67,20 @@ previous values on exit, even when <code>code</code> errors.</p>
 
 
 <dl><dt id="arg-policy">policy<a class="anchor" aria-label="anchor" href="#arg-policy"></a></dt>
-<dd><p>Optional temporary policy. Must be one of
-<code>"auto"</code>, <code>"cpu"</code>, <code>"mlx"</code>, <code>"metal"</code>,
-<code>"arrayfire"</code> or <code>"opencl"</code>.</p></dd>
+<dd><p>Leave <code>NULL</code> to inherit the current policy. Choose
+<code>"auto"</code>, <code>"cpu"</code>, <code>"gpu"</code>, <code>"gpu-required"</code>,
+<code>"mlx"</code>, <code>"metal"</code>, <code>"arrayfire"</code> or <code>"opencl"</code>.
+<code>"gpu"</code> prefers a confirmed GPU for eligible work and allows CPU
+fallback. <code>"gpu-required"</code> applies only to a block. It requires
+fast precision and a confirmed device on entry. Participating drivers
+can skip product size thresholds. The block must complete at least
+one confirmed GPU operation with no runtime fallback, including when
+<code><a href="https://rdrr.io/r/base/function.html" class="external-link">return()</a></code> or <code><a href="https://rdrr.io/r/base/Control.html" class="external-link">break</a></code> leaves it early. Otherwise it stops with
+an error that lists the operations it traced. That error replaces a
+warning or message that a handler outside the block catches, unless
+the GPU work was already done. Planned CPU steps
+are allowed. See <code><a href="amatrix_trace.html">amatrix_trace</a></code> for coverage. The check
+on exit does not undo side effects in the expression.</p></dd>
 
 
 <dt id="arg-precision">precision<a class="anchor" aria-label="anchor" href="#arg-precision"></a></dt>
@@ -93,8 +104,10 @@ block stay local. Return the objects you want to keep from the block.
 To use existing inputs, pass a character vector of variable names, for
 example <code>wrap = c("X", "Y")</code>. This also enables the local constructors.
 The block wraps each named numeric base matrix, <code>dgeMatrix</code> or
-<code>dgCMatrix</code> once. Already wrapped objects keep their policy and
-precision. Other Matrix classes keep their original storage and methods.</p></dd>
+<code>dgCMatrix</code> once. An explicitly strict scope takes local double
+snapshots of named fast inputs. Strict inputs stay strict in fast
+scopes. This cannot recover precision already lost. Other Matrix
+classes keep their original storage and methods.</p></dd>
 
 
 <dt id="arg-keep-classes">keep_classes<a class="anchor" aria-label="anchor" href="#arg-keep-classes"></a></dt>

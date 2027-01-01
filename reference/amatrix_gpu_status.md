@@ -16,7 +16,8 @@ amatrix_gpu_status()
 ## Value
 
 A data frame with columns `backend`, `package`, `installed`,
-`registered`, `available`, `health`, and `reason`.
+`registered`, `available` (usable runtime), `gpu` (confirmed GPU),
+`health`, and `reason`.
 
 ## Details
 
@@ -33,11 +34,11 @@ a separate process, unless that was already done or is disabled.
 
 ``` r
 amatrix_gpu_status()
-#>     backend           package installed registered available   health
-#> 1       mlx       amatrix.mlx     FALSE      FALSE     FALSE unprobed
-#> 2     metal     amatrix.metal     FALSE      FALSE     FALSE unprobed
-#> 3 arrayfire amatrix.arrayfire     FALSE      FALSE     FALSE unprobed
-#> 4    opencl    amatrix.opencl     FALSE      FALSE     FALSE unprobed
+#>     backend           package installed registered available   gpu   health
+#> 1       mlx       amatrix.mlx     FALSE      FALSE     FALSE FALSE unprobed
+#> 2     metal     amatrix.metal     FALSE      FALSE     FALSE FALSE unprobed
+#> 3 arrayfire amatrix.arrayfire     FALSE      FALSE     FALSE FALSE unprobed
+#> 4    opencl    amatrix.opencl     FALSE      FALSE     FALSE FALSE unprobed
 #>                                    reason
 #> 1       package amatrix.mlx not installed
 #> 2     package amatrix.metal not installed

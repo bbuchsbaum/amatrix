@@ -30,5 +30,5 @@ m <- crossprod(matrix(rnorm(16), 4, 4)) + diag(4)
 A <- adgeMatrix(m)
 fac <- am_chol_factor(A)
 fac
-#> amChol [4x4 | strict | source: 20270101211614.642183-5405-151d1c827b18:am:34]
+#> amChol [4x4 | strict | source: 20270101212538.263156-5097-13e93beabd58:am:34]
 ```

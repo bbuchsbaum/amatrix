@@ -12,7 +12,7 @@ amatrix_default_policy()
 
 ## Value
 
-Character string, one of `"auto"`, `"cpu"`, `"mlx"`, `"metal"`,
+Character string, one of `"auto"`, `"cpu"`, `"gpu"`, `"mlx"`, `"metal"`,
 `"arrayfire"`, or `"opencl"`.
 
 ## See also

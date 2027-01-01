@@ -118,9 +118,10 @@ the default settings and Matrix code runs at its usual speed.</p>
 <span><span class="va">result</span><span class="op">$</span><span class="va">class</span></span>
 <span><span class="co">#&gt; [1] "dgeMatrix"</span></span></code></pre></div>
 <p>The block computes in double precision unless you have called
-<code><a href="../reference/amatrix_use_gpu.html">amatrix_use_gpu()</a></code>, which allows single precision for the
-session. Add <code>precision = "fast"</code> to allow single precision
-on a GPU. <code><a href="../articles/gpu.html">vignette("gpu", package = "amatrix")</a></code> covers that
+<code>amatrix_use_gpu(precision = "fast")</code>, which allows single
+precision for the session. Add <code>precision = "fast"</code> to allow
+single precision on a GPU.
+<code><a href="../articles/gpu.html">vignette("gpu", package = "amatrix")</a></code> covers that
 choice.</p>
 <p>Some rules to know:</p>
 <ul>
@@ -202,7 +203,9 @@ block the names of its inputs. The originals stay as they are.</p>
 <span><span class="co">#&gt; [1] "dgeMatrix"</span></span></code></pre></div>
 <p>Each named base matrix, <code>dgeMatrix</code> or
 <code>dgCMatrix</code> is wrapped once. Matrices that are already
-wrapped keep their settings.</p>
+wrapped keep their settings, except that a block with
+<code>precision = "strict"</code> uses double-precision copies of any
+fast ones.</p>
 <p>With <code>wrap = TRUE</code>, the block also wraps new matrices made
 by <code><a href="../reference/matrix-exports.html">Matrix()</a></code>, <code><a href="../reference/matrix-exports.html">sparseMatrix()</a></code>,
 <code><a href="../reference/matrix-exports.html">rsparsematrix()</a></code>, <code><a href="../reference/matrix-exports.html">bandSparse()</a></code> and

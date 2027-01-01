@@ -122,17 +122,17 @@ editing a slot or changing its shape can end that reuse. Set
 
 Call
 [`amatrix_use_gpu()`](https://bbuchsbaum.github.io/amatrix/reference/amatrix_use_gpu.md)
-to try the installed backends in order. It returns the first healthy
-backend name invisibly and sets the session precision to `"fast"` on
-success. This affects
+to try the installed backends in order. It returns the first healthy GPU
+backend name invisibly, or `FALSE` if none can be enabled. It leaves
+precision unchanged, and strict work stays on the CPU. Use
+`amatrix_use_gpu(precision = "fast")` to allow single precision for the
+session. This affects
 [`with_amatrix()`](https://bbuchsbaum.github.io/amatrix/reference/with_amatrix.md)
-blocks and matrices you wrap afterwards, but not plain Matrix code. Call
-`amatrix_set_default_precision("strict")` to undo it. If no backend can
-be enabled,
-[`amatrix_use_gpu()`](https://bbuchsbaum.github.io/amatrix/reference/amatrix_use_gpu.md)
-returns `FALSE`. You can request a particular backend, for example
-`amatrix_use_gpu("opencl")`. An explicit backend choice prevents
-automatic switching between MLX and Metal.
+blocks that set no precision of their own and matrices you wrap
+afterwards, but not plain Matrix code. Call
+`amatrix_set_default_precision("strict")` to undo it. You can request a
+particular backend, for example `amatrix_use_gpu("opencl")`. An explicit
+backend choice prevents automatic switching between MLX and Metal.
 
 Naming a backend sets a preference. It does not force every operation
 onto the device. MLX still leaves sparse products and solves with few
@@ -143,7 +143,7 @@ shows the choice for a given operation.
 
 ``` r
 
-enabled <- amatrix_use_gpu()
+enabled <- amatrix_use_gpu(precision = "fast")
 amatrix_gpu_status()
 ```
 
@@ -170,7 +170,22 @@ to check whether each backend is installed, registered and available.
 Read the `reason` column if a device is missing. It also reports a
 backend that was built without its GPU library or for another version of
 amatrix, with the command to update it. Availability alone does not tell
-you where a specific operation ran.
+you where a specific operation ran. Check the `gpu` column for a
+confirmed GPU. The ArrayFire driver currently confirms CUDA. An
+unverified runtime cannot satisfy `"gpu-required"`.
+
+Use
+[`amatrix_trace()`](https://bbuchsbaum.github.io/amatrix/reference/amatrix_trace.md)
+to inspect completed dispatches. Its `events` table distinguishes a
+planned CPU step from a failed attempt and records `"unknown"` when the
+driver cannot identify the execution device.
+
+``` r
+
+run <- amatrix_trace(with_amatrix(policy = "gpu", precision = "fast",
+                                  wrap = "A", code = crossprod(A)))
+run$events
+```
 
 [`amatrix_explain()`](https://bbuchsbaum.github.io/amatrix/reference/amatrix_explain.md)
 prints a plan for wrapped inputs. Supply both operands so the planner

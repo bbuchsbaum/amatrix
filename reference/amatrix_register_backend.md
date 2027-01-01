@@ -24,7 +24,13 @@ amatrix_register_backend(name, backend, overwrite = FALSE)
   `capabilities`, `features`, `precision_modes` (each a zero-argument
   function returning a character vector), `available` (zero-argument
   logical function), `supports`, `am_matmul`, `crossprod`, `tcrossprod`,
-  `am_ewise`, `rowSums`, `colSums`.
+  `am_ewise`, `rowSums`, `colSums`. For GPU policies, a custom backend
+  supplies `is_gpu()` to confirm the active device and
+  `execution_device(op, path)` to report `"gpu"`, `"cpu"`, `"unknown"`
+  or `"fallback"` after a dispatch. Sparse products use `"spmm"` as the
+  operation key. Only confirmed GPU operations satisfy `"gpu-required"`.
+  An optional `ignore_size` argument to `supports` can bypass
+  performance thresholds while retaining validity and capability checks.
 
 - overwrite:
 

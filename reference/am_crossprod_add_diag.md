@@ -1,7 +1,8 @@
 # Cross-product plus diagonal perturbation
 
 Computes \\X^T X + \lambda I\\ (scalar `lambda`) or \\X^T X +
-\mathrm{diag}(\lambda)\\ (vector `lambda`) in a single fused call.
+\mathrm{diag}(\lambda)\\ (vector `lambda`). The cross-product can run on
+a device. The diagonal update uses a host copy.
 
 ## Usage
 

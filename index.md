@@ -95,13 +95,16 @@ you use `"fast"` for a whole analysis.
 
 MLX starts by itself when you allow single precision. For OpenCL or
 ArrayFire, call `amatrix_use_gpu("opencl")` or
-`amatrix_use_gpu("arrayfire")` first.
+`amatrix_use_gpu("arrayfire")` first. That call enables the GPU but
+leaves precision alone.
 
-- [`amatrix_use_gpu()`](https://bbuchsbaum.github.io/amatrix/reference/amatrix_use_gpu.md)
-  allows single precision for the rest of the session, in
+- `amatrix_use_gpu(precision = "fast")` also allows single precision for
+  the rest of the session, in
   [`with_amatrix()`](https://bbuchsbaum.github.io/amatrix/reference/with_amatrix.md)
-  blocks and newly wrapped matrices. To undo it, call
-  `amatrix_set_default_precision("strict")`.
+  blocks that set no precision of their own and in newly wrapped
+  matrices. To undo it, call `amatrix_set_default_precision("strict")`.
+- [`amatrix_trace()`](https://bbuchsbaum.github.io/amatrix/reference/amatrix_trace.md)
+  around a call shows which operations ran on the GPU.
 - [`amatrix_gpu_status()`](https://bbuchsbaum.github.io/amatrix/reference/amatrix_gpu_status.md)
   shows which GPU packages work, and what’s wrong if one doesn’t.
 - `amatrix_explain(adgeMatrix(big, mode = "fast"), "crossprod")` shows

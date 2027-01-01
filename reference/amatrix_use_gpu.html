@@ -65,7 +65,7 @@ backend, or to get an explicit confirmation line.</p>
 
     <div class="section level2">
     <h2 id="ref-usage">Usage<a class="anchor" aria-label="anchor" href="#ref-usage"></a></h2>
-    <div class="sourceCode"><pre class="sourceCode r"><code><span><span class="fu">amatrix_use_gpu</span><span class="op">(</span>backend <span class="op">=</span> <span class="cn">NULL</span>, quiet <span class="op">=</span> <span class="cn">FALSE</span><span class="op">)</span></span></code></pre></div>
+    <div class="sourceCode"><pre class="sourceCode r"><code><span><span class="fu">amatrix_use_gpu</span><span class="op">(</span>backend <span class="op">=</span> <span class="cn">NULL</span>, quiet <span class="op">=</span> <span class="cn">FALSE</span>, precision <span class="op">=</span> <span class="cn">NULL</span><span class="op">)</span></span></code></pre></div>
     </div>
 
     <div class="section level2">
@@ -85,6 +85,11 @@ probes Metal in isolation. Naming a backend disables this selection.</p></dd>
 <dd><p>Logical; suppress the status messages. Default
 <code>FALSE</code>.</p></dd>
 
+
+<dt id="arg-precision">precision<a class="anchor" aria-label="anchor" href="#arg-precision"></a></dt>
+<dd><p>Optional session precision, <code>"strict"</code> or
+<code>"fast"</code>. Default <code>NULL</code> keeps the current precision.</p></dd>
+
 </dl></div>
     <div class="section level2">
     <h2 id="value">Value<a class="anchor" aria-label="anchor" href="#value"></a></h2>
@@ -96,12 +101,13 @@ probes Metal in isolation. Naming a backend disables this selection.</p></dd>
     <p>GPU backends compute in float32 (<code>"fast"</code> precision, conformance
 tolerance ~1e-4); <code>"strict"</code> float64 work always stays on the
 CPU reference backend regardless of this setting.</p>
-<p>Side effect: on success this sets the session default precision to
-<code>"fast"</code> (and, when <code>backend</code> is given explicitly, the
-session default policy to that backend) so subsequent matrices route
-to the GPU without per-object arguments. Undo with
-<code>amatrix_set_default_precision("strict")</code> /
-<code>amatrix_set_default_policy("auto")</code>.</p>
+<p>Activation preserves session precision unless explicitly requested.
+Naming a backend sets the session policy on success. Use
+<code>amatrix_set_default_policy("auto")</code> to restore automatic routing.</p>
+<p>ArrayFire can also run on its own CPU runtime, which is its default on
+Apple Silicon. That runtime is not accepted as a GPU: it is skipped, the
+session defaults stay as they were, and <code><a href="amatrix_gpu_status.html">amatrix_gpu_status</a></code>
+gives the reason.</p>
     </div>
     <div class="section level2">
     <h2 id="see-also">See also<a class="anchor" aria-label="anchor" href="#see-also"></a></h2>

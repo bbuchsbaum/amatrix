@@ -376,6 +376,8 @@
   : Skip a test when no accelerator backend is usable
 - [`amatrix_test_backend()`](https://bbuchsbaum.github.io/amatrix/reference/amatrix_test_backend.md)
   : A stand-in backend for tests
+- [`amatrix_trace()`](https://bbuchsbaum.github.io/amatrix/reference/amatrix_trace.md)
+  : Trace completed amatrix dispatches in an expression
 - [`amatrix_use_gpu()`](https://bbuchsbaum.github.io/amatrix/reference/amatrix_use_gpu.md)
   : Enable GPU acceleration for this session
 - [`amatrix_warm()`](https://bbuchsbaum.github.io/amatrix/reference/amatrix_warm.md)

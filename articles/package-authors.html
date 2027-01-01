@@ -78,38 +78,41 @@ itself taking on any GPU code or system requirements.</p>
 <div class="section level2">
 <h2 id="what-do-you-actually-have-to-change">What do you actually have to change?<a class="anchor" aria-label="anchor" href="#what-do-you-actually-have-to-change"></a>
 </h2>
-<p>Usually three things: write the hot kernels with <code>amatrix</code>
-functions, depend on <code>amatrix</code>, and convert results back at
-the end. Here is a complete ridge regression that follows the
-pattern.</p>
+<p>Usually four things: put the calculation in one
+<code><a href="../reference/with_amatrix.html">with_amatrix()</a></code> block, write the hot kernels with
+<code>amatrix</code> functions, let the caller choose the precision, and
+convert results back at the end. Here is a complete ridge regression
+that follows the pattern.</p>
 <div class="sourceCode" id="cb1"><pre class="downlit sourceCode r">
-<code class="sourceCode R"><span><span class="va">ridge_coef</span> <span class="op">&lt;-</span> <span class="kw">function</span><span class="op">(</span><span class="va">X</span>, <span class="va">y</span>, <span class="va">lambda</span><span class="op">)</span> <span class="op">{</span></span>
-<span>  <span class="va">xtx</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/am_crossprod_add_diag.html">am_crossprod_add_diag</a></span><span class="op">(</span><span class="va">X</span>, <span class="va">lambda</span><span class="op">)</span>   <span class="co"># X'X + lambda * I</span></span>
-<span>  <span class="va">xty</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/matrix-exports.html">crossprod</a></span><span class="op">(</span><span class="va">X</span>, <span class="va">y</span><span class="op">)</span>                    <span class="co"># X'y</span></span>
-<span>  <span class="fu"><a href="https://rdrr.io/r/base/numeric.html" class="external-link">as.numeric</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/matrix.html" class="external-link">as.matrix</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/solve.html" class="external-link">solve</a></span><span class="op">(</span><span class="va">xtx</span>, <span class="va">xty</span><span class="op">)</span><span class="op">)</span><span class="op">)</span>    <span class="co"># back to a plain vector</span></span>
+<code class="sourceCode R"><span><span class="va">ridge_fit</span> <span class="op">&lt;-</span> <span class="kw">function</span><span class="op">(</span><span class="va">X</span>, <span class="va">Y</span>, <span class="va">lambda</span>, <span class="va">precision</span> <span class="op">=</span> <span class="st">"strict"</span>, <span class="va">policy</span> <span class="op">=</span> <span class="cn">NULL</span><span class="op">)</span> <span class="op">{</span></span>
+<span>  <span class="kw">if</span> <span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/NULL.html" class="external-link">is.null</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/dim.html" class="external-link">dim</a></span><span class="op">(</span><span class="va">Y</span><span class="op">)</span><span class="op">)</span><span class="op">)</span> <span class="va">Y</span> <span class="op">&lt;-</span> <span class="fu"><a href="https://rdrr.io/r/base/matrix.html" class="external-link">matrix</a></span><span class="op">(</span><span class="va">Y</span>, ncol <span class="op">=</span> <span class="fl">1L</span><span class="op">)</span></span>
+<span>  <span class="fu">amatrix</span><span class="fu">::</span><span class="fu"><a href="../reference/with_amatrix.html">with_amatrix</a></span><span class="op">(</span>precision <span class="op">=</span> <span class="va">precision</span>, policy <span class="op">=</span> <span class="va">policy</span>,</span>
+<span>                        wrap <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"X"</span>, <span class="st">"Y"</span><span class="op">)</span>, code <span class="op">=</span> <span class="op">{</span></span>
+<span>    <span class="va">G</span> <span class="op">&lt;-</span> <span class="fu">amatrix</span><span class="fu">::</span><span class="fu"><a href="../reference/am_crossprod_add_diag.html">am_crossprod_add_diag</a></span><span class="op">(</span><span class="va">X</span>, <span class="va">lambda</span><span class="op">)</span>   <span class="co"># X'X + lambda * I</span></span>
+<span>    <span class="fu"><a href="https://rdrr.io/r/base/matrix.html" class="external-link">as.matrix</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/solve.html" class="external-link">solve</a></span><span class="op">(</span><span class="va">G</span>, <span class="fu"><a href="../reference/matrix-exports.html">crossprod</a></span><span class="op">(</span><span class="va">X</span>, <span class="va">Y</span><span class="op">)</span><span class="op">)</span><span class="op">)</span>             <span class="co"># back to a plain matrix</span></span>
+<span>  <span class="op">}</span><span class="op">)</span></span>
 <span><span class="op">}</span></span></code></pre></div>
-<p>There is no backend code in it, and it works on a plain matrix:</p>
+<p>There is no backend code in it, and it works on plain matrices. The
+result has one column per response. By default it computes in double
+precision:</p>
 <div class="sourceCode" id="cb2"><pre class="downlit sourceCode r">
 <code class="sourceCode R"><span><span class="fu"><a href="https://rdrr.io/r/base/Random.html" class="external-link">set.seed</a></span><span class="op">(</span><span class="fl">1</span><span class="op">)</span></span>
 <span><span class="va">X</span> <span class="op">&lt;-</span> <span class="fu"><a href="https://rdrr.io/r/base/matrix.html" class="external-link">matrix</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/stats/Normal.html" class="external-link">rnorm</a></span><span class="op">(</span><span class="fl">200</span> <span class="op">*</span> <span class="fl">5</span><span class="op">)</span>, <span class="fl">200</span>, <span class="fl">5</span><span class="op">)</span></span>
 <span><span class="va">y</span> <span class="op">&lt;-</span> <span class="fu"><a href="https://rdrr.io/r/stats/Normal.html" class="external-link">rnorm</a></span><span class="op">(</span><span class="fl">200</span><span class="op">)</span></span>
 <span></span>
-<span><span class="va">beta_plain</span> <span class="op">&lt;-</span> <span class="fu">ridge_coef</span><span class="op">(</span><span class="va">X</span>, <span class="va">y</span>, lambda <span class="op">=</span> <span class="fl">0.5</span><span class="op">)</span></span>
 <span><span class="va">beta_ref</span> <span class="op">&lt;-</span> <span class="fu"><a href="https://rdrr.io/r/base/numeric.html" class="external-link">as.numeric</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/solve.html" class="external-link">solve</a></span><span class="op">(</span><span class="fu"><a href="../reference/matrix-exports.html">crossprod</a></span><span class="op">(</span><span class="va">X</span><span class="op">)</span> <span class="op">+</span> <span class="fl">0.5</span> <span class="op">*</span> <span class="fu"><a href="https://rdrr.io/r/base/diag.html" class="external-link">diag</a></span><span class="op">(</span><span class="fl">5</span><span class="op">)</span>, <span class="fu"><a href="../reference/matrix-exports.html">crossprod</a></span><span class="op">(</span><span class="va">X</span>, <span class="va">y</span><span class="op">)</span><span class="op">)</span><span class="op">)</span></span>
-<span><span class="fu"><a href="../reference/matrix-exports.html">all.equal</a></span><span class="op">(</span><span class="va">beta_plain</span>, <span class="va">beta_ref</span><span class="op">)</span></span>
+<span><span class="fu"><a href="../reference/matrix-exports.html">all.equal</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/numeric.html" class="external-link">as.numeric</a></span><span class="op">(</span><span class="fu">ridge_fit</span><span class="op">(</span><span class="va">X</span>, <span class="va">y</span>, <span class="fl">0.5</span><span class="op">)</span><span class="op">)</span>, <span class="va">beta_ref</span><span class="op">)</span></span>
 <span><span class="co">#&gt; [1] TRUE</span></span></code></pre></div>
-<p>Acceleration is the <em>caller’s</em> choice. They wrap the design
-matrix once and call the same function:</p>
+<p>The caller decides whether to allow acceleration:</p>
 <div class="sourceCode" id="cb3"><pre class="downlit sourceCode r">
-<code class="sourceCode R"><span><span class="va">X_am</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/adgeMatrix.html">adgeMatrix</a></span><span class="op">(</span><span class="va">X</span><span class="op">)</span>                      <span class="co"># double precision, CPU-safe</span></span>
-<span><span class="fu"><a href="../reference/matrix-exports.html">all.equal</a></span><span class="op">(</span><span class="fu">ridge_coef</span><span class="op">(</span><span class="va">X_am</span>, <span class="va">y</span>, <span class="fl">0.5</span><span class="op">)</span>, <span class="va">beta_ref</span><span class="op">)</span></span>
-<span><span class="co">#&gt; [1] TRUE</span></span>
-<span></span>
-<span><span class="va">X_fast</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/adgeMatrix.html">adgeMatrix</a></span><span class="op">(</span><span class="va">X</span>, mode <span class="op">=</span> <span class="st">"float32"</span><span class="op">)</span>  <span class="co"># may use an accelerator</span></span>
-<span><span class="fu"><a href="../reference/matrix-exports.html">all.equal</a></span><span class="op">(</span><span class="fu">ridge_coef</span><span class="op">(</span><span class="va">X_fast</span>, <span class="va">y</span>, <span class="fl">0.5</span><span class="op">)</span>, <span class="va">beta_ref</span>, tolerance <span class="op">=</span> <span class="fl">1e-4</span><span class="op">)</span></span>
+<code class="sourceCode R"><span><span class="va">beta_fast</span> <span class="op">&lt;-</span> <span class="fu">ridge_fit</span><span class="op">(</span><span class="va">X</span>, <span class="va">y</span>, <span class="fl">0.5</span>, precision <span class="op">=</span> <span class="st">"fast"</span><span class="op">)</span>   <span class="co"># allow acceleration</span></span>
+<span><span class="fu"><a href="../reference/matrix-exports.html">all.equal</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/numeric.html" class="external-link">as.numeric</a></span><span class="op">(</span><span class="va">beta_fast</span><span class="op">)</span>, <span class="va">beta_ref</span>, tolerance <span class="op">=</span> <span class="fl">1e-4</span><span class="op">)</span></span>
 <span><span class="co">#&gt; [1] TRUE</span></span></code></pre></div>
-<p>On a machine with no accelerator the last call simply runs on the
-CPU.</p>
+<p><code>precision = "fast"</code> allows a GPU but does not promise
+one. <code>amatrix</code> uses the GPU only where it expects to save
+time. On an Apple M3 Max with MLX, this function ran entirely on the CPU
+for an 8,000 x 300 matrix. At 20,000 x 600, both products ran on the
+GPU. With no accelerator, everything runs on the CPU.</p>
 </div>
 <div class="section level2">
 <h2 id="which-functions-should-you-learn-first">Which functions should you learn first?<a class="anchor" aria-label="anchor" href="#which-functions-should-you-learn-first"></a>
@@ -180,8 +183,8 @@ these:</p>
 <tr class="even">
 <td>See what ran where</td>
 <td>
-<code><a href="../reference/amatrix_explain.html">amatrix_explain()</a></code>, <code><a href="../reference/amatrix_backend_plan.html">amatrix_backend_plan()</a></code>,
-<code><a href="../reference/amatrix_fallback_log.html">amatrix_fallback_log()</a></code>
+<code><a href="../reference/amatrix_trace.html">amatrix_trace()</a></code>, <code><a href="../reference/amatrix_explain.html">amatrix_explain()</a></code>,
+<code><a href="../reference/amatrix_backend_plan.html">amatrix_backend_plan()</a></code>
 </td>
 </tr>
 </tbody>
@@ -217,24 +220,109 @@ an accelerator can be used. Results then carry about 7 significant
 digits instead of 16.</p>
 <ul>
 <li>
-<strong>Prefer leaving the choice to the caller.</strong> If your
-function accepts whatever matrix it is given, as
-<code>ridge_coef()</code> does, a user who cannot tolerate float32
-simply does not ask for it.</li>
-<li>
-<strong>If your package wraps internally</strong>, expose the choice
-as an argument and default to double precision.</li>
+<strong>Make it an argument that defaults to double</strong>, as
+<code>ridge_fit()</code> does. The function then gives the same
+precision whatever the session settings are.</li>
 <li>
 <strong>Check that your algorithm tolerates it.</strong> Forming
 <code>X'X</code> squares the condition number, and iterative refinement
 or convergence tests with tolerances below about <code>1e-6</code> will
 not behave the same way in float32.</li>
 </ul>
+<p>The argument takes priority over other ways of asking for
+float32:</p>
+<table class="table">
+<colgroup>
+<col width="50%">
+<col width="50%">
+</colgroup>
+<thead><tr class="header">
+<th>The caller</th>
+<th>
+<code>ridge_fit()</code> computes in</th>
+</tr></thead>
+<tbody>
+<tr class="odd">
+<td>Passes a plain matrix</td>
+<td>double</td>
+</tr>
+<tr class="even">
+<td>Has called <code>amatrix_use_gpu(precision = "fast")</code>
+</td>
+<td>double</td>
+</tr>
+<tr class="odd">
+<td>Passes a matrix wrapped with <code>mode = "fast"</code>
+</td>
+<td>double, from a local copy</td>
+</tr>
+<tr class="even">
+<td>Sets <code>precision = "fast"</code>
+</td>
+<td>float32 where a GPU is used</td>
+</tr>
+<tr class="odd">
+<td>Sets <code>precision = "fast"</code>, but wrapped <code>X</code> as
+strict</td>
+<td>double</td>
+</tr>
+</tbody>
+</table>
+<p>So turning on fast precision for the session does not speed up a
+function that defaults to <code>"strict"</code>, and nothing warns the
+caller. Say so in your help page, and tell readers to set
+<code>precision = "fast"</code>. A double copy of a fast matrix cannot
+restore digits that were already lost.</p>
+<p>Name every matrix argument in <code>wrap</code>. The block takes its
+double copies only of the inputs you name there.</p>
+<div class="section level3">
+<h3 id="a-function-that-follows-the-callers-matrix">A function that follows the caller’s matrix<a class="anchor" aria-label="anchor" href="#a-function-that-follows-the-callers-matrix"></a>
+</h3>
+<p>The alternative is to leave out the block and the argument:</p>
 <div class="sourceCode" id="cb7"><pre class="downlit sourceCode r">
-<code class="sourceCode R"><span><span class="va">X_am</span><span class="op">@</span><span class="va">precision</span></span>
-<span><span class="co">#&gt; [1] "strict"</span></span>
-<span><span class="va">X_fast</span><span class="op">@</span><span class="va">precision</span></span>
-<span><span class="co">#&gt; [1] "fast"</span></span></code></pre></div>
+<code class="sourceCode R"><span><span class="va">ridge_coef</span> <span class="op">&lt;-</span> <span class="kw">function</span><span class="op">(</span><span class="va">X</span>, <span class="va">y</span>, <span class="va">lambda</span><span class="op">)</span> <span class="op">{</span></span>
+<span>  <span class="va">xtx</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/am_crossprod_add_diag.html">am_crossprod_add_diag</a></span><span class="op">(</span><span class="va">X</span>, <span class="va">lambda</span><span class="op">)</span></span>
+<span>  <span class="va">xty</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/matrix-exports.html">crossprod</a></span><span class="op">(</span><span class="va">X</span>, <span class="va">y</span><span class="op">)</span></span>
+<span>  <span class="fu"><a href="https://rdrr.io/r/base/numeric.html" class="external-link">as.numeric</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/matrix.html" class="external-link">as.matrix</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/solve.html" class="external-link">solve</a></span><span class="op">(</span><span class="va">xtx</span>, <span class="va">xty</span><span class="op">)</span><span class="op">)</span><span class="op">)</span></span>
+<span><span class="op">}</span></span>
+<span></span>
+<span><span class="va">X_am</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/adgeMatrix.html">adgeMatrix</a></span><span class="op">(</span><span class="va">X</span><span class="op">)</span>                      <span class="co"># double precision</span></span>
+<span><span class="va">X_fast</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/adgeMatrix.html">adgeMatrix</a></span><span class="op">(</span><span class="va">X</span>, mode <span class="op">=</span> <span class="st">"float32"</span><span class="op">)</span>  <span class="co"># allows acceleration</span></span>
+<span><span class="fu"><a href="../reference/matrix-exports.html">all.equal</a></span><span class="op">(</span><span class="fu">ridge_coef</span><span class="op">(</span><span class="va">X_am</span>, <span class="va">y</span>, <span class="fl">0.5</span><span class="op">)</span>, <span class="va">beta_ref</span><span class="op">)</span></span>
+<span><span class="co">#&gt; [1] TRUE</span></span>
+<span><span class="fu"><a href="../reference/matrix-exports.html">all.equal</a></span><span class="op">(</span><span class="fu">ridge_coef</span><span class="op">(</span><span class="va">X_fast</span>, <span class="va">y</span>, <span class="fl">0.5</span><span class="op">)</span>, <span class="va">beta_ref</span>, tolerance <span class="op">=</span> <span class="fl">1e-4</span><span class="op">)</span></span>
+<span><span class="co">#&gt; [1] TRUE</span></span></code></pre></div>
+<p>Here the wrapped matrix decides, so
+<code>ridge_coef(X_fast, ...)</code> can use float32 where
+<code>ridge_fit(X_fast, ...)</code> does not. Use this form when callers
+wrap a matrix once and pass it to many functions, as in a fitting loop.
+Use <code>ridge_fit()</code> for a function that most people call on
+plain matrices. Avoid mixing the two in one package, because the same
+call would then give different precision from one function to the
+next.</p>
+</div>
+</div>
+<div class="section level2">
+<h2 id="how-does-the-caller-choose-a-gpu">How does the caller choose a GPU?<a class="anchor" aria-label="anchor" href="#how-does-the-caller-choose-a-gpu"></a>
+</h2>
+<p>Through <code>policy</code>. Keep <code>policy = NULL</code> as your
+default, which inherits the session’s choice, including a preference for
+the CPU.</p>
+<p><code>policy = "gpu"</code> prefers an eligible GPU and permits CPU
+execution. It does not change the precision: with
+<code>precision = "strict"</code>, all the work stays on the CPU.</p>
+<p><code>policy = "gpu-required"</code> is for hardware tests. It needs
+<code>precision = "fast"</code>, skips the size limits for supported
+products, and stops with an error unless at least one operation is
+confirmed on a GPU. It also stops if a GPU operation fails or is
+declined once started, and the CPU takes over. MLX can decline a solve
+this way when the system is poorly conditioned. Planned CPU work is
+allowed. In <code>ridge_fit()</code>, the diagonal update always runs on
+the CPU and the solve may do so too. The error lists what ran and, where
+known, why it ran on the CPU. The check happens when the block ends, so
+it cannot undo side effects.</p>
+<div class="sourceCode" id="cb8"><pre class="downlit sourceCode r">
+<code class="sourceCode R"><span><span class="fu">ridge_fit</span><span class="op">(</span><span class="va">X</span>, <span class="va">y</span>, <span class="fl">0.5</span>, precision <span class="op">=</span> <span class="st">"fast"</span>, policy <span class="op">=</span> <span class="st">"gpu-required"</span><span class="op">)</span></span></code></pre></div>
 </div>
 <div class="section level2">
 <h2 id="when-is-wrapping-worth-it-and-when-does-it-hurt">When is wrapping worth it, and when does it hurt?<a class="anchor" aria-label="anchor" href="#when-is-wrapping-worth-it-and-when-does-it-hurt"></a>
@@ -260,7 +348,7 @@ tuned CPU BLAS.</p>
 <p>Inside a loop, avoid pulling results back to R on every iteration.
 <code><a href="https://rdrr.io/r/base/matrix.html" class="external-link">as.matrix()</a></code> and <code><a href="https://rdrr.io/r/base/numeric.html" class="external-link">as.numeric()</a></code> copy from the
 device; arithmetic between amatrix objects does not.</p>
-<div class="sourceCode" id="cb8"><pre class="downlit sourceCode r">
+<div class="sourceCode" id="cb9"><pre class="downlit sourceCode r">
 <code class="sourceCode R"><span><span class="va">A</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/adgeMatrix.html">adgeMatrix</a></span><span class="op">(</span><span class="fu"><a href="../reference/matrix-exports.html">crossprod</a></span><span class="op">(</span><span class="va">X</span><span class="op">)</span> <span class="op">+</span> <span class="fu"><a href="https://rdrr.io/r/base/diag.html" class="external-link">diag</a></span><span class="op">(</span><span class="fl">5</span><span class="op">)</span><span class="op">)</span></span>
 <span><span class="va">fac</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/am_chol_factor.html">am_chol_factor</a></span><span class="op">(</span><span class="va">A</span><span class="op">)</span>          <span class="co"># factor once</span></span>
 <span></span>
@@ -282,7 +370,7 @@ backend.</strong> <code><a href="../reference/amatrix_test_backend.html">amatrix
 backend that computes on the CPU and counts calls;
 <code><a href="../reference/amatrix_with_test_backend.html">amatrix_with_test_backend()</a></code> registers it for the duration
 of a block.</p>
-<div class="sourceCode" id="cb9"><pre class="downlit sourceCode r">
+<div class="sourceCode" id="cb10"><pre class="downlit sourceCode r">
 <code class="sourceCode R"><span><span class="va">backend</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/amatrix_test_backend.html">amatrix_test_backend</a></span><span class="op">(</span><span class="op">)</span></span>
 <span></span>
 <span><span class="va">beta</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/amatrix_with_test_backend.html">amatrix_with_test_backend</a></span><span class="op">(</span><span class="op">{</span></span>
@@ -295,7 +383,7 @@ of a block.</p>
 <span><span class="va">backend</span><span class="op">$</span><span class="va">calls</span><span class="op">$</span><span class="va">crossprod</span>      <span class="co"># the backend was used</span></span>
 <span><span class="co">#&gt; [1] 2</span></span></code></pre></div>
 <p><strong>3. Guard expectations that need real hardware.</strong></p>
-<div class="sourceCode" id="cb10"><pre class="downlit sourceCode r">
+<div class="sourceCode" id="cb11"><pre class="downlit sourceCode r">
 <code class="sourceCode R"><span><span class="fu">test_that</span><span class="op">(</span><span class="st">"device path keeps the factor resident"</span>, <span class="op">{</span></span>
 <span>  <span class="fu"><a href="../reference/amatrix_skip_if_no_accelerator.html">amatrix_skip_if_no_accelerator</a></span><span class="op">(</span><span class="op">)</span></span>
 <span>  <span class="co"># ...</span></span>
@@ -306,7 +394,23 @@ use a tolerance around <code>1e-4</code>, not the default.</p>
 <div class="section level2">
 <h2 id="how-do-you-find-out-what-happened">How do you find out what happened?<a class="anchor" aria-label="anchor" href="#how-do-you-find-out-what-happened"></a>
 </h2>
-<div class="sourceCode" id="cb11"><pre class="downlit sourceCode r">
+<p><code><a href="../reference/amatrix_trace.html">amatrix_trace()</a></code> runs a call and lists the operations
+that completed:</p>
+<div class="sourceCode" id="cb12"><pre class="downlit sourceCode r">
+<code class="sourceCode R"><span><span class="va">run</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/amatrix_trace.html">amatrix_trace</a></span><span class="op">(</span><span class="fu">ridge_fit</span><span class="op">(</span><span class="va">X</span>, <span class="va">y</span>, <span class="fl">0.5</span><span class="op">)</span><span class="op">)</span></span>
+<span><span class="va">run</span><span class="op">$</span><span class="va">events</span><span class="op">[</span><span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"op"</span>, <span class="st">"backend"</span>, <span class="st">"device"</span>, <span class="st">"reason"</span><span class="op">)</span><span class="op">]</span></span>
+<span><span class="co">#&gt;          op backend device         reason</span></span>
+<span><span class="co">#&gt; 1 crossprod     cpu    cpu   strict block</span></span>
+<span><span class="co">#&gt; 2  add_diag     cpu    cpu host-only step</span></span>
+<span><span class="co">#&gt; 3 crossprod     cpu    cpu   strict block</span></span>
+<span><span class="co">#&gt; 4     solve     cpu    cpu           &lt;NA&gt;</span></span></code></pre></div>
+<p>A device of <code>"unknown"</code> means that the driver could not
+confirm where the operation ran. Older drivers may need an update to
+report it. Some functions are not traced. <code><a href="../reference/amatrix_trace.html">?amatrix_trace</a></code>
+lists what is covered.</p>
+<p>Two other tools help with planning, but neither proves that a GPU was
+used:</p>
+<div class="sourceCode" id="cb13"><pre class="downlit sourceCode r">
 <code class="sourceCode R"><span><span class="fu"><a href="../reference/amatrix_backend_plan.html">amatrix_backend_plan</a></span><span class="op">(</span><span class="va">X_am</span>, <span class="st">"matmul"</span><span class="op">)</span><span class="op">$</span><span class="va">chosen</span></span>
 <span><span class="co">#&gt; [1] "cpu"</span></span>
 <span><span class="fu"><a href="https://rdrr.io/r/base/nrow.html" class="external-link">nrow</a></span><span class="op">(</span><span class="fu"><a href="../reference/amatrix_fallback_log.html">amatrix_fallback_log</a></span><span class="op">(</span><span class="op">)</span><span class="op">)</span></span>
@@ -349,8 +453,8 @@ are not.</li>
 <li>Methods for non-operator generics are imported.</li>
 <li>Results are converted with <code><a href="https://rdrr.io/r/base/matrix.html" class="external-link">as.matrix()</a></code> /
 <code><a href="https://rdrr.io/r/base/numeric.html" class="external-link">as.numeric()</a></code> at the boundary, not inside loops.</li>
-<li>Precision is the caller’s choice, or an argument that defaults to
-double.</li>
+<li>Precision is an argument that defaults to double, and the help page
+says so.</li>
 <li>Tests pass on plain matrices, and one test uses
 <code><a href="../reference/amatrix_with_test_backend.html">amatrix_with_test_backend()</a></code>.</li>
 </ol>

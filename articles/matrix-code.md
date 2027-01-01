@@ -58,9 +58,9 @@ result$class
 ```
 
 The block computes in double precision unless you have called
-[`amatrix_use_gpu()`](https://bbuchsbaum.github.io/amatrix/reference/amatrix_use_gpu.md),
-which allows single precision for the session. Add `precision = "fast"`
-to allow single precision on a GPU.
+`amatrix_use_gpu(precision = "fast")`, which allows single precision for
+the session. Add `precision = "fast"` to allow single precision on a
+GPU.
 [`vignette("gpu", package = "amatrix")`](https://bbuchsbaum.github.io/amatrix/articles/gpu.md)
 covers that choice.
 
@@ -148,7 +148,9 @@ class(Y)[1]
 ```
 
 Each named base matrix, `dgeMatrix` or `dgCMatrix` is wrapped once.
-Matrices that are already wrapped keep their settings.
+Matrices that are already wrapped keep their settings, except that a
+block with `precision = "strict"` uses double-precision copies of any
+fast ones.
 
 With `wrap = TRUE`, the block also wraps new matrices made by
 [`Matrix()`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md),

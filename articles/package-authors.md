@@ -6,20 +6,27 @@ itself taking on any GPU code or system requirements.
 
 ## What do you actually have to change?
 
-Usually three things: write the hot kernels with `amatrix` functions,
-depend on `amatrix`, and convert results back at the end. Here is a
+Usually four things: put the calculation in one
+[`with_amatrix()`](https://bbuchsbaum.github.io/amatrix/reference/with_amatrix.md)
+block, write the hot kernels with `amatrix` functions, let the caller
+choose the precision, and convert results back at the end. Here is a
 complete ridge regression that follows the pattern.
 
 ``` r
 
-ridge_coef <- function(X, y, lambda) {
-  xtx <- am_crossprod_add_diag(X, lambda)   # X'X + lambda * I
-  xty <- crossprod(X, y)                    # X'y
-  as.numeric(as.matrix(solve(xtx, xty)))    # back to a plain vector
+ridge_fit <- function(X, Y, lambda, precision = "strict", policy = NULL) {
+  if (is.null(dim(Y))) Y <- matrix(Y, ncol = 1L)
+  amatrix::with_amatrix(precision = precision, policy = policy,
+                        wrap = c("X", "Y"), code = {
+    G <- amatrix::am_crossprod_add_diag(X, lambda)   # X'X + lambda * I
+    as.matrix(solve(G, crossprod(X, Y)))             # back to a plain matrix
+  })
 }
 ```
 
-There is no backend code in it, and it works on a plain matrix:
+There is no backend code in it, and it works on plain matrices. The
+result has one column per response. By default it computes in double
+precision:
 
 ``` r
 
@@ -27,27 +34,25 @@ set.seed(1)
 X <- matrix(rnorm(200 * 5), 200, 5)
 y <- rnorm(200)
 
-beta_plain <- ridge_coef(X, y, lambda = 0.5)
 beta_ref <- as.numeric(solve(crossprod(X) + 0.5 * diag(5), crossprod(X, y)))
-all.equal(beta_plain, beta_ref)
+all.equal(as.numeric(ridge_fit(X, y, 0.5)), beta_ref)
 #> [1] TRUE
 ```
 
-Acceleration is the *caller’s* choice. They wrap the design matrix once
-and call the same function:
+The caller decides whether to allow acceleration:
 
 ``` r
 
-X_am <- adgeMatrix(X)                      # double precision, CPU-safe
-all.equal(ridge_coef(X_am, y, 0.5), beta_ref)
-#> [1] TRUE
-
-X_fast <- adgeMatrix(X, mode = "float32")  # may use an accelerator
-all.equal(ridge_coef(X_fast, y, 0.5), beta_ref, tolerance = 1e-4)
+beta_fast <- ridge_fit(X, y, 0.5, precision = "fast")   # allow acceleration
+all.equal(as.numeric(beta_fast), beta_ref, tolerance = 1e-4)
 #> [1] TRUE
 ```
 
-On a machine with no accelerator the last call simply runs on the CPU.
+`precision = "fast"` allows a GPU but does not promise one. `amatrix`
+uses the GPU only where it expects to save time. On an Apple M3 Max with
+MLX, this function ran entirely on the CPU for an 8,000 x 300 matrix. At
+20,000 x 600, both products ran on the GPU. With no accelerator,
+everything runs on the CPU.
 
 ## Which functions should you learn first?
 
@@ -64,7 +69,7 @@ author rarely needs more than these:
 | Many regressions on one design | [`am_many_lm()`](https://bbuchsbaum.github.io/amatrix/reference/am_many_lm.md), [`am_lm_fit()`](https://bbuchsbaum.github.io/amatrix/reference/am_lm_fit.md), [`am_ridge_path()`](https://bbuchsbaum.github.io/amatrix/reference/am_ridge_path.md) |
 | Truncated SVD | [`am_rsvd()`](https://bbuchsbaum.github.io/amatrix/reference/am_rsvd.md), [`am_block_lanczos()`](https://bbuchsbaum.github.io/amatrix/reference/am_block_lanczos.md), [`am_irlba()`](https://bbuchsbaum.github.io/amatrix/reference/am_irlba.md) |
 | Back to base R | [`as.matrix()`](https://rdrr.io/r/base/matrix.html), [`as.numeric()`](https://rdrr.io/r/base/numeric.html) |
-| See what ran where | [`amatrix_explain()`](https://bbuchsbaum.github.io/amatrix/reference/amatrix_explain.md), [`amatrix_backend_plan()`](https://bbuchsbaum.github.io/amatrix/reference/amatrix_backend_plan.md), [`amatrix_fallback_log()`](https://bbuchsbaum.github.io/amatrix/reference/amatrix_fallback_log.md) |
+| See what ran where | [`amatrix_trace()`](https://bbuchsbaum.github.io/amatrix/reference/amatrix_trace.md), [`amatrix_explain()`](https://bbuchsbaum.github.io/amatrix/reference/amatrix_explain.md), [`amatrix_backend_plan()`](https://bbuchsbaum.github.io/amatrix/reference/amatrix_backend_plan.md) |
 
 ## What goes in DESCRIPTION and NAMESPACE?
 
@@ -98,21 +103,81 @@ With roxygen2 that is one line per function you use:
 single-precision arithmetic so that an accelerator can be used. Results
 then carry about 7 significant digits instead of 16.
 
-- **Prefer leaving the choice to the caller.** If your function accepts
-  whatever matrix it is given, as `ridge_coef()` does, a user who cannot
-  tolerate float32 simply does not ask for it.
-- **If your package wraps internally**, expose the choice as an argument
-  and default to double precision.
+- **Make it an argument that defaults to double**, as `ridge_fit()`
+  does. The function then gives the same precision whatever the session
+  settings are.
 - **Check that your algorithm tolerates it.** Forming `X'X` squares the
   condition number, and iterative refinement or convergence tests with
   tolerances below about `1e-6` will not behave the same way in float32.
 
+The argument takes priority over other ways of asking for float32:
+
+| The caller | `ridge_fit()` computes in |
+|----|----|
+| Passes a plain matrix | double |
+| Has called `amatrix_use_gpu(precision = "fast")` | double |
+| Passes a matrix wrapped with `mode = "fast"` | double, from a local copy |
+| Sets `precision = "fast"` | float32 where a GPU is used |
+| Sets `precision = "fast"`, but wrapped `X` as strict | double |
+
+So turning on fast precision for the session does not speed up a
+function that defaults to `"strict"`, and nothing warns the caller. Say
+so in your help page, and tell readers to set `precision = "fast"`. A
+double copy of a fast matrix cannot restore digits that were already
+lost.
+
+Name every matrix argument in `wrap`. The block takes its double copies
+only of the inputs you name there.
+
+### A function that follows the caller’s matrix
+
+The alternative is to leave out the block and the argument:
+
 ``` r
 
-X_am@precision
-#> [1] "strict"
-X_fast@precision
-#> [1] "fast"
+ridge_coef <- function(X, y, lambda) {
+  xtx <- am_crossprod_add_diag(X, lambda)
+  xty <- crossprod(X, y)
+  as.numeric(as.matrix(solve(xtx, xty)))
+}
+
+X_am <- adgeMatrix(X)                      # double precision
+X_fast <- adgeMatrix(X, mode = "float32")  # allows acceleration
+all.equal(ridge_coef(X_am, y, 0.5), beta_ref)
+#> [1] TRUE
+all.equal(ridge_coef(X_fast, y, 0.5), beta_ref, tolerance = 1e-4)
+#> [1] TRUE
+```
+
+Here the wrapped matrix decides, so `ridge_coef(X_fast, ...)` can use
+float32 where `ridge_fit(X_fast, ...)` does not. Use this form when
+callers wrap a matrix once and pass it to many functions, as in a
+fitting loop. Use `ridge_fit()` for a function that most people call on
+plain matrices. Avoid mixing the two in one package, because the same
+call would then give different precision from one function to the next.
+
+## How does the caller choose a GPU?
+
+Through `policy`. Keep `policy = NULL` as your default, which inherits
+the session’s choice, including a preference for the CPU.
+
+`policy = "gpu"` prefers an eligible GPU and permits CPU execution. It
+does not change the precision: with `precision = "strict"`, all the work
+stays on the CPU.
+
+`policy = "gpu-required"` is for hardware tests. It needs
+`precision = "fast"`, skips the size limits for supported products, and
+stops with an error unless at least one operation is confirmed on a GPU.
+It also stops if a GPU operation fails or is declined once started, and
+the CPU takes over. MLX can decline a solve this way when the system is
+poorly conditioned. Planned CPU work is allowed. In `ridge_fit()`, the
+diagonal update always runs on the CPU and the solve may do so too. The
+error lists what ran and, where known, why it ran on the CPU. The check
+happens when the block ends, so it cannot undo side effects.
+
+``` r
+
+ridge_fit(X, y, 0.5, precision = "fast", policy = "gpu-required")
 ```
 
 ## When is wrapping worth it, and when does it hurt?
@@ -192,6 +257,29 @@ a tolerance around `1e-4`, not the default.
 
 ## How do you find out what happened?
 
+[`amatrix_trace()`](https://bbuchsbaum.github.io/amatrix/reference/amatrix_trace.md)
+runs a call and lists the operations that completed:
+
+``` r
+
+run <- amatrix_trace(ridge_fit(X, y, 0.5))
+run$events[c("op", "backend", "device", "reason")]
+#>          op backend device         reason
+#> 1 crossprod     cpu    cpu   strict block
+#> 2  add_diag     cpu    cpu host-only step
+#> 3 crossprod     cpu    cpu   strict block
+#> 4     solve     cpu    cpu           <NA>
+```
+
+A device of `"unknown"` means that the driver could not confirm where
+the operation ran. Older drivers may need an update to report it. Some
+functions are not traced.
+[`?amatrix_trace`](https://bbuchsbaum.github.io/amatrix/reference/amatrix_trace.md)
+lists what is covered.
+
+Two other tools help with planning, but neither proves that a GPU was
+used:
+
 ``` r
 
 amatrix_backend_plan(X_am, "matmul")$chosen
@@ -230,7 +318,7 @@ reports what is installed and usable on the current machine.
     [`as.matrix()`](https://rdrr.io/r/base/matrix.html) /
     [`as.numeric()`](https://rdrr.io/r/base/numeric.html) at the
     boundary, not inside loops.
-5.  Precision is the caller’s choice, or an argument that defaults to
-    double.
+5.  Precision is an argument that defaults to double, and the help page
+    says so.
 6.  Tests pass on plain matrices, and one test uses
     [`amatrix_with_test_backend()`](https://bbuchsbaum.github.io/amatrix/reference/amatrix_with_test_backend.md).

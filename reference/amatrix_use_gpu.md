@@ -10,7 +10,7 @@ specific backend, or to get an explicit confirmation line.
 ## Usage
 
 ``` r
-amatrix_use_gpu(backend = NULL, quiet = FALSE)
+amatrix_use_gpu(backend = NULL, quiet = FALSE, precision = NULL)
 ```
 
 ## Arguments
@@ -28,6 +28,11 @@ amatrix_use_gpu(backend = NULL, quiet = FALSE)
 
   Logical; suppress the status messages. Default `FALSE`.
 
+- precision:
+
+  Optional session precision, `"strict"` or `"fast"`. Default `NULL`
+  keeps the current precision.
+
 ## Value
 
 Invisibly, the name of the enabled backend, or `FALSE` if no GPU backend
@@ -39,12 +44,15 @@ GPU backends compute in float32 (`"fast"` precision, conformance
 tolerance ~1e-4); `"strict"` float64 work always stays on the CPU
 reference backend regardless of this setting.
 
-Side effect: on success this sets the session default precision to
-`"fast"` (and, when `backend` is given explicitly, the session default
-policy to that backend) so subsequent matrices route to the GPU without
-per-object arguments. Undo with
-`amatrix_set_default_precision("strict")` /
-`amatrix_set_default_policy("auto")`.
+Activation preserves session precision unless explicitly requested.
+Naming a backend sets the session policy on success. Use
+`amatrix_set_default_policy("auto")` to restore automatic routing.
+
+ArrayFire can also run on its own CPU runtime, which is its default on
+Apple Silicon. That runtime is not accepted as a GPU: it is skipped, the
+session defaults stay as they were, and
+[`amatrix_gpu_status`](https://bbuchsbaum.github.io/amatrix/reference/amatrix_gpu_status.md)
+gives the reason.
 
 ## See also
 

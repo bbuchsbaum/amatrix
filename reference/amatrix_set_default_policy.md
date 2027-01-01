@@ -14,7 +14,7 @@ amatrix_set_default_policy(policy)
 
 - policy:
 
-  Character string. Must be one of `"auto"`, `"cpu"`, `"mlx"`,
+  Character string. Must be one of `"auto"`, `"cpu"`, `"gpu"`, `"mlx"`,
   `"metal"`, `"arrayfire"`, or `"opencl"`.
 
 ## Value

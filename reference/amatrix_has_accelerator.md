@@ -1,7 +1,7 @@
 # Is an accelerator backend usable in this session?
 
 Reports whether at least one registered non-CPU backend says it is
-available and has not been marked unhealthy.
+available, confirms GPU hardware and has not been marked unhealthy.
 
 ## Usage
 

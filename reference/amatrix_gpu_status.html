@@ -68,7 +68,7 @@ was built without its GPU library, or for another version of
     <div class="section level2">
     <h2 id="value">Value<a class="anchor" aria-label="anchor" href="#value"></a></h2>
     <p>A data frame with columns <code>backend</code>, <code>package</code>,
-  <code>installed</code>, <code>registered</code>, <code>available</code>,
+  <code>installed</code>, <code>registered</code>, <code>available</code> (usable runtime), <code>gpu</code> (confirmed GPU),
   <code>health</code>, and <code>reason</code>.</p>
     </div>
     <div class="section level2">
@@ -85,11 +85,11 @@ device in a separate process, unless that was already done or is disabled.</p>
     <div class="section level2">
     <h2 id="ref-examples">Examples<a class="anchor" aria-label="anchor" href="#ref-examples"></a></h2>
     <div class="sourceCode"><pre class="sourceCode r"><code><span class="r-in"><span><span class="fu">amatrix_gpu_status</span><span class="op">(</span><span class="op">)</span></span></span>
-<span class="r-out co"><span class="r-pr">#&gt;</span>     backend           package installed registered available   health</span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> 1       mlx       amatrix.mlx     FALSE      FALSE     FALSE unprobed</span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> 2     metal     amatrix.metal     FALSE      FALSE     FALSE unprobed</span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> 3 arrayfire amatrix.arrayfire     FALSE      FALSE     FALSE unprobed</span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> 4    opencl    amatrix.opencl     FALSE      FALSE     FALSE unprobed</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span>     backend           package installed registered available   gpu   health</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> 1       mlx       amatrix.mlx     FALSE      FALSE     FALSE FALSE unprobed</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> 2     metal     amatrix.metal     FALSE      FALSE     FALSE FALSE unprobed</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> 3 arrayfire amatrix.arrayfire     FALSE      FALSE     FALSE FALSE unprobed</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> 4    opencl    amatrix.opencl     FALSE      FALSE     FALSE FALSE unprobed</span>
 <span class="r-out co"><span class="r-pr">#&gt;</span>                                    reason</span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> 1       package amatrix.mlx not installed</span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> 2     package amatrix.metal not installed</span>

@@ -77,7 +77,15 @@ fields: <code>capabilities</code>, <code>features</code>, <code>precision_modes<
 (each a zero-argument function returning a character vector),
 <code>available</code> (zero-argument logical function), <code>supports</code>,
 <code>am_matmul</code>, <code>crossprod</code>, <code>tcrossprod</code>, <code>am_ewise</code>,
-<code>rowSums</code>, <code>colSums</code>.</p></dd>
+<code>rowSums</code>, <code>colSums</code>.
+For GPU policies, a custom backend supplies <code>is_gpu()</code> to
+confirm the active device and <code>execution_device(op, path)</code>
+to report <code>"gpu"</code>, <code>"cpu"</code>, <code>"unknown"</code> or
+<code>"fallback"</code> after a dispatch. Sparse products use
+<code>"spmm"</code> as the operation key. Only confirmed GPU operations
+satisfy <code>"gpu-required"</code>. An optional <code>ignore_size</code>
+argument to <code>supports</code> can bypass performance thresholds
+while retaining validity and capability checks.</p></dd>
 
 
 <dt id="arg-overwrite">overwrite<a class="anchor" aria-label="anchor" href="#arg-overwrite"></a></dt>

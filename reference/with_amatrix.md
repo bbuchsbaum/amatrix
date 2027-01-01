@@ -20,8 +20,22 @@ with_amatrix(
 
 - policy:
 
-  Optional temporary policy. Must be one of `"auto"`, `"cpu"`, `"mlx"`,
-  `"metal"`, `"arrayfire"` or `"opencl"`.
+  Leave `NULL` to inherit the current policy. Choose `"auto"`, `"cpu"`,
+  `"gpu"`, `"gpu-required"`, `"mlx"`, `"metal"`, `"arrayfire"` or
+  `"opencl"`. `"gpu"` prefers a confirmed GPU for eligible work and
+  allows CPU fallback. `"gpu-required"` applies only to a block. It
+  requires fast precision and a confirmed device on entry. Participating
+  drivers can skip product size thresholds. The block must complete at
+  least one confirmed GPU operation with no runtime fallback, including
+  when [`return()`](https://rdrr.io/r/base/function.html) or
+  [`break`](https://rdrr.io/r/base/Control.html) leaves it early.
+  Otherwise it stops with an error that lists the operations it traced.
+  That error replaces a warning or message that a handler outside the
+  block catches, unless the GPU work was already done. Planned CPU steps
+  are allowed. See
+  [`amatrix_trace`](https://bbuchsbaum.github.io/amatrix/reference/amatrix_trace.md)
+  for coverage. The check on exit does not undo side effects in the
+  expression.
 
 - precision:
 
@@ -55,8 +69,10 @@ with_amatrix(
   inputs, pass a character vector of variable names, for example
   `wrap = c("X", "Y")`. This also enables the local constructors. The
   block wraps each named numeric base matrix, `dgeMatrix` or `dgCMatrix`
-  once. Already wrapped objects keep their policy and precision. Other
-  Matrix classes keep their original storage and methods.
+  once. An explicitly strict scope takes local double snapshots of named
+  fast inputs. Strict inputs stay strict in fast scopes. This cannot
+  recover precision already lost. Other Matrix classes keep their
+  original storage and methods.
 
 - keep_classes:
 
