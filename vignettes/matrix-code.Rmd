@@ -77,7 +77,9 @@ Put the whole calculation, including its loops, in one `with_amatrix()` block.
 Set `keep_classes = TRUE` to use the faster operations on ordinary Matrix
 objects. Inputs and intermediate results keep their Matrix classes. Without
 `keep_classes` or `wrap`, the block only changes the default settings and
-Matrix code runs at its usual speed.
+Matrix code runs at its usual speed. Plain R matrices, made with `matrix()`, aren't
+affected by `keep_classes`. Convert them with `Matrix()`, or
+[wrap them](#when-should-i-use-amatrix-objects-instead).
 
 ```{r block}
 set.seed(1)
@@ -98,10 +100,17 @@ stopifnot(isTRUE(all.equal(result$totals, Matrix::rowSums(ref))))
 stopifnot(isTRUE(all.equal(as.matrix(result$gram), as.matrix(Matrix::crossprod(ref)))))
 ```
 
-The block computes in double precision unless you have called
-`amatrix_use_gpu(precision = "fast")`, which allows single precision for the session. Add `precision = "fast"` to
-allow single precision on a GPU. `vignette("gpu", package = "amatrix")` covers
-that choice.
+This block runs on the CPU, in double precision. To let large calculations run on
+a GPU, add `precision = "fast"`:
+
+```{r block-gpu, eval = FALSE}
+G <- with_amatrix(keep_classes = TRUE, precision = "fast", code = crossprod(X))
+```
+
+You need a GPU package for that, and single precision has to be acceptable. A
+block isn't the only way to use a GPU. You can also wrap a matrix with
+`adgeMatrix(x, mode = "fast")`, or change the default for the session.
+`vignette("gpu", package = "amatrix")` compares the three.
 
 Some rules to know:
 
@@ -149,9 +158,16 @@ error. `Matrix::BunchKaufman()` skips that check.
 
 ## When should I use amatrix objects instead?
 
-Wrap your matrices when you want to see or control where each one lives, or
-when you want to reuse a factorization across calls. Give the block the names
-of its inputs. The originals stay as they are.
+Wrap your matrices when you start from plain R matrices, when you want to
+control where each one is used, or when you want to reuse a factorization across
+calls. Wrapped matrices also work outside a block:
+
+```{r wrap-object}
+A <- adgeMatrix(matrix(rnorm(200 * 20), 200))
+class(crossprod(A))[1]
+```
+
+To wrap inputs just for one block, give it their names. The originals stay as they are.
 
 ```{r wrap-named}
 X <- matrix(rnorm(200 * 20), 200)
@@ -195,6 +211,6 @@ class(amatrix_materialize_host(run$product))[1]
 
 ## Where next?
 
-- `vignette("gpu", package = "amatrix")`: run large calculations on a GPU
+- `vignette("gpu", package = "amatrix")`: three ways to run large calculations on a GPU
 - `vignette("performance", package = "amatrix")`: benchmarks against Matrix
 - `?with_amatrix`: every option of the block

@@ -49,9 +49,9 @@ cat(sprintf(
 library(amatrix)
 ```
 
-`amatrix` is for matrix-heavy code that already fits the `Matrix` idiom but needs a cleaner path to accelerated execution. You keep ordinary matrix inputs, wrap them once, and then use Matrix-compatible objects that carry backend preferences into linear algebra and model fitting.
+`amatrix` speeds up matrix calculations in R and can run large ones on a GPU. You wrap a matrix once, and then use it with familiar functions such as `%*%`, `crossprod()` and `solve()`. Everything in this article runs on the CPU, so you don't need a GPU to follow it.
 
-This vignette uses one common workload: one design matrix, many response columns. By the end, you will have a backend-aware design matrix, a shared-design QR fit from `am_many_lm()`, and a compact way to inspect where `amatrix` plans to run each operation.
+The example is a common one: many regressions that share one design matrix. You will fit them in one call, reuse the work for a second set of responses, and see where each calculation ran. If you already have code that uses the Matrix package, start with `vignette("matrix-code", package = "amatrix")` instead.
 
 ## What do your inputs look like?
 
@@ -83,9 +83,9 @@ c(
 )
 ```
 
-The design matrix `X` is an ordinary dense R matrix with one row per observation and one column per predictor. The response matrix `Y` has the same number of rows, but each column is a separate regression target that shares the same design.
+`X` is an ordinary R matrix with one row per observation and one column per predictor. Each column of `Y` is a separate response, and all of them share the same `X`. The data are simulated, so we know that a linear model fits.
 
-## What is the quickest end-to-end path?
+## How do I fit many regressions at once?
 
 ```{r first-fit}
 X_am <- adgeMatrix(X)
@@ -93,43 +93,23 @@ fit <- am_many_lm(X_am, Y, method = "qr", include_fitted = TRUE, include_residua
 dim(coef(fit))
 ```
 
-`adgeMatrix()` is the main dense-matrix constructor. `am_many_lm()` then fits all response columns against the same design in one call and returns a coefficient matrix with one column per response.
+`adgeMatrix()` wraps a dense matrix. For a sparse one, use `adgCMatrix()`. `am_many_lm()` then fits every column of `Y` in one call. The coefficients have one row per predictor and one column per response. It doesn't add an intercept unless you set `intercept = TRUE`.
 
 ```{r first-fit-checks, include = FALSE}
 qr_ref <- qr.coef(qr(X), Y)
 coef_err <- max(abs(as.matrix(coef(fit)) - qr_ref))
-r2 <- 1 - fit$rss / colSums(Y^2)
+r2_check <- 1 - fit$rss / colSums(Y^2)
 
 stopifnot(is.finite(coef_err), coef_err < 1e-8)
 stopifnot(all(is.finite(fit$rss)), all(is.finite(fit$sigma2)))
 stopifnot(all(fit$rss > 0), all(fit$sigma2 > 0))
-stopifnot(all(is.finite(r2)), all(r2 > 0.85), all(r2 < 1))
+stopifnot(all(is.finite(r2_check)), all(r2_check > 0.85), all(r2_check < 1))
+stopifnot(all(abs(fit$sigma2 - 0.04) < 0.03))
 ```
 
-## How does `amatrix` decide where to run?
+## Can I reuse the work for new responses?
 
-```{r backend-status}
-amatrix_backend_status()[, c("name", "available", "precision_modes", "residency_capable")]
-```
-
-The status table tells you which backends are registered on the current machine and whether they are usable right now. A backend can be registered but unavailable, in which case the same code still has a predictable CPU fallback.
-
-```{r backend-plan}
-plan <- amatrix_backend_plan(X_am, "qr")
-plan[c("chosen", "chosen_path", "requested_precision")]
-```
-
-This plan is the compact view of a dispatch decision. You can see which backend was chosen, whether the operation will run as a cold or resident path, and which precision contract the object is requesting.
-
-```{r backend-plan-checks, include = FALSE}
-status <- amatrix_backend_status()
-stopifnot(plan$chosen %in% status$name)
-stopifnot(plan$requested_precision %in% c("strict", "fast"))
-```
-
-## When does shared-design caching help?
-
-The main reason to use `amatrix` for repeated regression is that the design-matrix factorization can be reused across calls when `X` stays the same. That matters when you fit many batches of responses against one shared design.
+Yes. Most of the work in a regression is factorizing `X`. If `X` stays the same, `amatrix` keeps the factorization and uses it again:
 
 ```{r cache-demo}
 X_cache_am <- adgeMatrix(X)
@@ -139,7 +119,7 @@ fit_b <- am_many_lm(X_cache_am, Y[, 5:8, drop = FALSE], method = "qr", cache = T
 c(first_call = fit_a$cache_reused, second_call = fit_b$cache_reused)
 ```
 
-With a fresh backend-aware copy of `X`, the first call computes and stores the QR factorization for that design. The second call reuses it because the design matrix is unchanged.
+The first call computes the QR factorization, and the second one reuses it. Pass the same wrapped object each time.
 
 ```{r cache-demo-checks, include = FALSE}
 coef_a_ref <- qr.coef(qr(X), Y[, 1:4, drop = FALSE])
@@ -151,9 +131,11 @@ stopifnot(max(abs(as.matrix(coef(fit_a)) - coef_a_ref)) < 1e-8)
 stopifnot(max(abs(as.matrix(coef(fit_b)) - coef_b_ref)) < 1e-8)
 ```
 
-## What should you inspect after a fit?
+## How well do the models fit?
 
 ```{r fit-summary}
+r2 <- 1 - fit$rss / colSums(Y^2)
+
 summary_tbl <- data.frame(
   response = colnames(Y),
   rss = round(fit$rss, 3),
@@ -161,10 +143,10 @@ summary_tbl <- data.frame(
   r2 = round(r2, 3)
 )
 
-knitr::kable(summary_tbl, align = "lrrr")
+knitr::kable(summary_tbl, align = "lrrr", row.names = FALSE)
 ```
 
-`rss` and `sigma2` tell you how much unexplained variation remains in each response. Here the fitted models recover most of the signal because the responses were generated from a shared linear design with modest noise.
+`rss` is the residual sum of squares and `sigma2` is the estimated error variance. We simulated errors with a variance of 0.04, and the estimates are close to that. Because the models have no intercept, `r2` here is relative to zero and not to the mean.
 
 ```{r fitted-response-plot, echo = FALSE, fig.height = 4, fig.width = 5}
 plot(
@@ -172,48 +154,61 @@ plot(
   Y[, 1],
   xlab = "Fitted values",
   ylab = "Observed response_1",
-  main = "Shared-design fit for one response",
+  main = "Fitted and observed values, response_1",
   pch = 19,
   col = "#1B5E20"
 )
 abline(0, 1, lty = 2, col = "grey40")
 ```
 
-The points fall close to the identity line, which matches the high `r2` values from the hidden checks and the small residual variances in the summary table.
+The points fall close to the dashed line, where the fitted and observed values are equal.
 
-## How do you ask for a fast backend?
+## Where did it run?
 
-The CPU path above is the safest default because it runs everywhere. On a machine with an available accelerator backend, the code shape stays the same and you only change the constructor metadata:
+`amatrix_trace()` runs some code and lists the operations that `amatrix` carried out:
 
-```{r fast-backend-example, eval = FALSE}
+```{r trace}
+run <- amatrix_trace(crossprod(X_am))
+run$events[c("op", "backend", "device", "precision", "reason")]
+```
+
+This one ran on the CPU in double precision, which is the default. The reason `strict input` means that the matrix doesn't allow single precision, so `amatrix` didn't consider a GPU.
+
+```{r trace-checks, include = FALSE}
+stopifnot(nrow(run$events) == 1L, identical(run$events$device, "cpu"))
+stopifnot(identical(run$events$precision, "strict"))
+```
+
+`amatrix_gpu_status()` lists the GPU packages and whether each one works on your computer.
+
+## How do I use a GPU?
+
+Install a GPU package, then allow single precision. The simplest way is to wrap the matrix with `mode = "fast"`. The rest of the code stays the same:
+
+```{r gpu-object, eval = FALSE}
 X_fast <- adgeMatrix(X, mode = "fast")
-fit_fast <- am_many_lm(X_fast, Y, method = "qr", cache = TRUE)
-
-coef(fit_fast)
+fit_fast <- am_many_lm(X_fast, Y)
 ```
 
-If you are writing library code, the default path is still to wrap once at the boundary and keep the rest of the code generic:
+There are two other ways. A `with_amatrix()` block works on ordinary matrices, and `amatrix_use_gpu()` changes the default for the session:
 
-```{r fast-library-path, eval = FALSE}
-X_am <- as_adgeMatrix(X, mode = "fast")
-fit <- am_many_lm(X_am, Y, method = "qr", cache = TRUE)
+```{r gpu-block, eval = FALSE}
+fit_fast <- with_amatrix(wrap = "X", precision = "fast", code = am_many_lm(X, Y))
+
+amatrix_use_gpu(precision = "fast")   # applies to matrices you wrap afterwards
+fit_fast <- am_many_lm(adgeMatrix(X), Y)
 ```
 
-That per-object path does not require session-global setters or a hardcoded backend name. `amatrix` will prefer an available fast-capable accelerator automatically and fall back to CPU when none is available.
+The session default doesn't change calls on plain R or Matrix objects.
 
-If a caller wants to flip defaults for one local block instead of one object, use `with_amatrix()`:
+These examples use the default `method = "normal"`, because its products can run on a GPU. With `amatrix.mlx`, `method = "qr"` is computed on the CPU. The normal equations are less accurate when predictors are nearly collinear, more so in single precision, so check the results on your own data.
 
-```{r with-amatrix-example, eval = FALSE}
-with_amatrix(policy = "auto", precision = "fast", {
-  X_am <- as_adgeMatrix(X)
-  fit <- am_many_lm(X_am, Y, method = "qr", cache = TRUE)
-})
-```
-
-Use `amatrix_bind_resident()` only when you need to optimize a particularly hot repeated path.
+`amatrix` uses the GPU only when it expects that to be faster. The small matrices in this article would stay on the CPU either way. `vignette("gpu", package = "amatrix")` covers installation, all three routes, and what to do if the GPU isn't used.
 
 ## Where next?
 
-If you already have code that uses Matrix, see `vignette("matrix-code", package = "amatrix")`.
-
-The next functions to explore are `adgeMatrix()`, `am_many_lm()`, `amatrix_backend_status()`, and `amatrix_explain()`. If you want to audit a single operation more deeply, start with `amatrix_backend_plan()` and then compare that compact plan to the printed explanation from `amatrix_explain()`.
+- `vignette("matrix-code", package = "amatrix")`: speed up code that already uses Matrix
+- `vignette("gpu", package = "amatrix")`: run large calculations on a GPU
+- `vignette("performance", package = "amatrix")`: when `amatrix` is faster
+- `vignette("package-authors", package = "amatrix")`: use it in your own package
+- `?am_many_lm`, `?am_ridge_path` and `?am_rsvd`: more model fitting and decompositions

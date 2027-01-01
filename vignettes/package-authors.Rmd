@@ -85,7 +85,7 @@ all.equal(as.numeric(beta_fast), beta_ref, tolerance = 1e-4)
 ```
 
 `precision = "fast"` allows a GPU but does not promise one. `amatrix` uses the
-GPU only where it expects to save time. On an Apple M3 Max with MLX, this
+GPU only where it expects to save time. Your users also need a GPU package. On an Apple M3 Max with MLX, this
 function ran entirely on the CPU for an 8,000 x 300 matrix. At 20,000 x 600,
 both products ran on the GPU. With no accelerator, everything runs on the CPU.
 
@@ -219,10 +219,10 @@ for base R. Some `am_*` functions take tens of microseconds.
   caching), and iterative algorithms that keep their data on the device.
 - **Not worth it:** loops over many small matrices. Leave those in base R.
 
-The *Performance* article has a recorded table of speed-ups by operation,
-size and backend. The short version is that the gains are largest for
-iterative, resident workloads and for the largest sizes, and that a single
-dense product of moderate size is often no faster than a tuned CPU BLAS.
+`vignette("performance", package = "amatrix")` has timings by operation and size.
+GPU gains are largest for some iterative methods and for the largest dense
+products. A single product of moderate size is often no faster than on the CPU
+with a fast BLAS.
 
 Inside a loop, avoid pulling results back to R on every iteration.
 `as.matrix()` and `as.numeric()` copy from the device; arithmetic between
@@ -303,11 +303,12 @@ something and the CPU did it instead.
 Be specific with your own users. At the time of writing:
 
 - **CPU**: always available and the reference for correctness.
-- **Apple Silicon** (`amatrix.mlx`): the main accelerator; used
-  automatically for `mode = "float32"` when installed.
+- **Apple Silicon** (`amatrix.mlx`): the main accelerator. Once it is installed,
+  large calculations can use it whenever single precision is allowed.
 - **NVIDIA, AMD and Intel GPUs** (`amatrix.arrayfire`, `amatrix.opencl`):
-  the backends exist but have so far been certified only on Apple
-  hardware. They are enabled on request with `amatrix_use_gpu()`.
+  these backends exist but have so far been tested only on Apple
+  hardware. The user turns one on by name, for example with
+  `amatrix_use_gpu("opencl")`.
 
 `amatrix_gpu_status()` reports what is installed and usable on the current
 machine.
