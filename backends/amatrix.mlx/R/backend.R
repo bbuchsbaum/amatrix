@@ -1011,98 +1011,25 @@ amatrix_mlx_rsvd <- function(x, k, n_oversamples = 10L, n_iter = 2L) {
     ))
   }
 
-  engine <- getOption("amatrix.mlx.rsvd.engine", "resident")
-  if (!identical(engine, "native")) {
-    return(amatrix_mlx_rsvd_resident(
-      x,
-      k = k,
-      n_oversamples = n_oversamples,
-      n_iter = n_iter
-    ))
+  # Keep a copy of x on the device, as ordinary products do, so that the next
+  # call can use it again. A copy of a plain matrix has no other owner.
+  temporary <- !(is(x, "adgeMatrix") && identical(x@precision, "fast"))
+  if (temporary) {
+    x <- amatrix::adgeMatrix(as.matrix(x), preferred_backend = "mlx", precision = "fast")
   }
+  x <- amatrix::amatrix_bind_resident(x, backend = "mlx")
+  if (temporary) on.exit(amatrix::amatrix_release_resident(x), add = TRUE)
 
-  mat <- if (is(x, "adgeMatrix")) as.matrix(x) else x
-  .Call("amatrix_mlx_rsvd_bridge",
-        mat,
-        as.integer(k),
-        as.integer(n_oversamples),
-        as.integer(n_iter))
-}
-
-amatrix_mlx_rsvd_resident <- function(x, k, n_oversamples = 10L, n_iter = 2L) {
-  mat <- if (is(x, "adgeMatrix")) as.matrix(x) else as.matrix(x)
-  if (!is.double(mat)) {
-    storage.mode(mat) <- "double"
-  }
-
-  m <- nrow(mat)
-  n <- ncol(mat)
-  p <- min(as.integer(k) + as.integer(n_oversamples), m, n)
-  k_eff <- min(as.integer(k), p)
-
-  x_am <- if (is(x, "adgeMatrix") &&
-              identical(x@preferred_backend, "mlx") &&
-              identical(x@precision, "fast")) {
-    x
-  } else {
-    amatrix::adgeMatrix(mat, preferred_backend = "mlx", precision = "fast")
-  }
-
-  release_plan <- get(".amatrix_release_product_plan", envir = asNamespace("amatrix"), inherits = FALSE)
-  left_plan <- tryCatch(
-    amatrix::amatrix_compile_product(x_am, op = "matmul", backend = "mlx", precision = "fast"),
-    error = function(e) NULL
-  )
-  right_plan <- tryCatch(
-    amatrix::amatrix_compile_product(x_am, op = "crossprod", backend = "mlx", precision = "fast"),
-    error = function(e) NULL
-  )
-  on.exit(try(release_plan(left_plan), silent = TRUE), add = TRUE)
-  on.exit(try(release_plan(right_plan), silent = TRUE), add = TRUE)
-
-  left_apply <- function(rhs) {
-    if (inherits(left_plan, "am_product_plan")) {
-      return(as.matrix(left_plan(rhs)))
-    }
-    amatrix_mlx_matmul(mat, rhs)
-  }
-  right_apply <- function(rhs) {
-    if (inherits(right_plan, "am_product_plan")) {
-      return(as.matrix(right_plan(rhs)))
-    }
-    amatrix_mlx_crossprod(mat, y = rhs)
-  }
-
-  Omega <- matrix(stats::rnorm(n * p), nrow = n, ncol = p)
-  storage.mode(Omega) <- "double"
-  Q <- qr.Q(qr(left_apply(Omega)))
-  storage.mode(Q) <- "double"
-
-  if (n_iter > 0L) {
-    for (idx in seq_len(as.integer(n_iter))) {
-      Z <- right_apply(Q)
-      Q <- qr.Q(qr(Z))
-      storage.mode(Q) <- "double"
-      Y <- left_apply(Q)
-      Q <- qr.Q(qr(Y))
-      storage.mode(Q) <- "double"
-    }
-  }
-
-  # B = t(Q) %*% A, computed as t(A^T %*% Q) through the resident A^T product.
-  B <- t(right_apply(Q))
-  svd_B <- base::svd(B, nu = k_eff, nv = k_eff)
-  U_B <- svd_B$u[, seq_len(k_eff), drop = FALSE]
-  storage.mode(U_B) <- "double"
-  U <- amatrix_mlx_matmul(Q, U_B)
-
-  list(
-    u = U,
-    d = svd_B$d[seq_len(k_eff)],
-    v = svd_B$v[, seq_len(k_eff), drop = FALSE],
-    iter = as.integer(n_iter),
-    mprod = as.integer(2L * as.integer(n_iter) + 2L)
-  )
+  n <- ncol(x)
+  p <- min(as.integer(k) + as.integer(n_oversamples), dim(x))
+  n_iter <- as.integer(n_iter)
+  # Draw the sketch in R, so that set.seed() applies.
+  omega <- matrix(stats::rnorm(n * p), nrow = n, ncol = p)
+  out <- .Call("amatrix_mlx_rsvd_bridge",
+               amatrix:::.amatrix_resident_entry(x)$resident_key,
+               min(as.integer(k), p), omega, n_iter,
+               PACKAGE = "amatrix.mlx")
+  c(out, list(iter = n_iter, mprod = 2L * n_iter + 2L))
 }
 
 amatrix_mlx_eigh <- function(x) {
@@ -1142,6 +1069,11 @@ amatrix_mlx_backend <- function() {
     available = function() {
       amatrix_mlx_is_available()
     },
+    # Below this the CPU takes about as long. The products and the smaller
+    # steps both scale with the width of the sketch.
+    rsvd_worthwhile = function(x, width) {
+      prod(dim(x)) * width >= getOption("amatrix.mlx.rsvd_min_work", 5e6)
+    },
     execution_device = function(op, path) {
       if (op == "spmm") {
         if (path == "cold") return("cpu")
@@ -1151,12 +1083,13 @@ amatrix_mlx_backend <- function() {
       # MLX has no GPU kernel for these. The bridges always use its CPU stream.
       # A tall SVD mixes both devices, so "svd" stays unknown.
       if (op %in% c("chol", "qr", "eigen")) return("cpu")
+      if (op == "rsvd" && .amatrix_mlx_spectral_safe_mode()) return("cpu")
       if (op %in% c("rowSums", "colSums")) {
         gpu <- .Call(amatrix_mlx_last_axis_gpu_bridge)
         return(if (isTRUE(gpu)) "gpu" else if (isFALSE(gpu)) "cpu" else "unknown")
       }
       # These bridges stop if there is no GPU stream, so a result came from it.
-      if (op %in% c("matmul", "crossprod", "tcrossprod", "covariance") ||
+      if (op %in% c("matmul", "crossprod", "tcrossprod", "covariance", "rsvd") ||
           (path == "resident" && op %in% c(
             "ewise", "broadcast_ewise", "addmm", "sinkhorn", "segment_sum", "segment_mean",
             "scatter_mean", "rowMeans", "colMeans",

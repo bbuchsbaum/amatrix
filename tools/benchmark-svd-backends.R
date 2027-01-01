@@ -353,7 +353,7 @@ mlx_single_cell_expr <- function(case, algorithm, out_path, reps = 3L, native_sp
     sprintf("native_spectral <- %s", if (native_spectral) "TRUE" else "FALSE"),
     "ns <- ensure_optional_backend_namespace(\"amatrix.mlx\", repo_dir = \"backends/amatrix.mlx\")",
     "if (is.null(ns)) { saveRDS(new_row(case = case$id, algorithm = algorithm, backend = \"mlx\", precision = \"fast\", status = \"unsupported\", reason = \"backend namespace unavailable\"), out_path); quit(save = \"no\", status = 0L) }",
-    "options(amatrix.mlx.available = TRUE, amatrix.mlx.safe_spectral = !native_spectral, amatrix.mlx.rsvd.engine = \"resident\")",
+    "options(amatrix.mlx.available = TRUE, amatrix.mlx.safe_spectral = !native_spectral)",
     "if (isTRUE(native_spectral)) { Sys.unsetenv(\"AMATRIX_MLX_SAFE_SPECTRAL\"); Sys.setenv(AMATRIX_MLX_NATIVE_SPECTRAL = \"1\") } else { Sys.setenv(AMATRIX_MLX_SAFE_SPECTRAL = \"1\"); Sys.unsetenv(\"AMATRIX_MLX_NATIVE_SPECTRAL\") }",
     "get(\"amatrix_mlx_register\", envir = ns, inherits = FALSE)(overwrite = TRUE)",
     "set.seed(20260409L + case$n + case$p + case$k)",

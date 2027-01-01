@@ -117,7 +117,8 @@ setMethod("show", "amSVD", function(object) {
 }
 
 .amatrix_svd_factor_rsvd_backend <- function(X) {
-  if (!inherits(X, "adgeMatrix") || !identical(X@precision, "fast")) {
+  if (!inherits(X, "adgeMatrix") || !identical(X@precision, "fast") ||
+      identical(X@policy, "cpu") || isTRUE(.amatrix_state$strict_scope)) {
     return(NULL)
   }
 
@@ -338,11 +339,8 @@ setMethod("show", "amSVD", function(object) {
   if (inherits(work_x, "adgeMatrix") && !is.null(target_backend)) {
     backend <- tryCatch(.amatrix_get_backend(target_backend), error = function(e) NULL)
     if (!is.null(backend) && .amatrix_backend_available_safe(backend) && is.function(backend$rsvd)) {
-      fast_res <- backend$rsvd(
-        work_x,
-        k = as.integer(k),
-        n_oversamples = as.integer(n_oversamples),
-        n_iter = as.integer(n_iter)
+      fast_res <- .amatrix_backend_rsvd(
+        target_backend, work_x, as.integer(k), as.integer(n_oversamples), as.integer(n_iter)
       )
       return(list(
         u = fast_res$u,
@@ -616,11 +614,13 @@ am_svd_factor <- function(X,
       X,
       target_backend = plan$rsvd_backend
     )
+    # The plan already chose the backend, by its own size rule.
     am_rsvd(
       work_x,
       k = k,
       n_oversamples = plan$n_oversamples,
-      n_iter = plan$n_iter
+      n_iter = plan$n_iter,
+      .any_size = TRUE
     )
   } else if (identical(plan$method, "subspace")) {
     .amatrix_subspace_svd(

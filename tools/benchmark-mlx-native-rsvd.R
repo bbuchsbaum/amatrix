@@ -65,8 +65,7 @@ initialize_context <- function() {
 
   options(
     amatrix.mlx.available = TRUE,
-    amatrix.mlx.safe_spectral = FALSE,
-    amatrix.mlx.rsvd.engine = "resident"
+    amatrix.mlx.safe_spectral = FALSE
   )
   Sys.unsetenv("AMATRIX_MLX_SAFE_SPECTRAL")
   Sys.setenv(AMATRIX_MLX_NATIVE_SPECTRAL = "1")
