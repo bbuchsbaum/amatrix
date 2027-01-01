@@ -1,0 +1,1 @@
+{"actor":"claude-gpu-policy-fixes","entity":"bd-01MB9AMH63737RK9B5REV8DTHN","expect":{"status":"20270101T191143.811543Z-p9467-c0000-r7a71-h6fc21b"},"kind":"patch","op":"20270101T191633.189366Z-p73924-c0001-r9e1f-h5d9aee","set":{"status":"doing"},"ts":"2027-01-01T19:16:33.189366Z","v":1}
