@@ -190,6 +190,9 @@ only when you need to optimize a particularly hot repeated path.
 
 ## Where next?
 
+If you already have code that uses Matrix, see
+[`vignette("matrix-code", package = "amatrix")`](https://bbuchsbaum.github.io/amatrix/articles/matrix-code.md).
+
 The next functions to explore are
 [`adgeMatrix()`](https://bbuchsbaum.github.io/amatrix/reference/adgeMatrix.md),
 [`am_many_lm()`](https://bbuchsbaum.github.io/amatrix/reference/am_many_lm.md),

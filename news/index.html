@@ -20,6 +20,7 @@
 <li class="nav-item dropdown">
   <button class="nav-link dropdown-toggle" type="button" id="dropdown-articles" data-bs-toggle="dropdown" aria-expanded="false" aria-haspopup="true">Articles</button>
   <ul class="dropdown-menu" aria-labelledby="dropdown-articles"><li><a class="dropdown-item" href="../articles/gpu.html">GPU Acceleration: Zero to First Matmul</a></li>
+    <li><a class="dropdown-item" href="../articles/matrix-code.html">Speeding Up Existing Matrix Code</a></li>
     <li><a class="dropdown-item" href="../articles/package-authors.html">Using amatrix in Your Own Package</a></li>
     <li><a class="dropdown-item" href="../articles/performance.html">When is amatrix fast?</a></li>
   </ul></li>
@@ -41,7 +42,8 @@
 
     <div class="section level2">
 <h2 class="pkg-version" data-toc-text="0.2.0" id="amatrix-020">amatrix 0.2.0<a class="anchor" aria-label="anchor" href="#amatrix-020"></a></h2>
-<ul><li>The core refuses a GPU backend package built for another version and uses the CPU instead. Mismatched versions could previously return wrong values without an error. Reinstall the backends together with the core.</li>
+<ul><li>New article, <code><a href="../articles/matrix-code.html">vignette("matrix-code")</a></code>, on speeding up code that already uses the Matrix package.</li>
+<li>The core refuses a GPU backend package that doesn’t match it and uses the CPU instead. Mismatched versions could previously return wrong values without an error. Reinstall the backends together with the core.</li>
 <li>
 <code><a href="../reference/amatrix_gpu_status.html">amatrix_gpu_status()</a></code> reports a backend that was built without its GPU library, and prints the command that replaces it.</li>
 <li>

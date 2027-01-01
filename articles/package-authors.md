@@ -117,9 +117,9 @@ X_fast@precision
 
 ## When is wrapping worth it, and when does it hurt?
 
-Every amatrix operation carries some fixed dispatch cost, about 0.2 ms
-on a typical machine, where base R needs a few microseconds for a tiny
-matrix.
+Every amatrix operation carries a small fixed cost. On an Apple M3 Max,
+a product of two wrapped 4 x 4 matrices takes about 2 microseconds,
+against 0.3 for base R. Some `am_*` functions take tens of microseconds.
 
 - **Worth it:** large matrices, the same matrix used many times (factor
   caching), and iterative algorithms that keep their data on the device.
@@ -210,7 +210,7 @@ means a backend was asked to do something and the CPU did it instead.
 Be specific with your own users. At the time of writing:
 
 - **CPU**: always available and the reference for correctness.
-- **Apple Silicon** (`amatrix.mlx`): the supported accelerator; used
+- **Apple Silicon** (`amatrix.mlx`): the main accelerator; used
   automatically for `mode = "float32"` when installed.
 - **NVIDIA, AMD and Intel GPUs** (`amatrix.arrayfire`,
   `amatrix.opencl`): the backends exist but have so far been certified

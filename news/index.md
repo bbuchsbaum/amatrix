@@ -2,10 +2,13 @@
 
 ## amatrix 0.2.0
 
-- The core refuses a GPU backend package built for another version and
-  uses the CPU instead. Mismatched versions could previously return
-  wrong values without an error. Reinstall the backends together with
-  the core.
+- New article,
+  [`vignette("matrix-code")`](https://bbuchsbaum.github.io/amatrix/articles/matrix-code.md),
+  on speeding up code that already uses the Matrix package.
+- The core refuses a GPU backend package that doesn’t match it and uses
+  the CPU instead. Mismatched versions could previously return wrong
+  values without an error. Reinstall the backends together with the
+  core.
 - [`amatrix_gpu_status()`](https://bbuchsbaum.github.io/amatrix/reference/amatrix_gpu_status.md)
   reports a backend that was built without its GPU library, and prints
   the command that replaces it.

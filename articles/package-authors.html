@@ -38,6 +38,7 @@
   <button class="nav-link dropdown-toggle" type="button" id="dropdown-articles" data-bs-toggle="dropdown" aria-expanded="false" aria-haspopup="true">Articles</button>
   <ul class="dropdown-menu" aria-labelledby="dropdown-articles">
 <li><a class="dropdown-item" href="../articles/gpu.html">GPU Acceleration: Zero to First Matmul</a></li>
+    <li><a class="dropdown-item" href="../articles/matrix-code.html">Speeding Up Existing Matrix Code</a></li>
     <li><a class="dropdown-item" href="../articles/package-authors.html">Using amatrix in Your Own Package</a></li>
     <li><a class="dropdown-item" href="../articles/performance.html">When is amatrix fast?</a></li>
   </ul>
@@ -238,9 +239,10 @@ not behave the same way in float32.</li>
 <div class="section level2">
 <h2 id="when-is-wrapping-worth-it-and-when-does-it-hurt">When is wrapping worth it, and when does it hurt?<a class="anchor" aria-label="anchor" href="#when-is-wrapping-worth-it-and-when-does-it-hurt"></a>
 </h2>
-<p>Every amatrix operation carries some fixed dispatch cost, about 0.2
-ms on a typical machine, where base R needs a few microseconds for a
-tiny matrix.</p>
+<p>Every amatrix operation carries a small fixed cost. On an Apple M3
+Max, a product of two wrapped 4 x 4 matrices takes about 2 microseconds,
+against 0.3 for base R. Some <code>am_*</code> functions take tens of
+microseconds.</p>
 <ul>
 <li>
 <strong>Worth it:</strong> large matrices, the same matrix used many
@@ -323,9 +325,9 @@ instead.</p>
 <strong>CPU</strong>: always available and the reference for
 correctness.</li>
 <li>
-<strong>Apple Silicon</strong> (<code>amatrix.mlx</code>): the
-supported accelerator; used automatically for
-<code>mode = "float32"</code> when installed.</li>
+<strong>Apple Silicon</strong> (<code>amatrix.mlx</code>): the main
+accelerator; used automatically for <code>mode = "float32"</code> when
+installed.</li>
 <li>
 <strong>NVIDIA, AMD and Intel GPUs</strong>
 (<code>amatrix.arrayfire</code>, <code>amatrix.opencl</code>): the

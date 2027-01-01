@@ -24,6 +24,7 @@ based on matrix size, requested rank, and available hardware."><link href="../al
 <li class="nav-item dropdown">
   <button class="nav-link dropdown-toggle" type="button" id="dropdown-articles" data-bs-toggle="dropdown" aria-expanded="false" aria-haspopup="true">Articles</button>
   <ul class="dropdown-menu" aria-labelledby="dropdown-articles"><li><a class="dropdown-item" href="../articles/gpu.html">GPU Acceleration: Zero to First Matmul</a></li>
+    <li><a class="dropdown-item" href="../articles/matrix-code.html">Speeding Up Existing Matrix Code</a></li>
     <li><a class="dropdown-item" href="../articles/package-authors.html">Using amatrix in Your Own Package</a></li>
     <li><a class="dropdown-item" href="../articles/performance.html">When is amatrix fast?</a></li>
   </ul></li>
@@ -104,7 +105,7 @@ the subspace method. Ignored for <code>method = "exact"</code>.</p></dd>
 <span class="r-in"><span><span class="va">A</span> <span class="op">&lt;-</span> <span class="fu"><a href="adgeMatrix.html">adgeMatrix</a></span><span class="op">(</span><span class="va">m</span><span class="op">)</span></span></span>
 <span class="r-in"><span><span class="va">fac</span> <span class="op">&lt;-</span> <span class="fu">am_svd_factor</span><span class="op">(</span><span class="va">A</span>, k <span class="op">=</span> <span class="fl">3L</span><span class="op">)</span></span></span>
 <span class="r-in"><span><span class="va">fac</span></span></span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> amSVD [6x5 -&gt; rank 3 | strict | exact/exact_svd@cpu | source: 20270101172030.348834-5557-15b53274f6b4:am:108]</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> amSVD [6x5 -&gt; rank 3 | strict | exact/exact_svd@cpu | source: 20270101172559.638887-4804-12c46d50b77e:am:108]</span>
 <span class="r-out co"><span class="r-pr">#&gt;</span>   d[1:min(3,k)]: 3.7561, 2.607, 2.0098</span>
 <span class="r-in"><span></span></span>
 </code></pre></div>

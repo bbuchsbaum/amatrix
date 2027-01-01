@@ -38,6 +38,7 @@
   <button class="nav-link dropdown-toggle" type="button" id="dropdown-articles" data-bs-toggle="dropdown" aria-expanded="false" aria-haspopup="true">Articles</button>
   <ul class="dropdown-menu" aria-labelledby="dropdown-articles">
 <li><a class="dropdown-item" href="../articles/gpu.html">GPU Acceleration: Zero to First Matmul</a></li>
+    <li><a class="dropdown-item" href="../articles/matrix-code.html">Speeding Up Existing Matrix Code</a></li>
     <li><a class="dropdown-item" href="../articles/package-authors.html">Using amatrix in Your Own Package</a></li>
     <li><a class="dropdown-item" href="../articles/performance.html">When is amatrix fast?</a></li>
   </ul>
@@ -458,10 +459,11 @@ of cold work on the CPU for the accelerator backends: matrices with
 fewer than 32768 elements, and element-wise operations and row/column
 reductions on data that is not already on a device (they are
 memory-bound, so a round trip cannot win). When R is linked to an
-optimized BLAS the rule is stricter, following the table above: cold
-products and solves need at least about two million elements, and cold
-<code>chol</code> and <code>svd</code> stay on the CPU. Data that is
-already resident stays on the device. Run
+optimized BLAS the rule is stricter, following the table above. Cold
+products need at least about one million elements on MLX and two million
+on other backends. Cold solves on MLX depend mainly on the number of
+right-hand sides. Cold <code>chol</code> and <code>svd</code> stay on
+the CPU. Data that is already resident stays on the device. Run
 <code><a href="../reference/amatrix_calibrate.html">amatrix_calibrate()</a></code> to replace this rule with thresholds
 measured on your machine, or set
 <code>options(amatrix.uncalibrated_min_elements = 0)</code> to switch it
@@ -476,15 +478,119 @@ off.</p>
 <div class="section level3">
 <h3 id="keeping-results-on-the-device">Keeping results on the device<a class="anchor" aria-label="anchor" href="#keeping-results-on-the-device"></a>
 </h3>
-<p>By default each result is copied back to R as soon as it is computed.
-For a chain of operations that is wasted work: only the final result
-needs to come back.</p>
+<p>With MLX and Metal, a result stays on the device until R needs its
+values. In a chain of operations, only the final result has to come
+back.</p>
 <div class="sourceCode" id="cb5"><pre class="downlit sourceCode r">
-<code class="sourceCode R"><span><span class="fu"><a href="https://rdrr.io/r/base/options.html" class="external-link">options</a></span><span class="op">(</span>amatrix.defer_host <span class="op">=</span> <span class="cn">TRUE</span><span class="op">)</span>   <span class="co"># results stay on the device</span></span>
-<span><span class="va">Z</span> <span class="op">&lt;-</span> <span class="va">X</span> <span class="op"><a href="https://rdrr.io/r/base/matmult.html" class="external-link">%*%</a></span> <span class="va">B</span>                          <span class="co"># no download</span></span>
+<code class="sourceCode R"><span><span class="va">Z</span> <span class="op">&lt;-</span> <span class="va">X</span> <span class="op"><a href="https://rdrr.io/r/base/matmult.html" class="external-link">%*%</a></span> <span class="va">B</span>                          <span class="co"># no download</span></span>
 <span><span class="va">W</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/matrix-exports.html">crossprod</a></span><span class="op">(</span><span class="va">Z</span><span class="op">)</span>                     <span class="co"># no upload, no download</span></span>
 <span><span class="fu"><a href="https://rdrr.io/r/base/matrix.html" class="external-link">as.matrix</a></span><span class="op">(</span><span class="va">W</span><span class="op">)</span>                          <span class="co"># one download, here</span></span></code></pre></div>
+<p>Reading the values, editing the data or changing the shape ends the
+reuse. Set <code>options(amatrix.defer_host = FALSE)</code> to copy
+every result back at once.</p>
 </div>
+</div>
+<div class="section level2">
+<h2 id="how-does-amatrix-compare-with-matrix-on-the-cpu">How does amatrix compare with Matrix on the CPU?<a class="anchor" aria-label="anchor" href="#how-does-amatrix-compare-with-matrix-on-the-cpu"></a>
+</h2>
+<p>These comparisons ran on an Apple M3 Max with R 4.5.1, Matrix 1.7-3
+and Apple Accelerate, on 29 December 2026. They cover 14 operations on
+dense and sparse matrices at seven sizes from 1 to 512, which makes 98
+cases. Each entry gives the cases where <code>amatrix</code> was faster
+and the median speedup.</p>
+<table class="table">
+<colgroup>
+<col width="27%">
+<col width="36%">
+<col width="36%">
+</colgroup>
+<thead><tr class="header">
+<th>How the code ran</th>
+<th align="right">Double precision</th>
+<th align="right">Single precision allowed</th>
+</tr></thead>
+<tbody>
+<tr class="odd">
+<td>Matrix classes inside a block
+(<code>keep_classes = TRUE</code>)</td>
+<td align="right">98/98, 3.19x</td>
+<td align="right">98/98, 2.84x</td>
+</tr>
+<tr class="even">
+<td>Wrapped objects inside a block (<code>wrap = TRUE</code>)</td>
+<td align="right">98/98, 2.53x</td>
+<td align="right">98/98, 2.23x</td>
+</tr>
+<tr class="odd">
+<td>Wrapped objects without a block</td>
+<td align="right">90/98, 1.71x</td>
+<td align="right">88/98, 1.51x</td>
+</tr>
+</tbody>
+</table>
+<p>Keep these limits in mind:</p>
+<ul>
+<li><p><strong>The gain depends on the operation.</strong> In a separate
+run, a 512 x 512 dense product was level with Matrix (1.004x). Both use
+the same BLAS there.</p></li>
+<li><p><strong>Without a block, tiny row sums and column means can be
+slower</strong> than in Matrix. All the cases it didn’t win were of this
+kind, at sizes up to 16.</p></li>
+<li><p><strong>The timings leave out entering the block.</strong> With
+it included, Matrix was faster for one 4 x 4 product, and
+<code>amatrix</code> was 1.41x faster for eight. A function defined once
+in a block avoids that cost: one product took 1.23 microseconds, against
+2.99 for Matrix.</p></li>
+<li><p><strong>Matrix can use a faster BLAS than R does.</strong> CRAN’s
+Apple Silicon build of Matrix 1.7-8 for R 4.5 calls Accelerate directly,
+while R uses its slower reference BLAS by default. In that setup a 1024
+x 1024 product took 56 ms with <code>amatrix</code> and 5 ms with
+Matrix. With R set to use Accelerate, both took about 5 ms.
+<code>extSoftVersion()[["BLAS"]]</code> shows which BLAS R
+uses.</p></li>
+</ul>
+<p>On GitHub’s Ubuntu, macOS and Windows runners with Matrix 1.7-8, both
+kinds of block also won all 98 cases in double precision. Wrapped
+objects without a block won 90 on each. One loss there was large:
+scaling a 512 x 512 matrix on macOS ran at 0.825x.</p>
+<p>With MLX and Metal available and single precision allowed,
+<code>amatrix</code> was faster than Matrix in all 78 comparisons that
+read the full result back into R. The planner left 26 of those on the
+CPU.</p>
+<p>The <a href="https://github.com/bbuchsbaum/amatrix/blob/main/planning_docs/quality-tracking.md#36-cpu-comparison-with-matrix" class="external-link">method
+and full results</a> are in the source repository. To repeat the
+comparison, install the <code>bench</code> package and run this from a
+source checkout:</p>
+<div class="sourceCode" id="cb6"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="cb6-1"><a href="#cb6-1" tabindex="-1"></a><span class="ex">Rscript</span> tools/benchmark-matrix-core.R <span class="at">--paired</span> <span class="at">--tiny</span> <span class="at">--keep-classes</span> <span class="op">&gt;</span> run.csv</span>
+<span id="cb6-2"><a href="#cb6-2" tabindex="-1"></a><span class="ex">Rscript</span> tools/summarize-matrix-core.R <span class="at">--tiny</span> <span class="at">--require-faster</span> run.csv</span></code></pre></div>
+<p>Replace <code>--keep-classes</code> with <code>--scoped</code> for
+wrapped objects in a block, or leave it out for wrapped objects without
+one. The second command reports any case where Matrix ties or wins. To
+allow single precision on Apple Silicon, start the script like this:</p>
+<div class="sourceCode" id="cb7"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="cb7-1"><a href="#cb7-1" tabindex="-1"></a><span class="ex">Rscript</span> <span class="at">-e</span> <span class="st">'source("tools/benchmark-matrix-core.R")'</span> <span class="at">--paired</span> <span class="at">--tiny</span> <span class="at">--keep-classes</span> <span class="at">--auto</span> <span class="op">&gt;</span> run.csv</span></code></pre></div>
+</div>
+<div class="section level2">
+<h2 id="which-cpu-settings-can-i-change">Which CPU settings can I change?<a class="anchor" aria-label="anchor" href="#which-cpu-settings-can-i-change"></a>
+</h2>
+<ul>
+<li>
+<strong>BLAS.</strong> <code>amatrix</code> uses the optimized BLAS
+linked to R when it recognizes one. With the reference BLAS, it uses its
+own faster kernel for finite products where every dimension is at least
+32. If your optimized BLAS has a generic file name, set
+<code>options(amatrix.host_blas = "optimized")</code>.</li>
+<li>
+<strong>Threads.</strong> Large operations can use several threads:
+up to six for sparse-by-dense products, and fewer for most others. Set
+<code>options(amatrix.cpu_threads = 1L)</code> to use one. This doesn’t
+change the threads used by BLAS or the GPU.</li>
+<li>
+<strong>Memory.</strong> On Apple Silicon, and on x86-64 Linux and
+Windows, <code>amatrix</code> keeps up to 64 MiB of freed memory for
+reuse. <code>amatrix_memory_stats()$cpu_workspace</code> shows how much,
+<code><a href="../reference/amatrix_gc.html">amatrix_gc()</a></code> releases it, and
+<code>options(amatrix.cpu_workspace_mb = 0)</code> turns it off.</li>
+</ul>
 </div>
 <div class="section level2">
 <h2 id="when-the-cpu-wins-and-you-should-let-it">When the CPU wins (and you should let it)<a class="anchor" aria-label="anchor" href="#when-the-cpu-wins-and-you-should-let-it"></a>
@@ -515,13 +621,13 @@ registered and which backends passed the canary check.</li>
 </h2>
 <p>If you’re debugging a performance surprise, don’t guess — ask the
 planner what it did:</p>
-<div class="sourceCode" id="cb6"><pre class="downlit sourceCode r">
+<div class="sourceCode" id="cb8"><pre class="downlit sourceCode r">
 <code class="sourceCode R"><span><span class="va">x</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/adgeMatrix.html">adgeMatrix</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/matrix.html" class="external-link">matrix</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/stats/Normal.html" class="external-link">rnorm</a></span><span class="op">(</span><span class="fl">1e6</span><span class="op">)</span>, <span class="fl">1000</span>, <span class="fl">1000</span><span class="op">)</span><span class="op">)</span></span>
 <span><span class="fu"><a href="../reference/amatrix_backend_plan.html">amatrix_backend_plan</a></span><span class="op">(</span><span class="va">x</span>, <span class="st">"matmul"</span>, y <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/diag.html" class="external-link">diag</a></span><span class="op">(</span><span class="fl">1000</span><span class="op">)</span><span class="op">)</span></span></code></pre></div>
 <p>The plan shows which backends were considered, which were rejected
 and why, and which one was chosen. The human-readable equivalent:</p>
-<div class="sourceCode" id="cb7"><pre class="downlit sourceCode r">
-<code class="sourceCode R"><span><span class="fu"><a href="../reference/amatrix_explain.html">amatrix_explain</a></span><span class="op">(</span><span class="va">x</span> <span class="op"><a href="https://rdrr.io/r/base/matmult.html" class="external-link">%*%</a></span> <span class="fu"><a href="https://rdrr.io/r/base/diag.html" class="external-link">diag</a></span><span class="op">(</span><span class="fl">1000</span><span class="op">)</span><span class="op">)</span></span></code></pre></div>
+<div class="sourceCode" id="cb9"><pre class="downlit sourceCode r">
+<code class="sourceCode R"><span><span class="fu"><a href="../reference/amatrix_explain.html">amatrix_explain</a></span><span class="op">(</span><span class="va">x</span>, <span class="st">"matmul"</span>, y <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/diag.html" class="external-link">diag</a></span><span class="op">(</span><span class="fl">1000</span><span class="op">)</span><span class="op">)</span></span></code></pre></div>
 </div>
 <div class="section level2">
 <h2 id="residency-and-fallback-telemetry">Residency and fallback telemetry<a class="anchor" aria-label="anchor" href="#residency-and-fallback-telemetry"></a>
@@ -538,7 +644,7 @@ was forced to fall back from a GPU backend to CPU. After a clean
 conformance run it should be empty. If it isn’t, something claimed
 support for an op it couldn’t actually execute.</p></li>
 </ul>
-<div class="sourceCode" id="cb8"><pre class="downlit sourceCode r">
+<div class="sourceCode" id="cb10"><pre class="downlit sourceCode r">
 <code class="sourceCode R"><span><span class="fu"><a href="../reference/amatrix_backend_status.html">amatrix_backend_status</a></span><span class="op">(</span><span class="op">)</span></span>
 <span><span class="fu"><a href="../reference/amatrix_fallback_log.html">amatrix_fallback_log</a></span><span class="op">(</span><span class="op">)</span></span></code></pre></div>
 </div>
@@ -551,7 +657,7 @@ inspection you rarely touch the raw data —
 To <em>measure</em> a fresh baseline (a first run, or after a hardware
 change), use the benchmark harness that ships in the package repository,
 <a href="https://github.com/bbuchsbaum/amatrix/blob/main/tools/benchmark-regression.R" class="external-link"><code>tools/benchmark-regression.R</code></a>:</p>
-<div class="sourceCode" id="cb9"><pre class="downlit sourceCode r">
+<div class="sourceCode" id="cb11"><pre class="downlit sourceCode r">
 <code class="sourceCode R"><span><span class="co"># First run or after a hardware change (writes a new baseline):</span></span>
 <span><span class="co"># Rscript tools/benchmark-regression.R --update</span></span>
 <span></span>

@@ -38,6 +38,7 @@
   <button class="nav-link dropdown-toggle" type="button" id="dropdown-articles" data-bs-toggle="dropdown" aria-expanded="false" aria-haspopup="true">Articles</button>
   <ul class="dropdown-menu" aria-labelledby="dropdown-articles">
 <li><a class="dropdown-item" href="../articles/gpu.html">GPU Acceleration: Zero to First Matmul</a></li>
+    <li><a class="dropdown-item" href="../articles/matrix-code.html">Speeding Up Existing Matrix Code</a></li>
     <li><a class="dropdown-item" href="../articles/package-authors.html">Using amatrix in Your Own Package</a></li>
     <li><a class="dropdown-item" href="../articles/performance.html">When is amatrix fast?</a></li>
   </ul>
@@ -101,34 +102,65 @@ install MLX for dense operations and add Metal for sparse products.</p>
 <thead><tr class="header">
 <th align="left">Backend package</th>
 <th align="left">Platform</th>
-<th align="left">System prerequisite</th>
+<th align="left">You also need</th>
 </tr></thead>
 <tbody>
 <tr class="odd">
 <td align="left"><code>amatrix.mlx</code></td>
 <td align="left">macOS 14 or later, Apple Silicon</td>
-<td align="left">None. The package contains MLX (a download of about 40
-MB)</td>
+<td align="left">Nothing. The package contains MLX (a download of about
+40 MB)</td>
 </tr>
 <tr class="even">
 <td align="left"><code>amatrix.metal</code></td>
 <td align="left">macOS</td>
-<td align="left">Xcode Command Line Tools</td>
+<td align="left">Nothing. Building from source needs the Xcode Command
+Line Tools</td>
 </tr>
 <tr class="odd">
 <td align="left"><code>amatrix.arrayfire</code></td>
 <td align="left">any OS with ArrayFire &gt;= 3.8</td>
-<td align="left">ArrayFire runtime (on arm64 macOS it pins to the CPU
-runtime by default)</td>
+<td align="left">ArrayFire, installed before the package (see
+below)</td>
 </tr>
 <tr class="even">
 <td align="left"><code>amatrix.opencl</code></td>
-<td align="left">unix with OpenCL + CLBlast</td>
-<td align="left">OpenCL driver and CLBlast; GPU probe is env-gated (see
-below)</td>
+<td align="left">macOS, Linux and Windows</td>
+<td align="left">An OpenCL driver and CLBlast. Enable with
+<code>amatrix_use_gpu("opencl")</code>
+</td>
 </tr>
 </tbody>
 </table>
+<p><code>amatrix.opencl</code> looks for CLBlast when it runs. If you
+don’t have it, <code>amatrix.opencl::amatrix_install_clblast()</code>
+downloads the official build on Windows, and on Linux and Macs with an
+Intel or AMD processor. On other systems it tells you how to install it.
+On Apple Silicon, use <code>brew install clblast</code>. Without
+CLBlast, dense products and linear algebra stay on the CPU.</p>
+<p><code>amatrix.arrayfire</code> looks for ArrayFire when the package
+is built. Install ArrayFire first, then install the package with
+<code>type = "source"</code>. If ArrayFire is in an unusual place, set
+the environment variable <code>ARRAYFIRE_PREFIX</code> to it. Enable the
+backend with <code>amatrix_use_gpu("arrayfire")</code>. On Apple Silicon
+it uses ArrayFire’s CPU runtime by default.</p>
+<p>Update <code>amatrix</code> and its backends together.
+<code>amatrix</code> won’t use a backend that doesn’t match it. The
+message, and the <code>reason</code> column of
+<code><a href="../reference/amatrix_gpu_status.html">amatrix_gpu_status()</a></code>, give the command that updates it.</p>
+<p>The backends are at different stages:</p>
+<ul>
+<li>
+<strong>Provisional</strong> (<code>amatrix.mlx</code>,
+<code>amatrix.arrayfire</code>): these still need a longer run of clean
+nightly tests.</li>
+<li>
+<strong>Experimental</strong> (<code>amatrix.metal</code>,
+<code>amatrix.opencl</code>): these cover fewer operations or have been
+tested on less hardware.</li>
+</ul>
+<p>So far, GPU speed and accuracy have been measured only on Apple
+hardware.</p>
 </div>
 <div class="section level2">
 <h2 id="how-can-i-accelerate-existing-matrix-code">How can I accelerate existing Matrix code?<a class="anchor" aria-label="anchor" href="#how-can-i-accelerate-existing-matrix-code"></a>
@@ -156,6 +188,12 @@ matrix or an unavailable device can lead to CPU execution. To check both
 drivers in a fresh process from the source directory, run
 <code>Rscript --vanilla -e 'source("tools/benchmark-matrix-routing.R")' --check-auto</code>
 with the MLX and Metal probe variables unset.</p>
+<p>Metal is considered once the sparse matrix has at least 500,000
+stored entries. The dense matrix also needs at least 64 columns (after
+any transpose), or 512 rows if it is on the left. The final choice
+depends on the dimensions, the transfer costs and any calibration on
+your machine. If you choose a backend yourself, or a matrix is already
+on a device, that takes priority.</p>
 <p>You can define a function once in the block and reuse it with
 ordinary inputs. Its operators retain the chosen precision after the
 block ends.</p>
@@ -174,10 +212,14 @@ transfers.</p>
 </h2>
 <p>Call <code><a href="../reference/amatrix_use_gpu.html">amatrix_use_gpu()</a></code> to try the installed backends in
 order. It returns the first healthy backend name invisibly and sets the
-session precision to <code>"fast"</code> on success. It returns
-<code>FALSE</code> if none can be enabled. You can request a particular
-backend, for example <code>amatrix_use_gpu("opencl")</code>. An explicit
-backend choice prevents automatic switching between MLX and Metal.</p>
+session precision to <code>"fast"</code> on success. This affects
+<code><a href="../reference/with_amatrix.html">with_amatrix()</a></code> blocks and matrices you wrap afterwards, but
+not plain Matrix code. Call
+<code>amatrix_set_default_precision("strict")</code> to undo it. If no
+backend can be enabled, <code><a href="../reference/amatrix_use_gpu.html">amatrix_use_gpu()</a></code> returns
+<code>FALSE</code>. You can request a particular backend, for example
+<code>amatrix_use_gpu("opencl")</code>. An explicit backend choice
+prevents automatic switching between MLX and Metal.</p>
 <p>Naming a backend sets a preference. It does not force every operation
 onto the device. MLX still leaves sparse products and solves with few
 right-hand sides to the CPU, because the transfer costs more than the
@@ -187,11 +229,26 @@ operation.</p>
 <code class="sourceCode R"><span><span class="va">enabled</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/amatrix_use_gpu.html">amatrix_use_gpu</a></span><span class="op">(</span><span class="op">)</span></span>
 <span><span class="fu"><a href="../reference/amatrix_gpu_status.html">amatrix_gpu_status</a></span><span class="op">(</span><span class="op">)</span></span></code></pre></div>
 <p>Attaching the package does not probe the GPU. Suppress the startup
-message with <code>options(amatrix.quiet_startup = TRUE)</code>. To
-disable automatic MLX probing, set
-<code>options(amatrix.auto_probe = FALSE)</code> before first use. To
-disable optional backend discovery, use
-<code>options(amatrix.optional_backends = FALSE)</code>.</p>
+message with
+<code>suppressPackageStartupMessages(library(amatrix))</code>. To turn
+it off for good, set <code>options(amatrix.quiet_startup = TRUE)</code>
+in your <code>.Rprofile</code> or the environment variable
+<code>AMATRIX_QUIET=1</code>.</p>
+<p>These options limit what <code>amatrix</code> looks for. Set them
+before you load it:</p>
+<ul>
+<li>
+<code>options(amatrix.auto_probe = FALSE)</code> stops the automatic
+MLX check.</li>
+<li>
+<code>options(amatrix.disable_mlx = TRUE)</code> leaves out one
+backend. The others are <code>amatrix.disable_metal</code>,
+<code>amatrix.disable_opencl</code> and
+<code>amatrix.disable_arrayfire</code>.</li>
+<li>
+<code>options(amatrix.optional_backends = FALSE)</code> ignores
+every GPU backend.</li>
+</ul>
 </div>
 <div class="section level2">
 <h2 id="am-i-actually-on-the-gpu">Am I actually on the GPU?<a class="anchor" aria-label="anchor" href="#am-i-actually-on-the-gpu"></a>
@@ -289,6 +346,9 @@ source and its aliases. This example requires MLX.</p>
 <span></span>
 <span><span class="fu"><a href="https://rdrr.io/r/base/Logic.html" class="external-link">isTRUE</a></span><span class="op">(</span><span class="fu"><a href="../reference/matrix-exports.html">all.equal</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/matrix.html" class="external-link">as.matrix</a></span><span class="op">(</span><span class="va">X</span><span class="op">)</span><span class="op">[</span><span class="fl">1</span>, <span class="fl">1</span><span class="op">]</span>, <span class="fl">2</span> <span class="op">*</span> <span class="va">A</span><span class="op">[</span><span class="fl">1</span>, <span class="fl">1</span><span class="op">]</span>, tolerance <span class="op">=</span> <span class="fl">1e-4</span><span class="op">)</span><span class="op">)</span></span>
 <span><span class="co">#&gt; [1] TRUE</span></span></code></pre></div>
+<p>After a write like this, read the matrix with
+<code><a href="https://rdrr.io/r/base/matrix.html" class="external-link">as.matrix()</a></code> or <code><a href="../reference/amatrix_materialize_host.html">amatrix_materialize_host()</a></code>. The
+slot <code>X@x</code> can still hold the old values.</p>
 <p>For an independent copy, create a handle from a plain matrix with
 <code>resident_handle(A, backend = "mlx")</code>. That call uploads a
 fresh buffer owned by the handle.</p>
@@ -300,6 +360,9 @@ fresh buffer owned by the handle.</p>
 <li>
 <code><a href="../articles/amatrix.html">vignette("amatrix")</a></code> – the getting-started workflow
 (<code><a href="../reference/adgeMatrix.html">adgeMatrix()</a></code>, <code><a href="../reference/am_many_lm.html">am_many_lm()</a></code>)</li>
+<li>
+<code><a href="../articles/matrix-code.html">vignette("matrix-code")</a></code> – blocks, loops and classes in
+existing Matrix code</li>
 <li>
 <code><a href="../articles/performance.html">vignette("performance")</a></code> – when the GPU actually wins,
 and how to calibrate</li>
