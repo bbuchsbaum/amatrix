@@ -105,7 +105,10 @@ notes</a> list the combinations.</p>
 to use the faster operations on ordinary Matrix objects. Inputs and
 intermediate results keep their Matrix classes. Without
 <code>keep_classes</code> or <code>wrap</code>, the block only changes
-the default settings and Matrix code runs at its usual speed.</p>
+the default settings and Matrix code runs at its usual speed. Plain R
+matrices, made with <code><a href="https://rdrr.io/r/base/matrix.html" class="external-link">matrix()</a></code>, aren’t affected by
+<code>keep_classes</code>. Convert them with <code><a href="../reference/matrix-exports.html">Matrix()</a></code>, or
+<a href="#when-should-i-use-amatrix-objects-instead">wrap them</a>.</p>
 <div class="sourceCode" id="cb3"><pre class="downlit sourceCode r">
 <code class="sourceCode R"><span><span class="fu"><a href="https://rdrr.io/r/base/Random.html" class="external-link">set.seed</a></span><span class="op">(</span><span class="fl">1</span><span class="op">)</span></span>
 <span><span class="va">X</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/matrix-exports.html">Matrix</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/matrix.html" class="external-link">matrix</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/stats/Normal.html" class="external-link">rnorm</a></span><span class="op">(</span><span class="fl">200</span> <span class="op">*</span> <span class="fl">20</span><span class="op">)</span>, <span class="fl">200</span><span class="op">)</span>, sparse <span class="op">=</span> <span class="cn">FALSE</span><span class="op">)</span></span>
@@ -117,12 +120,16 @@ the default settings and Matrix code runs at its usual speed.</p>
 <span><span class="op">}</span><span class="op">)</span></span>
 <span><span class="va">result</span><span class="op">$</span><span class="va">class</span></span>
 <span><span class="co">#&gt; [1] "dgeMatrix"</span></span></code></pre></div>
-<p>The block computes in double precision unless you have called
-<code>amatrix_use_gpu(precision = "fast")</code>, which allows single
-precision for the session. Add <code>precision = "fast"</code> to allow
-single precision on a GPU.
-<code><a href="../articles/gpu.html">vignette("gpu", package = "amatrix")</a></code> covers that
-choice.</p>
+<p>This block runs on the CPU, in double precision. To let large
+calculations run on a GPU, add <code>precision = "fast"</code>:</p>
+<div class="sourceCode" id="cb4"><pre class="downlit sourceCode r">
+<code class="sourceCode R"><span><span class="va">G</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/with_amatrix.html">with_amatrix</a></span><span class="op">(</span>keep_classes <span class="op">=</span> <span class="cn">TRUE</span>, precision <span class="op">=</span> <span class="st">"fast"</span>, code <span class="op">=</span> <span class="fu"><a href="../reference/matrix-exports.html">crossprod</a></span><span class="op">(</span><span class="va">X</span><span class="op">)</span><span class="op">)</span></span></code></pre></div>
+<p>You need a GPU package for that, and single precision has to be
+acceptable. A block isn’t the only way to use a GPU. You can also wrap a
+matrix with <code>adgeMatrix(x, mode = "fast")</code>, or change the
+default for the session.
+<code><a href="../articles/gpu.html">vignette("gpu", package = "amatrix")</a></code> compares the
+three.</p>
 <p>Some rules to know:</p>
 <ul>
 <li>
@@ -151,7 +158,7 @@ difference.</li>
 <p>Entering a block takes a few microseconds, which matters for tiny
 matrices. Define the function inside the block once, then call it
 wherever you like. It keeps the settings of the block.</p>
-<div class="sourceCode" id="cb4"><pre class="downlit sourceCode r">
+<div class="sourceCode" id="cb5"><pre class="downlit sourceCode r">
 <code class="sourceCode R"><span><span class="va">multiply</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/with_amatrix.html">with_amatrix</a></span><span class="op">(</span>keep_classes <span class="op">=</span> <span class="cn">TRUE</span>, code <span class="op">=</span> <span class="kw">function</span><span class="op">(</span><span class="va">a</span>, <span class="va">b</span><span class="op">)</span> <span class="va">a</span> <span class="op"><a href="https://rdrr.io/r/base/matmult.html" class="external-link">%*%</a></span> <span class="va">b</span><span class="op">)</span></span>
 <span></span>
 <span><span class="va">A</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/matrix-exports.html">Matrix</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/matrix.html" class="external-link">matrix</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="fl">1</span>, <span class="fl">2</span>, <span class="fl">3</span>, <span class="fl">4</span><span class="op">)</span>, <span class="fl">2</span><span class="op">)</span>, sparse <span class="op">=</span> <span class="cn">FALSE</span><span class="op">)</span></span>
@@ -166,7 +173,7 @@ wherever you like. It keeps the settings of the block.</p>
 <code><a href="../reference/matrix-exports.html">BunchKaufman()</a></code> and <code><a href="../reference/matrix-exports.html">Schur()</a></code> return the classes
 of your installed Matrix version. This also works for a matrix you
 already wrapped, or for a factor you saved earlier.</p>
-<div class="sourceCode" id="cb5"><pre class="downlit sourceCode r">
+<div class="sourceCode" id="cb6"><pre class="downlit sourceCode r">
 <code class="sourceCode R"><span><span class="va">A</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/matrix-exports.html">Matrix</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/matrix.html" class="external-link">matrix</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="fl">4</span>, <span class="fl">1</span>, <span class="fl">2</span>, <span class="fl">3</span><span class="op">)</span>, <span class="fl">2</span><span class="op">)</span>, sparse <span class="op">=</span> <span class="cn">FALSE</span><span class="op">)</span></span>
 <span><span class="va">x</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/adgeMatrix.html">adgeMatrix</a></span><span class="op">(</span><span class="va">A</span>, mode <span class="op">=</span> <span class="st">"exact"</span><span class="op">)</span></span>
 <span><span class="va">saved</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/am_qr.html">am_qr</a></span><span class="op">(</span><span class="va">x</span><span class="op">)</span></span>
@@ -184,10 +191,17 @@ block checks first and stops with an error.
 <div class="section level2">
 <h2 id="when-should-i-use-amatrix-objects-instead">When should I use amatrix objects instead?<a class="anchor" aria-label="anchor" href="#when-should-i-use-amatrix-objects-instead"></a>
 </h2>
-<p>Wrap your matrices when you want to see or control where each one
-lives, or when you want to reuse a factorization across calls. Give the
-block the names of its inputs. The originals stay as they are.</p>
-<div class="sourceCode" id="cb6"><pre class="downlit sourceCode r">
+<p>Wrap your matrices when you start from plain R matrices, when you
+want to control where each one is used, or when you want to reuse a
+factorization across calls. Wrapped matrices also work outside a
+block:</p>
+<div class="sourceCode" id="cb7"><pre class="downlit sourceCode r">
+<code class="sourceCode R"><span><span class="va">A</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/adgeMatrix.html">adgeMatrix</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/matrix.html" class="external-link">matrix</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/stats/Normal.html" class="external-link">rnorm</a></span><span class="op">(</span><span class="fl">200</span> <span class="op">*</span> <span class="fl">20</span><span class="op">)</span>, <span class="fl">200</span><span class="op">)</span><span class="op">)</span></span>
+<span><span class="fu"><a href="https://rdrr.io/r/base/class.html" class="external-link">class</a></span><span class="op">(</span><span class="fu"><a href="../reference/matrix-exports.html">crossprod</a></span><span class="op">(</span><span class="va">A</span><span class="op">)</span><span class="op">)</span><span class="op">[</span><span class="fl">1</span><span class="op">]</span></span>
+<span><span class="co">#&gt; [1] "adgeMatrix"</span></span></code></pre></div>
+<p>To wrap inputs just for one block, give it their names. The originals
+stay as they are.</p>
+<div class="sourceCode" id="cb8"><pre class="downlit sourceCode r">
 <code class="sourceCode R"><span><span class="va">X</span> <span class="op">&lt;-</span> <span class="fu"><a href="https://rdrr.io/r/base/matrix.html" class="external-link">matrix</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/stats/Normal.html" class="external-link">rnorm</a></span><span class="op">(</span><span class="fl">200</span> <span class="op">*</span> <span class="fl">20</span><span class="op">)</span>, <span class="fl">200</span><span class="op">)</span></span>
 <span><span class="va">Y</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/matrix-exports.html">Matrix</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/matrix.html" class="external-link">matrix</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/stats/Normal.html" class="external-link">rnorm</a></span><span class="op">(</span><span class="fl">20</span> <span class="op">*</span> <span class="fl">5</span><span class="op">)</span>, <span class="fl">20</span><span class="op">)</span>, sparse <span class="op">=</span> <span class="cn">FALSE</span><span class="op">)</span></span>
 <span></span>
@@ -248,7 +262,7 @@ and Matrix objects:</p>
 </tr>
 </tbody>
 </table>
-<div class="sourceCode" id="cb7"><pre class="downlit sourceCode r">
+<div class="sourceCode" id="cb9"><pre class="downlit sourceCode r">
 <code class="sourceCode R"><span><span class="fu"><a href="https://rdrr.io/r/base/class.html" class="external-link">class</a></span><span class="op">(</span><span class="fu"><a href="../reference/amatrix_materialize_host.html">amatrix_materialize_host</a></span><span class="op">(</span><span class="va">run</span><span class="op">$</span><span class="va">product</span><span class="op">)</span><span class="op">)</span><span class="op">[</span><span class="fl">1</span><span class="op">]</span></span>
 <span><span class="co">#&gt; [1] "dgeMatrix"</span></span></code></pre></div>
 </div>
@@ -257,8 +271,8 @@ and Matrix objects:</p>
 </h2>
 <ul>
 <li>
-<code><a href="../articles/gpu.html">vignette("gpu", package = "amatrix")</a></code>: run large
-calculations on a GPU</li>
+<code><a href="../articles/gpu.html">vignette("gpu", package = "amatrix")</a></code>: three ways to run
+large calculations on a GPU</li>
 <li>
 <code><a href="../articles/performance.html">vignette("performance", package = "amatrix")</a></code>:
 benchmarks against Matrix</li>

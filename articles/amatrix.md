@@ -5,17 +5,19 @@
 library(amatrix)
 ```
 
-`amatrix` is for matrix-heavy code that already fits the `Matrix` idiom
-but needs a cleaner path to accelerated execution. You keep ordinary
-matrix inputs, wrap them once, and then use Matrix-compatible objects
-that carry backend preferences into linear algebra and model fitting.
+`amatrix` speeds up matrix calculations in R and can run large ones on a
+GPU. You wrap a matrix once, and then use it with familiar functions
+such as `%*%`,
+[`crossprod()`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md)
+and [`solve()`](https://rdrr.io/r/base/solve.html). Everything in this
+article runs on the CPU, so you don’t need a GPU to follow it.
 
-This vignette uses one common workload: one design matrix, many response
-columns. By the end, you will have a backend-aware design matrix, a
-shared-design QR fit from
-[`am_many_lm()`](https://bbuchsbaum.github.io/amatrix/reference/am_many_lm.md),
-and a compact way to inspect where `amatrix` plans to run each
-operation.
+The example is a common one: many regressions that share one design
+matrix. You will fit them in one call, reuse the work for a second set
+of responses, and see where each calculation ran. If you already have
+code that uses the Matrix package, start with
+[`vignette("matrix-code", package = "amatrix")`](https://bbuchsbaum.github.io/amatrix/articles/matrix-code.md)
+instead.
 
 ## What do your inputs look like?
 
@@ -30,12 +32,12 @@ c(
 #>          120            6            8
 ```
 
-The design matrix `X` is an ordinary dense R matrix with one row per
-observation and one column per predictor. The response matrix `Y` has
-the same number of rows, but each column is a separate regression target
-that shares the same design.
+`X` is an ordinary R matrix with one row per observation and one column
+per predictor. Each column of `Y` is a separate response, and all of
+them share the same `X`. The data are simulated, so we know that a
+linear model fits.
 
-## What is the quickest end-to-end path?
+## How do I fit many regressions at once?
 
 ``` r
 
@@ -46,53 +48,17 @@ dim(coef(fit))
 ```
 
 [`adgeMatrix()`](https://bbuchsbaum.github.io/amatrix/reference/adgeMatrix.md)
-is the main dense-matrix constructor.
+wraps a dense matrix. For a sparse one, use
+[`adgCMatrix()`](https://bbuchsbaum.github.io/amatrix/reference/adgCMatrix.md).
 [`am_many_lm()`](https://bbuchsbaum.github.io/amatrix/reference/am_many_lm.md)
-then fits all response columns against the same design in one call and
-returns a coefficient matrix with one column per response.
+then fits every column of `Y` in one call. The coefficients have one row
+per predictor and one column per response. It doesn’t add an intercept
+unless you set `intercept = TRUE`.
 
-## How does `amatrix` decide where to run?
+## Can I reuse the work for new responses?
 
-``` r
-
-amatrix_backend_status()[, c("name", "available", "precision_modes", "residency_capable")]
-#>        name available precision_modes residency_capable
-#> 1 arrayfire     FALSE            <NA>             FALSE
-#> 2       cpu      TRUE     strict,fast             FALSE
-#> 3     metal     FALSE            <NA>             FALSE
-#> 4       mlx     FALSE            <NA>             FALSE
-#> 5    opencl     FALSE            <NA>             FALSE
-```
-
-The status table tells you which backends are registered on the current
-machine and whether they are usable right now. A backend can be
-registered but unavailable, in which case the same code still has a
-predictable CPU fallback.
-
-``` r
-
-plan <- amatrix_backend_plan(X_am, "qr")
-plan[c("chosen", "chosen_path", "requested_precision")]
-#> $chosen
-#> [1] "cpu"
-#> 
-#> $chosen_path
-#> [1] "cold"
-#> 
-#> $requested_precision
-#> [1] "strict"
-```
-
-This plan is the compact view of a dispatch decision. You can see which
-backend was chosen, whether the operation will run as a cold or resident
-path, and which precision contract the object is requesting.
-
-## When does shared-design caching help?
-
-The main reason to use `amatrix` for repeated regression is that the
-design-matrix factorization can be reused across calls when `X` stays
-the same. That matters when you fit many batches of responses against
-one shared design.
+Yes. Most of the work in a regression is factorizing `X`. If `X` stays
+the same, `amatrix` keeps the factorization and uses it again:
 
 ``` r
 
@@ -105,13 +71,14 @@ c(first_call = fit_a$cache_reused, second_call = fit_b$cache_reused)
 #>       FALSE        TRUE
 ```
 
-With a fresh backend-aware copy of `X`, the first call computes and
-stores the QR factorization for that design. The second call reuses it
-because the design matrix is unchanged.
+The first call computes the QR factorization, and the second one reuses
+it. Pass the same wrapped object each time.
 
-## What should you inspect after a fit?
+## How well do the models fit?
 
 ``` r
+
+r2 <- 1 - fit$rss / colSums(Y^2)
 
 summary_tbl <- data.frame(
   response = colnames(Y),
@@ -120,86 +87,103 @@ summary_tbl <- data.frame(
   r2 = round(r2, 3)
 )
 
-knitr::kable(summary_tbl, align = "lrrr")
+knitr::kable(summary_tbl, align = "lrrr", row.names = FALSE)
 ```
 
-|            | response   |   rss | sigma2 |    r2 |
-|:-----------|:-----------|------:|-------:|------:|
-| response_1 | response_1 | 4.402 | 0.0386 | 0.980 |
-| response_2 | response_2 | 6.406 | 0.0562 | 0.964 |
-| response_3 | response_3 | 3.696 | 0.0324 | 0.961 |
-| response_4 | response_4 | 4.614 | 0.0405 | 0.992 |
-| response_5 | response_5 | 4.157 | 0.0365 | 0.990 |
-| response_6 | response_6 | 3.890 | 0.0341 | 0.994 |
-| response_7 | response_7 | 4.913 | 0.0431 | 0.956 |
-| response_8 | response_8 | 4.789 | 0.0420 | 0.949 |
+| response   |   rss | sigma2 |    r2 |
+|:-----------|------:|-------:|------:|
+| response_1 | 4.402 | 0.0386 | 0.980 |
+| response_2 | 6.406 | 0.0562 | 0.964 |
+| response_3 | 3.696 | 0.0324 | 0.961 |
+| response_4 | 4.614 | 0.0405 | 0.992 |
+| response_5 | 4.157 | 0.0365 | 0.990 |
+| response_6 | 3.890 | 0.0341 | 0.994 |
+| response_7 | 4.913 | 0.0431 | 0.956 |
+| response_8 | 4.789 | 0.0420 | 0.949 |
 
-`rss` and `sigma2` tell you how much unexplained variation remains in
-each response. Here the fitted models recover most of the signal because
-the responses were generated from a shared linear design with modest
-noise.
+`rss` is the residual sum of squares and `sigma2` is the estimated error
+variance. We simulated errors with a variance of 0.04, and the estimates
+are close to that. Because the models have no intercept, `r2` here is
+relative to zero and not to the mean.
 
 ![](amatrix_files/figure-html/fitted-response-plot-1.png)
 
-The points fall close to the identity line, which matches the high `r2`
-values from the hidden checks and the small residual variances in the
-summary table.
+The points fall close to the dashed line, where the fitted and observed
+values are equal.
 
-## How do you ask for a fast backend?
+## Where did it run?
 
-The CPU path above is the safest default because it runs everywhere. On
-a machine with an available accelerator backend, the code shape stays
-the same and you only change the constructor metadata:
+[`amatrix_trace()`](https://bbuchsbaum.github.io/amatrix/reference/amatrix_trace.md)
+runs some code and lists the operations that `amatrix` carried out:
+
+``` r
+
+run <- amatrix_trace(crossprod(X_am))
+run$events[c("op", "backend", "device", "precision", "reason")]
+#>          op backend device precision       reason
+#> 1 crossprod     cpu    cpu    strict strict input
+```
+
+This one ran on the CPU in double precision, which is the default. The
+reason `strict input` means that the matrix doesn’t allow single
+precision, so `amatrix` didn’t consider a GPU.
+
+[`amatrix_gpu_status()`](https://bbuchsbaum.github.io/amatrix/reference/amatrix_gpu_status.md)
+lists the GPU packages and whether each one works on your computer.
+
+## How do I use a GPU?
+
+Install a GPU package, then allow single precision. The simplest way is
+to wrap the matrix with `mode = "fast"`. The rest of the code stays the
+same:
 
 ``` r
 
 X_fast <- adgeMatrix(X, mode = "fast")
-fit_fast <- am_many_lm(X_fast, Y, method = "qr", cache = TRUE)
-
-coef(fit_fast)
+fit_fast <- am_many_lm(X_fast, Y)
 ```
 
-If you are writing library code, the default path is still to wrap once
-at the boundary and keep the rest of the code generic:
+There are two other ways. A
+[`with_amatrix()`](https://bbuchsbaum.github.io/amatrix/reference/with_amatrix.md)
+block works on ordinary matrices, and
+[`amatrix_use_gpu()`](https://bbuchsbaum.github.io/amatrix/reference/amatrix_use_gpu.md)
+changes the default for the session:
 
 ``` r
 
-X_am <- as_adgeMatrix(X, mode = "fast")
-fit <- am_many_lm(X_am, Y, method = "qr", cache = TRUE)
+fit_fast <- with_amatrix(wrap = "X", precision = "fast", code = am_many_lm(X, Y))
+
+amatrix_use_gpu(precision = "fast")   # applies to matrices you wrap afterwards
+fit_fast <- am_many_lm(adgeMatrix(X), Y)
 ```
 
-That per-object path does not require session-global setters or a
-hardcoded backend name. `amatrix` will prefer an available fast-capable
-accelerator automatically and fall back to CPU when none is available.
+The session default doesn’t change calls on plain R or Matrix objects.
 
-If a caller wants to flip defaults for one local block instead of one
-object, use
-[`with_amatrix()`](https://bbuchsbaum.github.io/amatrix/reference/with_amatrix.md):
+These examples use the default `method = "normal"`, because its products
+can run on a GPU. With `amatrix.mlx`, `method = "qr"` is computed on the
+CPU. The normal equations are less accurate when predictors are nearly
+collinear, more so in single precision, so check the results on your own
+data.
 
-``` r
-
-with_amatrix(policy = "auto", precision = "fast", {
-  X_am <- as_adgeMatrix(X)
-  fit <- am_many_lm(X_am, Y, method = "qr", cache = TRUE)
-})
-```
-
-Use
-[`amatrix_bind_resident()`](https://bbuchsbaum.github.io/amatrix/reference/amatrix_bind_resident.md)
-only when you need to optimize a particularly hot repeated path.
+For products, `amatrix` uses the GPU only when it expects that to be
+faster. The small matrices in this article would stay on the CPU either
+way.
+[`vignette("gpu", package = "amatrix")`](https://bbuchsbaum.github.io/amatrix/articles/gpu.md)
+covers installation, all three routes, and what to do if the GPU isn’t
+used.
 
 ## Where next?
 
-If you already have code that uses Matrix, see
-[`vignette("matrix-code", package = "amatrix")`](https://bbuchsbaum.github.io/amatrix/articles/matrix-code.md).
-
-The next functions to explore are
-[`adgeMatrix()`](https://bbuchsbaum.github.io/amatrix/reference/adgeMatrix.md),
-[`am_many_lm()`](https://bbuchsbaum.github.io/amatrix/reference/am_many_lm.md),
-[`amatrix_backend_status()`](https://bbuchsbaum.github.io/amatrix/reference/amatrix_backend_status.md),
-and
-[`amatrix_explain()`](https://bbuchsbaum.github.io/amatrix/reference/amatrix_explain.md).
-If you want to audit a single operation more deeply, start with
-[`amatrix_backend_plan()`](https://bbuchsbaum.github.io/amatrix/reference/amatrix_backend_plan.md)
-and then compare that compact plan to the printed explanation from
-[`amatrix_explain()`](https://bbuchsbaum.github.io/amatrix/reference/amatrix_explain.md).
+- [`vignette("matrix-code", package = "amatrix")`](https://bbuchsbaum.github.io/amatrix/articles/matrix-code.md):
+  speed up code that already uses Matrix
+- [`vignette("gpu", package = "amatrix")`](https://bbuchsbaum.github.io/amatrix/articles/gpu.md):
+  run large calculations on a GPU
+- [`vignette("performance", package = "amatrix")`](https://bbuchsbaum.github.io/amatrix/articles/performance.md):
+  when `amatrix` is faster
+- [`vignette("package-authors", package = "amatrix")`](https://bbuchsbaum.github.io/amatrix/articles/package-authors.md):
+  use it in your own package
+- [`?am_many_lm`](https://bbuchsbaum.github.io/amatrix/reference/am_many_lm.md),
+  [`?am_ridge_path`](https://bbuchsbaum.github.io/amatrix/reference/am_ridge_path.md)
+  and
+  [`?am_rsvd`](https://bbuchsbaum.github.io/amatrix/reference/am_rsvd.md):
+  more model fitting and decompositions

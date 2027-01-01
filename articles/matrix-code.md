@@ -41,7 +41,11 @@ Put the whole calculation, including its loops, in one
 block. Set `keep_classes = TRUE` to use the faster operations on
 ordinary Matrix objects. Inputs and intermediate results keep their
 Matrix classes. Without `keep_classes` or `wrap`, the block only changes
-the default settings and Matrix code runs at its usual speed.
+the default settings and Matrix code runs at its usual speed. Plain R
+matrices, made with [`matrix()`](https://rdrr.io/r/base/matrix.html),
+aren’t affected by `keep_classes`. Convert them with
+[`Matrix()`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md),
+or [wrap them](#when-should-i-use-amatrix-objects-instead).
 
 ``` r
 
@@ -57,12 +61,20 @@ result$class
 #> [1] "dgeMatrix"
 ```
 
-The block computes in double precision unless you have called
-`amatrix_use_gpu(precision = "fast")`, which allows single precision for
-the session. Add `precision = "fast"` to allow single precision on a
-GPU.
+This block runs on the CPU, in double precision. To let large
+calculations run on a GPU, add `precision = "fast"`:
+
+``` r
+
+G <- with_amatrix(keep_classes = TRUE, precision = "fast", code = crossprod(X))
+```
+
+You need a GPU package for that, and single precision has to be
+acceptable. A block isn’t the only way to use a GPU. You can also wrap a
+matrix with `adgeMatrix(x, mode = "fast")`, or change the default for
+the session.
 [`vignette("gpu", package = "amatrix")`](https://bbuchsbaum.github.io/amatrix/articles/gpu.md)
-covers that choice.
+compares the three.
 
 Some rules to know:
 
@@ -126,9 +138,19 @@ skips that check.
 
 ## When should I use amatrix objects instead?
 
-Wrap your matrices when you want to see or control where each one lives,
-or when you want to reuse a factorization across calls. Give the block
-the names of its inputs. The originals stay as they are.
+Wrap your matrices when you start from plain R matrices, when you want
+to control where each one is used, or when you want to reuse a
+factorization across calls. Wrapped matrices also work outside a block:
+
+``` r
+
+A <- adgeMatrix(matrix(rnorm(200 * 20), 200))
+class(crossprod(A))[1]
+#> [1] "adgeMatrix"
+```
+
+To wrap inputs just for one block, give it their names. The originals
+stay as they are.
 
 ``` r
 
@@ -189,7 +211,7 @@ class(amatrix_materialize_host(run$product))[1]
 ## Where next?
 
 - [`vignette("gpu", package = "amatrix")`](https://bbuchsbaum.github.io/amatrix/articles/gpu.md):
-  run large calculations on a GPU
+  three ways to run large calculations on a GPU
 - [`vignette("performance", package = "amatrix")`](https://bbuchsbaum.github.io/amatrix/articles/performance.md):
   benchmarks against Matrix
 - [`?with_amatrix`](https://bbuchsbaum.github.io/amatrix/reference/with_amatrix.md):

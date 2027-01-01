@@ -48,11 +48,12 @@ all.equal(as.numeric(beta_fast), beta_ref, tolerance = 1e-4)
 #> [1] TRUE
 ```
 
-`precision = "fast"` allows a GPU but does not promise one. `amatrix`
-uses the GPU only where it expects to save time. On an Apple M3 Max with
-MLX, this function ran entirely on the CPU for an 8,000 x 300 matrix. At
-20,000 x 600, both products ran on the GPU. With no accelerator,
-everything runs on the CPU.
+`precision = "fast"` allows a GPU but does not promise one. Products go
+to the GPU only where `amatrix` expects to save time. Your users also
+need a GPU package. On an Apple M3 Max with MLX, this function ran
+entirely on the CPU for an 8,000 x 300 matrix. At 20,000 x 600, both
+products ran on the GPU. With no accelerator, everything runs on the
+CPU.
 
 ## Which functions should you learn first?
 
@@ -70,6 +71,15 @@ author rarely needs more than these:
 | Truncated SVD | [`am_rsvd()`](https://bbuchsbaum.github.io/amatrix/reference/am_rsvd.md), [`am_block_lanczos()`](https://bbuchsbaum.github.io/amatrix/reference/am_block_lanczos.md), [`am_irlba()`](https://bbuchsbaum.github.io/amatrix/reference/am_irlba.md) |
 | Back to base R | [`as.matrix()`](https://rdrr.io/r/base/matrix.html), [`as.numeric()`](https://rdrr.io/r/base/numeric.html) |
 | See what ran where | [`amatrix_trace()`](https://bbuchsbaum.github.io/amatrix/reference/amatrix_trace.md), [`amatrix_explain()`](https://bbuchsbaum.github.io/amatrix/reference/amatrix_explain.md), [`amatrix_backend_plan()`](https://bbuchsbaum.github.io/amatrix/reference/amatrix_backend_plan.md) |
+
+Take care with
+[`am_block_lanczos()`](https://bbuchsbaum.github.io/amatrix/reference/am_block_lanczos.md),
+[`am_irlba()`](https://bbuchsbaum.github.io/amatrix/reference/am_irlba.md)
+and
+[`am_sinkhorn()`](https://bbuchsbaum.github.io/amatrix/reference/am_sinkhorn.md).
+Their `mode` argument allows single precision by default for plain
+matrices, even in a block with `precision = "strict"`. Wrap their
+inputs, as `ridge_fit()` does, or pass `mode = "exact"`.
 
 ## What goes in DESCRIPTION and NAMESPACE?
 
@@ -191,11 +201,10 @@ against 0.3 for base R. Some `am_*` functions take tens of microseconds.
 - **Not worth it:** loops over many small matrices. Leave those in base
   R.
 
-The *Performance* article has a recorded table of speed-ups by
-operation, size and backend. The short version is that the gains are
-largest for iterative, resident workloads and for the largest sizes, and
-that a single dense product of moderate size is often no faster than a
-tuned CPU BLAS.
+[`vignette("performance", package = "amatrix")`](https://bbuchsbaum.github.io/amatrix/articles/performance.md)
+has timings by operation and size. GPU gains are largest for some
+iterative methods and for the largest dense products. A single product
+of moderate size is often no faster than on the CPU with a fast BLAS.
 
 Inside a loop, avoid pulling results back to R on every iteration.
 [`as.matrix()`](https://rdrr.io/r/base/matrix.html) and
@@ -298,12 +307,13 @@ means a backend was asked to do something and the CPU did it instead.
 Be specific with your own users. At the time of writing:
 
 - **CPU**: always available and the reference for correctness.
-- **Apple Silicon** (`amatrix.mlx`): the main accelerator; used
-  automatically for `mode = "float32"` when installed.
-- **NVIDIA, AMD and Intel GPUs** (`amatrix.arrayfire`,
-  `amatrix.opencl`): the backends exist but have so far been certified
-  only on Apple hardware. They are enabled on request with
-  [`amatrix_use_gpu()`](https://bbuchsbaum.github.io/amatrix/reference/amatrix_use_gpu.md).
+- **Apple Silicon** (`amatrix.mlx`): the main accelerator. Once it is
+  installed, large calculations can use it whenever single precision is
+  allowed.
+- **Other GPUs** (`amatrix.arrayfire` for NVIDIA, `amatrix.opencl` for
+  the rest): these backends exist but have so far been tested only on
+  Apple hardware. The user turns one on by name, for example with
+  `amatrix_use_gpu("opencl")`.
 
 [`amatrix_gpu_status()`](https://bbuchsbaum.github.io/amatrix/reference/amatrix_gpu_status.md)
 reports what is installed and usable on the current machine.

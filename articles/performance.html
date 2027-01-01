@@ -72,426 +72,28 @@
 
     
     
-<p>amatrix exists because some linear-algebra workloads are dramatically
-faster on a GPU than on a CPU. It also exists because <strong>most
-workloads are not</strong>. This vignette is about telling those two
-apart on your machine.</p>
-<p>The short version: <strong>a GPU helps when you’re amortizing upload
-cost over a large amount of compute, and when the compute is GPU-shaped
-(dense matmul, big factorizations, iterative solvers).</strong> For
-everything else — small matrices, per-row operations, low arithmetic
-intensity, unpredictable shapes — the CPU is either faster or not worth
-the routing complexity.</p>
-<p>amatrix tries very hard to route to the CPU when the GPU wouldn’t
-win. If you’re ever unsure whether a given call is routing where you
-want, the dispatcher is introspectable: ask it.</p>
-<div class="section level2">
-<h2 id="the-speed-contract">The speed contract<a class="anchor" aria-label="anchor" href="#the-speed-contract"></a>
-</h2>
-<p>amatrix makes two promises about performance:</p>
-<ol style="list-style-type: decimal">
-<li><p><strong>Never worse than CPU by more than 10% on a calibrated
-op.</strong> When calibration data says a backend is slower than the CPU
-for a given (op, size) cell, the dispatcher routes to the CPU instead.
-You don’t need to guess — you can check.</p></li>
-<li><p><strong>Regressions are stop-ship.</strong> The nightly benchmark
-gate fails when any op slows down by more than 20% against the recorded
-baseline on the reference machine, so a performance regression blocks a
-release the same way a correctness failure does.</p></li>
-</ol>
-<p>Neither promise is magic — both require a baseline and a calibration
-on your hardware. Running them is a one-time step per machine.</p>
-</div>
-<div class="section level2">
-<h2 id="calibrate-once-per-machine">Calibrate once per machine<a class="anchor" aria-label="anchor" href="#calibrate-once-per-machine"></a>
-</h2>
-<p>Performance is machine-specific. A baseline from a MacBook M3 is not
-comparable to one from a Linux GPU box, and the crossover point where a
-GPU starts beating a CPU depends on the CPU/GPU you happen to own. The
-first time you use amatrix on a machine — or any time the hardware
-changes — run:</p>
-<div class="sourceCode" id="cb1"><pre class="downlit sourceCode r">
-<code class="sourceCode R"><span><span class="kw"><a href="https://rdrr.io/r/base/library.html" class="external-link">library</a></span><span class="op">(</span><span class="va"><a href="https://bbuchsbaum.github.io/amatrix/">amatrix</a></span><span class="op">)</span></span>
-<span></span>
-<span><span class="co"># Calibrate the currently-registered non-CPU backends and keep the result</span></span>
-<span><span class="co"># for future sessions.</span></span>
-<span><span class="fu"><a href="../reference/amatrix_calibrate.html">amatrix_calibrate</a></span><span class="op">(</span>persist <span class="op">=</span> <span class="cn">TRUE</span><span class="op">)</span></span></code></pre></div>
-<p>This measures every calibration op on every registered backend at a
-set of canonical sizes and derives the minimum workload size at which
-each backend beats the CPU. With <code>persist = TRUE</code> the result
-is saved to the user cache directory; by default it is kept for the
-current session only and nothing is written to disk. The cache is tagged
-with a <code>sys_hash</code> covering your OS, machine, and R version;
-if you move the cache to a different machine, amatrix detects the
-mismatch and refuses to use the stale data.</p>
-<p>Inspect the current calibration at any time:</p>
-<div class="sourceCode" id="cb2"><pre class="downlit sourceCode r">
-<code class="sourceCode R"><span><span class="va">info</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/amatrix_calibration_info.html">amatrix_calibration_info</a></span><span class="op">(</span><span class="op">)</span></span>
-<span><span class="fu"><a href="https://rdrr.io/r/utils/str.html" class="external-link">str</a></span><span class="op">(</span><span class="va">info</span><span class="op">$</span><span class="va">thresholds</span>, max.level <span class="op">=</span> <span class="fl">2</span><span class="op">)</span></span></code></pre></div>
-</div>
-<div class="section level2">
-<h2 id="read-the-benchmark-report">Read the benchmark report<a class="anchor" aria-label="anchor" href="#read-the-benchmark-report"></a>
-</h2>
-<p><code><a href="../reference/amatrix_benchmark_report.html">amatrix_benchmark_report()</a></code> surfaces the cold-vs-warm
-timings from the machine-local baseline plus the calibrated thresholds
-in one call:</p>
-<div class="sourceCode" id="cb3"><pre class="downlit sourceCode r">
-<code class="sourceCode R"><span><span class="va">rep</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/amatrix_benchmark_report.html">amatrix_benchmark_report</a></span><span class="op">(</span><span class="op">)</span></span>
-<span></span>
-<span><span class="co"># Cold vs warm per op × backend, with warm/cold ratio.</span></span>
-<span><span class="fu"><a href="../reference/matrix-exports.html">head</a></span><span class="op">(</span><span class="va">rep</span><span class="op">$</span><span class="va">baseline</span><span class="op">)</span></span>
-<span><span class="co">#&gt;            op     size     backend  cold_ms    warm_ms  warm_vs_cold_ratio  speedup_vs_cpu</span></span>
-<span><span class="co">#&gt; 1  covariance  1024x128  cpu       11.19      11.24     1.00                1</span></span>
-<span><span class="co">#&gt; 2  matmul      1024x128  cpu        5.17       5.17     1.00                1</span></span>
-<span><span class="co">#&gt; ...</span></span>
-<span><span class="co">#&gt; 10 many_lm     1024x128  cpu       10.90       1.13     9.67                1</span></span>
-<span></span>
-<span><span class="co"># Calibrated thresholds: for each (backend, op) pair, the minimum workload</span></span>
-<span><span class="co"># where the backend beats CPU.</span></span>
-<span><span class="fu"><a href="../reference/matrix-exports.html">head</a></span><span class="op">(</span><span class="va">rep</span><span class="op">$</span><span class="va">calibration</span><span class="op">)</span></span></code></pre></div>
-<p><code>warm_vs_cold_ratio</code> is the signal you care about
-most:</p>
+<script>document.addEventListener("DOMContentLoaded",function(){document.body.classList.remove("palette-red","palette-lapis","palette-ochre","palette-teal","palette-green","palette-violet","preset-homage","preset-study","preset-structural","preset-adobe","preset-midnight");document.body.classList.add("palette-ochre","preset-homage");});</script><p><code>amatrix</code> helps in two separate ways. On the CPU, its own
+routines are faster than Matrix’s for many operations, mostly on small
+and medium matrices. On a GPU, it can speed up the largest products and
+a few other operations. This article shows where each one helps, where
+neither does, and how to check your own code.</p>
+<p>The short version:</p>
 <ul>
 <li>
-<strong>≈ 1.0</strong> means the op has no warm-up overhead. First
-call and tenth call cost the same.</li>
+<strong>Put existing Matrix code in a
+<code>with_amatrix(keep_classes = TRUE, ...)</code> block.</strong> It
+was faster than Matrix for all 14 operations we timed, at sizes up to
+512, on the CPU alone.</li>
 <li>
-<strong>&gt; 2.0</strong> means there’s a significant cold-start
-cost — typically the first upload of the matrix to the backend, or the
-first call pulling in a JIT-compiled kernel. The warm runs are fast; the
-cold run is not.</li>
-<li>For ops like <code>am_many_lm</code>, the ratio is close to 10×
-because the cache stores the QR factorization on the first call and
-reuses it on subsequent calls.</li>
+<strong>Consider a GPU for dense matrices with a few million values
+or more,</strong> or for Sinkhorn scaling. See
+<code><a href="../articles/gpu.html">vignette("gpu", package = "amatrix")</a></code> for how to turn it
+on.</li>
+<li>
+<strong>Don’t expect a GPU to help</strong> with small matrices, or
+with a single Cholesky factorization, SVD or solve when R uses a fast
+BLAS.</li>
 </ul>
-</div>
-<div class="section level2">
-<h2 id="when-the-gpu-wins">When the GPU wins<a class="anchor" aria-label="anchor" href="#when-the-gpu-wins"></a>
-</h2>
-<p>The honest answer depends first on <strong>which BLAS your R is
-linked to</strong>. The recorded history in the source repository
-(<code>tools/benchmark-history.csv</code>, one Apple Silicon machine)
-contains two regimes. Between 2 July and 24 July 2026 the CPU timings on
-that machine became roughly 100 times faster while the MLX timings
-barely moved, which is the signature of R being switched from its
-reference BLAS to an optimized one. The history did not record the BLAS
-at the time, so this is an inference; the harness now records it, and a
-run on 12 November 2026 confirmed the machine is linked to Accelerate
-(<code>libBLAS.dylib</code>) with timings matching the later regime.</p>
-<table class="table">
-<colgroup>
-<col width="13%">
-<col width="17%">
-<col width="17%">
-<col width="17%">
-<col width="17%">
-<col width="17%">
-</colgroup>
-<thead><tr class="header">
-<th>4096 x 1024, warm</th>
-<th align="right">CPU before</th>
-<th align="right">CPU after</th>
-<th align="right">MLX</th>
-<th align="right">MLX vs before</th>
-<th align="right">MLX vs after</th>
-</tr></thead>
-<tbody>
-<tr class="odd">
-<td><code>matmul</code></td>
-<td align="right">1230 ms</td>
-<td align="right">21.5 ms</td>
-<td align="right">14 to 22 ms</td>
-<td align="right">about 56x</td>
-<td align="right">1.5x</td>
-</tr>
-<tr class="even">
-<td><code>crossprod</code></td>
-<td align="right">2360 ms</td>
-<td align="right">12.7 ms</td>
-<td align="right">6 to 9 ms</td>
-<td align="right">about 260x</td>
-<td align="right">2.0x</td>
-</tr>
-<tr class="odd">
-<td><code>chol</code></td>
-<td align="right">164 ms</td>
-<td align="right">6.0 ms</td>
-<td align="right">21 to 24 ms</td>
-<td align="right">about 7x</td>
-<td align="right">0.3x</td>
-</tr>
-<tr class="even">
-<td><code>svd</code></td>
-<td align="right">9040 ms</td>
-<td align="right">364 ms</td>
-<td align="right">690 to 710 ms</td>
-<td align="right">about 13x</td>
-<td align="right">0.5x</td>
-</tr>
-</tbody>
-</table>
-<p>So:</p>
-<ul>
-<li>
-<strong>Against R’s reference BLAS</strong> (the default for the
-CRAN builds of R on macOS and Windows), an accelerator backend is one to
-two orders of magnitude faster for dense products and several times
-faster for factorizations. On a Mac, <code>amatrix</code> now calls
-Accelerate for large products even then, so use the next point for
-those.</li>
-<li>
-<strong>Against an optimized BLAS</strong> (Accelerate, OpenBLAS,
-MKL), the gain for a single dense product is modest and dense
-factorizations are slower. Switching BLAS gets most of the same benefit
-for these operations.</li>
-</ul>
-<p>Check yours with <code>extSoftVersion()[["BLAS"]]</code> and
-<code><a href="https://rdrr.io/r/base/La_library.html" class="external-link">La_library()</a></code>.</p>
-<p>The fuller table below is the 24 July snapshot, i.e. the
-optimized-BLAS regime: warm speed-up over the CPU backend, bold at 1.2x
-or more.</p>
-<table class="table">
-<thead><tr class="header">
-<th>Operation</th>
-<th>Size</th>
-<th align="right">CPU (ms)</th>
-<th align="right">MLX</th>
-<th align="right">OpenCL</th>
-</tr></thead>
-<tbody>
-<tr class="odd">
-<td><code>block_lanczos</code></td>
-<td>1024 x 128</td>
-<td align="right">27.5</td>
-<td align="right"><strong>1.6x</strong></td>
-<td align="right"><strong>1.3x</strong></td>
-</tr>
-<tr class="even">
-<td><code>block_lanczos</code></td>
-<td>4096 x 128</td>
-<td align="right">107</td>
-<td align="right"><strong>2.3x</strong></td>
-<td align="right"><strong>2.7x</strong></td>
-</tr>
-<tr class="odd">
-<td><code>chol</code></td>
-<td>1024 x 128</td>
-<td align="right">1.06</td>
-<td align="right">1.0x</td>
-<td align="right">0.8x</td>
-</tr>
-<tr class="even">
-<td><code>chol</code></td>
-<td>4096 x 1024</td>
-<td align="right">6.02</td>
-<td align="right">0.3x</td>
-<td align="right">0.1x</td>
-</tr>
-<tr class="odd">
-<td><code>covariance</code></td>
-<td>1024 x 128</td>
-<td align="right">3.19</td>
-<td align="right"><strong>1.5x</strong></td>
-<td align="right">0.8x</td>
-</tr>
-<tr class="even">
-<td><code>covariance</code></td>
-<td>4096 x 1024</td>
-<td align="right">49.4</td>
-<td align="right"><strong>2.1x</strong></td>
-<td align="right">1.1x</td>
-</tr>
-<tr class="odd">
-<td><code>crossprod</code></td>
-<td>1024 x 128</td>
-<td align="right">0.937</td>
-<td align="right">0.5x</td>
-<td align="right">0.3x</td>
-</tr>
-<tr class="even">
-<td><code>crossprod</code></td>
-<td>4096 x 1024</td>
-<td align="right">12.7</td>
-<td align="right"><strong>2.0x</strong></td>
-<td align="right">0.8x</td>
-</tr>
-<tr class="odd">
-<td><code>dist</code></td>
-<td>1024 x 128</td>
-<td align="right">3.55</td>
-<td align="right">0.8x</td>
-<td align="right">0.5x</td>
-</tr>
-<tr class="even">
-<td><code>dist</code></td>
-<td>4096 x 1024</td>
-<td align="right">6.23</td>
-<td align="right">0.8x</td>
-<td align="right">0.7x</td>
-</tr>
-<tr class="odd">
-<td><code>eigen_sym</code></td>
-<td>1024 x 128</td>
-<td align="right">1.56</td>
-<td align="right">1.2x</td>
-<td align="right">1.0x</td>
-</tr>
-<tr class="even">
-<td><code>eigen_sym</code></td>
-<td>4096 x 1024</td>
-<td align="right">127</td>
-<td align="right"><strong>1.9x</strong></td>
-<td align="right">1.0x</td>
-</tr>
-<tr class="odd">
-<td><code>many_lm</code></td>
-<td>1024 x 128</td>
-<td align="right">1.28</td>
-<td align="right">0.7x</td>
-<td align="right">1.0x</td>
-</tr>
-<tr class="even">
-<td><code>many_lm</code></td>
-<td>4096 x 1024</td>
-<td align="right">17.5</td>
-<td align="right"><strong>1.5x</strong></td>
-<td align="right">1.0x</td>
-</tr>
-<tr class="odd">
-<td><code>matmul</code></td>
-<td>1024 x 128</td>
-<td align="right">0.997</td>
-<td align="right">0.5x</td>
-<td align="right">0.3x</td>
-</tr>
-<tr class="even">
-<td><code>matmul</code></td>
-<td>4096 x 1024</td>
-<td align="right">21.5</td>
-<td align="right"><strong>1.5x</strong></td>
-<td align="right">1.0x</td>
-</tr>
-<tr class="odd">
-<td><code>rsvd</code></td>
-<td>1024 x 128</td>
-<td align="right">2.62</td>
-<td align="right">0.2x</td>
-<td align="right">0.3x</td>
-</tr>
-<tr class="even">
-<td><code>rsvd</code></td>
-<td>4096 x 1024</td>
-<td align="right">19.1</td>
-<td align="right">0.5x</td>
-<td align="right">0.7x</td>
-</tr>
-<tr class="odd">
-<td><code>sinkhorn</code></td>
-<td>1024 x 128</td>
-<td align="right">46</td>
-<td align="right"><strong>1.5x</strong></td>
-<td align="right"><strong>4.8x</strong></td>
-</tr>
-<tr class="even">
-<td><code>sinkhorn</code></td>
-<td>4096 x 1024</td>
-<td align="right">1090</td>
-<td align="right"><strong>13.2x</strong></td>
-<td align="right"><strong>21.1x</strong></td>
-</tr>
-<tr class="odd">
-<td><code>solve_rhs</code></td>
-<td>1024 x 128</td>
-<td align="right">1.46</td>
-<td align="right"><strong>1.3x</strong></td>
-<td align="right">0.6x</td>
-</tr>
-<tr class="even">
-<td><code>solve_rhs</code></td>
-<td>4096 x 1024</td>
-<td align="right">12.1</td>
-<td align="right">0.9x</td>
-<td align="right">0.3x</td>
-</tr>
-<tr class="odd">
-<td><code>svd</code></td>
-<td>1024 x 128</td>
-<td align="right">7.38</td>
-<td align="right">0.4x</td>
-<td align="right">1.0x</td>
-</tr>
-<tr class="even">
-<td><code>svd</code></td>
-<td>4096 x 1024</td>
-<td align="right">364</td>
-<td align="right">0.5x</td>
-<td align="right">1.0x</td>
-</tr>
-<tr class="odd">
-<td><code>svd_factor_subspace</code></td>
-<td>1024 x 128</td>
-<td align="right">15.6</td>
-<td align="right">1.0x</td>
-<td align="right">0.9x</td>
-</tr>
-<tr class="even">
-<td><code>svd_factor_subspace</code></td>
-<td>4096 x 128</td>
-<td align="right">51.1</td>
-<td align="right"><strong>1.8x</strong></td>
-<td align="right"><strong>1.6x</strong></td>
-</tr>
-</tbody>
-</table>
-<p>What survives a fast CPU BLAS:</p>
-<ul>
-<li>
-<strong>Iterative, resident workloads.</strong> Sinkhorn scaling
-reaches 13x (MLX) and 21x (OpenCL) at the largest size, and block
-Lanczos and the subspace SVD gain 2x to 3x. These keep their data on the
-device across many kernel launches.</li>
-<li>
-<strong>The largest dense products</strong>, at 1.5x to 2x on
-MLX.</li>
-</ul>
-<p>What does not: dense factorizations, and anything small. Below about
-1024 x 128 nearly every operation is slower on a backend.</p>
-<p>When no calibration has been run, amatrix therefore keeps two kinds
-of cold work on the CPU for the accelerator backends: matrices with
-fewer than 32768 elements, and element-wise operations and row/column
-reductions on data that is not already on a device (they are
-memory-bound, so a round trip cannot win). When R is linked to an
-optimized BLAS the rule is stricter, following the table above. Cold
-products need at least about one million elements on MLX and two million
-on other backends. Cold solves on MLX depend mainly on the number of
-right-hand sides. Cold <code>chol</code> and <code>svd</code> stay on
-the CPU. Data that is already resident stays on the device. Run
-<code><a href="../reference/amatrix_calibrate.html">amatrix_calibrate()</a></code> to replace this rule with thresholds
-measured on your machine, or set
-<code>options(amatrix.uncalibrated_min_elements = 0)</code> to switch it
-off.</p>
-<div class="sourceCode" id="cb4"><pre class="downlit sourceCode r">
-<code class="sourceCode R"><span><span class="co"># Thresholds used for routing on this machine</span></span>
-<span><span class="fu"><a href="../reference/amatrix_calibrate.html">amatrix_calibrate</a></span><span class="op">(</span><span class="op">)</span></span>
-<span><span class="fu"><a href="../reference/amatrix_calibration_info.html">amatrix_calibration_info</a></span><span class="op">(</span><span class="op">)</span><span class="op">$</span><span class="va">thresholds</span></span>
-<span></span>
-<span><span class="co"># The full table, from a source checkout</span></span>
-<span><span class="co"># Rscript tools/benchmark-regression.R --update</span></span></code></pre></div>
-<div class="section level3">
-<h3 id="keeping-results-on-the-device">Keeping results on the device<a class="anchor" aria-label="anchor" href="#keeping-results-on-the-device"></a>
-</h3>
-<p>With MLX and Metal, a result stays on the device until R needs its
-values. In a chain of operations, only the final result has to come
-back.</p>
-<div class="sourceCode" id="cb5"><pre class="downlit sourceCode r">
-<code class="sourceCode R"><span><span class="va">Z</span> <span class="op">&lt;-</span> <span class="va">X</span> <span class="op"><a href="https://rdrr.io/r/base/matmult.html" class="external-link">%*%</a></span> <span class="va">B</span>                          <span class="co"># no download</span></span>
-<span><span class="va">W</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/matrix-exports.html">crossprod</a></span><span class="op">(</span><span class="va">Z</span><span class="op">)</span>                     <span class="co"># no upload, no download</span></span>
-<span><span class="fu"><a href="https://rdrr.io/r/base/matrix.html" class="external-link">as.matrix</a></span><span class="op">(</span><span class="va">W</span><span class="op">)</span>                          <span class="co"># one download, here</span></span></code></pre></div>
-<p>Reading the values, editing the data or changing the shape ends the
-reuse. Set <code>options(amatrix.defer_host = FALSE)</code> to copy
-every result back at once.</p>
-</div>
-</div>
 <div class="section level2">
 <h2 id="how-does-amatrix-compare-with-matrix-on-the-cpu">How does amatrix compare with Matrix on the CPU?<a class="anchor" aria-label="anchor" href="#how-does-amatrix-compare-with-matrix-on-the-cpu"></a>
 </h2>
@@ -565,13 +167,168 @@ CPU.</p>
 and full results</a> are in the source repository. To repeat the
 comparison, install the <code>bench</code> package and run this from a
 source checkout:</p>
-<div class="sourceCode" id="cb6"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="cb6-1"><a href="#cb6-1" tabindex="-1"></a><span class="ex">Rscript</span> tools/benchmark-matrix-core.R <span class="at">--paired</span> <span class="at">--tiny</span> <span class="at">--keep-classes</span> <span class="op">&gt;</span> run.csv</span>
-<span id="cb6-2"><a href="#cb6-2" tabindex="-1"></a><span class="ex">Rscript</span> tools/summarize-matrix-core.R <span class="at">--tiny</span> <span class="at">--require-faster</span> run.csv</span></code></pre></div>
+<div class="sourceCode" id="cb1"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="cb1-1"><a href="#cb1-1" tabindex="-1"></a><span class="ex">Rscript</span> tools/benchmark-matrix-core.R <span class="at">--paired</span> <span class="at">--tiny</span> <span class="at">--keep-classes</span> <span class="op">&gt;</span> run.csv</span>
+<span id="cb1-2"><a href="#cb1-2" tabindex="-1"></a><span class="ex">Rscript</span> tools/summarize-matrix-core.R <span class="at">--tiny</span> <span class="at">--require-faster</span> run.csv</span></code></pre></div>
 <p>Replace <code>--keep-classes</code> with <code>--scoped</code> for
 wrapped objects in a block, or leave it out for wrapped objects without
 one. The second command reports any case where Matrix ties or wins. To
 allow single precision on Apple Silicon, start the script like this:</p>
-<div class="sourceCode" id="cb7"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="cb7-1"><a href="#cb7-1" tabindex="-1"></a><span class="ex">Rscript</span> <span class="at">-e</span> <span class="st">'source("tools/benchmark-matrix-core.R")'</span> <span class="at">--paired</span> <span class="at">--tiny</span> <span class="at">--keep-classes</span> <span class="at">--auto</span> <span class="op">&gt;</span> run.csv</span></code></pre></div>
+<div class="sourceCode" id="cb2"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="cb2-1"><a href="#cb2-1" tabindex="-1"></a><span class="ex">Rscript</span> <span class="at">-e</span> <span class="st">'source("tools/benchmark-matrix-core.R")'</span> <span class="at">--paired</span> <span class="at">--tiny</span> <span class="at">--keep-classes</span> <span class="at">--auto</span> <span class="op">&gt;</span> run.csv</span></code></pre></div>
+</div>
+<div class="section level2">
+<h2 id="when-is-a-gpu-faster">When is a GPU faster?<a class="anchor" aria-label="anchor" href="#when-is-a-gpu-faster"></a>
+</h2>
+<p>It depends mostly on size, on the operation, and on how fast your CPU
+is. The table compares a GPU, using MLX, with <code>amatrix</code> on
+the CPU. It was measured on an Apple M3 Max with R set to use
+Accelerate, and shows the range over five benchmark runs on 29 and 30
+December 2026. A value above 1 means that the GPU was faster. The times
+include copying the data to the GPU. For <code>%*%</code> and
+<code><a href="../reference/matrix-exports.html">crossprod()</a></code>, they also include copying the result back.</p>
+<table class="table">
+<thead><tr class="header">
+<th align="left">Operation</th>
+<th align="left">Size</th>
+<th align="right">GPU speed relative to the CPU</th>
+</tr></thead>
+<tbody>
+<tr class="odd">
+<td align="left">
+<code><a href="../reference/am_sinkhorn.html">am_sinkhorn()</a></code>, 25 steps</td>
+<td align="left">2048 × 2048</td>
+<td align="right">12.1 to 13.0×</td>
+</tr>
+<tr class="even">
+<td align="left"><code><a href="../reference/am_covariance.html">am_covariance()</a></code></td>
+<td align="left">4096 × 1024</td>
+<td align="right">3.1 to 3.6×</td>
+</tr>
+<tr class="odd">
+<td align="left"><code>%*%</code></td>
+<td align="left">4096 × 1024 by 1024 × 1024</td>
+<td align="right">2.1 to 2.7×</td>
+</tr>
+<tr class="even">
+<td align="left"><code><a href="../reference/matrix-exports.html">crossprod()</a></code></td>
+<td align="left">4096 × 1024</td>
+<td align="right">1.4 to 2.6×</td>
+</tr>
+<tr class="odd">
+<td align="left"><code><a href="../reference/am_rsvd.html">am_rsvd()</a></code></td>
+<td align="left">4096 × 1024</td>
+<td align="right">1.0 to 1.3×</td>
+</tr>
+<tr class="even">
+<td align="left"><code><a href="../reference/am_block_lanczos.html">am_block_lanczos()</a></code></td>
+<td align="left">4096 × 128</td>
+<td align="right">0.5 to 1.4×</td>
+</tr>
+</tbody>
+</table>
+<p>MLX computes some operations on the CPU, with its own library. In the
+same runs, <code><a href="../reference/am_eigh.html">am_eigh()</a></code> on a 1024 × 1024 matrix was about
+twice as fast that way. <code><a href="https://rdrr.io/r/base/chol.html" class="external-link">chol()</a></code> and <code><a href="../reference/svd-methods.html">svd()</a></code>
+stayed in <code>amatrix</code>’s own CPU code.</p>
+<p>These runs are in <a href="https://github.com/bbuchsbaum/amatrix/blob/main/tools/benchmark-history.csv" class="external-link"><code>tools/benchmark-history.csv</code></a>.
+GPUs other than Apple’s haven’t been measured.</p>
+<p><strong>Your BLAS changes the answer.</strong> R for macOS and
+Windows comes with a slower reference BLAS. Against timings that appear
+to use it, from July 2026, MLX was about 56 times faster for the same
+dense product, 13 times for an SVD and 7 times for a Cholesky
+factorization. Switching R to a fast BLAS gets you most of that without
+a GPU. On a Mac, <code>amatrix</code> already uses Accelerate for large
+dense products, but not for factorizations. To see which BLAS you have,
+run <code>extSoftVersion()[["BLAS"]]</code>.</p>
+</div>
+<div class="section level2">
+<h2 id="how-does-amatrix-choose-between-the-cpu-and-the-gpu">How does amatrix choose between the CPU and the GPU?<a class="anchor" aria-label="anchor" href="#how-does-amatrix-choose-between-the-cpu-and-the-gpu"></a>
+</h2>
+<p>Work in double precision always runs on the CPU. When single
+precision is allowed, <code>amatrix</code> uses these rules by
+default:</p>
+<ul>
+<li>
+<strong>Under 32,768 values:</strong> the CPU.</li>
+<li>
+<strong>Elementwise arithmetic, <code><a href="https://rdrr.io/r/base/colSums.html" class="external-link">rowSums()</a></code> and
+<code><a href="https://rdrr.io/r/base/colSums.html" class="external-link">colSums()</a></code>:</strong> the CPU, unless the data is already on
+the GPU.</li>
+<li>
+<strong>Dense products, with a fast BLAS:</strong> the GPU from
+about one million values in the left matrix on MLX, and two million on
+other GPUs. The calculation also has to be large enough to pay for
+copying the data.</li>
+<li>
+<strong><code><a href="https://rdrr.io/r/base/chol.html" class="external-link">chol()</a></code> and <code><a href="../reference/svd-methods.html">svd()</a></code>, with a fast
+BLAS:</strong> the CPU.</li>
+<li>
+<strong><code><a href="https://rdrr.io/r/base/solve.html" class="external-link">solve()</a></code>, with a fast BLAS:</strong> the CPU,
+unless there are a great many right-hand sides.</li>
+<li>
+<strong>Other operations,</strong> including <code><a href="../reference/am_rsvd.html">am_rsvd()</a></code>,
+<code><a href="../reference/am_covariance.html">am_covariance()</a></code>, <code><a href="../reference/am_eigh.html">am_eigh()</a></code> and QR: MLX from
+32,768 values. That can be too early. At 4096 × 128,
+<code><a href="../reference/am_rsvd.html">am_rsvd()</a></code> was slower with MLX than without it, so time it
+on your own data.</li>
+<li>
+<strong>Data that is already on the GPU:</strong> stays there if the
+GPU package supports the operation.</li>
+</ul>
+<p>“A fast BLAS” includes Accelerate, OpenBLAS and MKL. On a Mac it also
+covers dense products when R uses its reference BLAS. To switch most of
+these size rules off, set
+<code>options(amatrix.uncalibrated_min_elements = 0)</code>. The GPU
+packages still have some minimum sizes of their own.</p>
+<p>To see the choice for your own matrix, ask for the plan. Use
+<code>mode = "fast"</code>, because a matrix in double precision always
+gets the CPU:</p>
+<div class="sourceCode" id="cb3"><pre class="downlit sourceCode r">
+<code class="sourceCode R"><span><span class="kw"><a href="https://rdrr.io/r/base/library.html" class="external-link">library</a></span><span class="op">(</span><span class="va"><a href="https://bbuchsbaum.github.io/amatrix/">amatrix</a></span><span class="op">)</span></span>
+<span><span class="va">x</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/adgeMatrix.html">adgeMatrix</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/matrix.html" class="external-link">matrix</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/stats/Normal.html" class="external-link">rnorm</a></span><span class="op">(</span><span class="fl">2048</span><span class="op">^</span><span class="fl">2</span><span class="op">)</span>, <span class="fl">2048</span><span class="op">)</span>, mode <span class="op">=</span> <span class="st">"fast"</span><span class="op">)</span></span>
+<span></span>
+<span><span class="fu"><a href="../reference/amatrix_backend_plan.html">amatrix_backend_plan</a></span><span class="op">(</span><span class="va">x</span>, <span class="st">"crossprod"</span><span class="op">)</span><span class="op">$</span><span class="va">chosen</span></span>
+<span><span class="fu"><a href="../reference/amatrix_explain.html">amatrix_explain</a></span><span class="op">(</span><span class="va">x</span>, <span class="st">"crossprod"</span><span class="op">)</span></span></code></pre></div>
+<p>That is only a plan. <code><a href="../reference/amatrix_trace.html">amatrix_trace()</a></code> runs the code and
+shows what happened:</p>
+<div class="sourceCode" id="cb4"><pre class="downlit sourceCode r">
+<code class="sourceCode R"><span><span class="fu"><a href="../reference/amatrix_trace.html">amatrix_trace</a></span><span class="op">(</span><span class="fu"><a href="../reference/matrix-exports.html">crossprod</a></span><span class="op">(</span><span class="va">x</span><span class="op">)</span><span class="op">)</span><span class="op">$</span><span class="va">events</span></span></code></pre></div>
+<div class="section level3">
+<h3 id="keep-results-on-the-gpu">Keep results on the GPU<a class="anchor" aria-label="anchor" href="#keep-results-on-the-gpu"></a>
+</h3>
+<p>With MLX and Metal, a result stays on the GPU until R needs its
+values. In a chain of operations, only the final result has to come
+back:</p>
+<div class="sourceCode" id="cb5"><pre class="downlit sourceCode r">
+<code class="sourceCode R"><span><span class="va">b</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/adgeMatrix.html">adgeMatrix</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/matrix.html" class="external-link">matrix</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/stats/Normal.html" class="external-link">rnorm</a></span><span class="op">(</span><span class="fl">2048</span><span class="op">^</span><span class="fl">2</span><span class="op">)</span>, <span class="fl">2048</span><span class="op">)</span>, mode <span class="op">=</span> <span class="st">"fast"</span><span class="op">)</span></span>
+<span></span>
+<span><span class="va">z</span> <span class="op">&lt;-</span> <span class="va">x</span> <span class="op"><a href="https://rdrr.io/r/base/matmult.html" class="external-link">%*%</a></span> <span class="va">b</span>                          <span class="co"># not copied back</span></span>
+<span><span class="va">w</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/matrix-exports.html">crossprod</a></span><span class="op">(</span><span class="va">z</span><span class="op">)</span>                     <span class="co"># uses z where it is</span></span>
+<span><span class="va">result</span> <span class="op">&lt;-</span> <span class="fu"><a href="https://rdrr.io/r/base/matrix.html" class="external-link">as.matrix</a></span><span class="op">(</span><span class="va">w</span><span class="op">)</span>                <span class="co"># one copy, here</span></span></code></pre></div>
+<p>Reading the values, editing the data or changing the shape ends the
+reuse. Set <code>options(amatrix.defer_host = FALSE)</code> to copy
+every result back at once.</p>
+</div>
+<div class="section level3">
+<h3 id="should-i-calibrate">Should I calibrate?<a class="anchor" aria-label="anchor" href="#should-i-calibrate"></a>
+</h3>
+<p>Usually not, although <code><a href="../reference/amatrix_explain.html">amatrix_explain()</a></code> suggests it.
+<code><a href="../reference/amatrix_calibrate.html">amatrix_calibrate()</a></code> times the GPU on your computer and
+replaces the size rules above for the operations it measured. It also
+removes them for the operations it didn’t measure, so elementwise
+arithmetic can start using the GPU. Its default test matrices stop at
+1024 × 512, which is below the size where a GPU usually starts to win,
+and its timer is too coarse for the fastest operations. On the M3 Max,
+running it with its default settings turned the GPU off for
+<code>%*%</code> at every size, including large products that it speeds
+up.</p>
+<p>If you have tried it and large products stay on the CPU, check
+<code>amatrix_calibration_info()$thresholds</code>. <code>Inf</code>
+means “never use the GPU”. A calibration lasts for the session unless
+you set <code>persist = TRUE</code>. To remove a saved one, delete
+<code>calibration.rds</code> from the folder that
+<code>tools::R_user_dir("amatrix", "cache")</code> gives, then restart
+R.</p>
+</div>
 </div>
 <div class="section level2">
 <h2 id="which-cpu-settings-can-i-change">Which CPU settings can I change?<a class="anchor" aria-label="anchor" href="#which-cpu-settings-can-i-change"></a>
@@ -605,93 +362,44 @@ reuse. <code>amatrix_memory_stats()$cpu_workspace</code> shows how much,
 </ul>
 </div>
 <div class="section level2">
-<h2 id="when-the-cpu-wins-and-you-should-let-it">When the CPU wins (and you should let it)<a class="anchor" aria-label="anchor" href="#when-the-cpu-wins-and-you-should-let-it"></a>
+<h2 id="how-do-i-measure-my-own-code">How do I measure my own code?<a class="anchor" aria-label="anchor" href="#how-do-i-measure-my-own-code"></a>
 </h2>
-<ul>
-<li>
-<strong>1×1, 1×n, n×1 matrices.</strong> Always CPU. Degenerate
-shapes never route to a GPU backend; the package’s adversarial-input
-test suite pins this behavior.</li>
-<li>
-<strong>Element-wise ops on tiny matrices.</strong> The dispatch
-overhead exceeds the compute cost.</li>
-<li>
-<strong>Ops that allocate more than they compute.</strong> If the
-GPU spends more time copying bytes than running flops, the CPU
-wins.</li>
-<li>
-<strong>Backends you don’t have.</strong> Optional backends
-(<code>amatrix.mlx</code>, <code>amatrix.arrayfire</code>,
-<code>amatrix.opencl</code>, <code>amatrix.metal</code>) are separate
-packages; if they’re not installed, the dispatcher routes to CPU. The
-health probe in <code><a href="../reference/amatrix_backend_status.html">amatrix_backend_status()</a></code> tells you what’s
-registered and which backends passed the canary check.</li>
-</ul>
-</div>
-<div class="section level2">
-<h2 id="ask-the-dispatcher">Ask the dispatcher<a class="anchor" aria-label="anchor" href="#ask-the-dispatcher"></a>
-</h2>
-<p>If you’re debugging a performance surprise, don’t guess — ask the
-planner what it did:</p>
-<div class="sourceCode" id="cb8"><pre class="downlit sourceCode r">
-<code class="sourceCode R"><span><span class="va">x</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/adgeMatrix.html">adgeMatrix</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/matrix.html" class="external-link">matrix</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/stats/Normal.html" class="external-link">rnorm</a></span><span class="op">(</span><span class="fl">1e6</span><span class="op">)</span>, <span class="fl">1000</span>, <span class="fl">1000</span><span class="op">)</span><span class="op">)</span></span>
-<span><span class="fu"><a href="../reference/amatrix_backend_plan.html">amatrix_backend_plan</a></span><span class="op">(</span><span class="va">x</span>, <span class="st">"matmul"</span>, y <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/diag.html" class="external-link">diag</a></span><span class="op">(</span><span class="fl">1000</span><span class="op">)</span><span class="op">)</span></span></code></pre></div>
-<p>The plan shows which backends were considered, which were rejected
-and why, and which one was chosen. The human-readable equivalent:</p>
-<div class="sourceCode" id="cb9"><pre class="downlit sourceCode r">
-<code class="sourceCode R"><span><span class="fu"><a href="../reference/amatrix_explain.html">amatrix_explain</a></span><span class="op">(</span><span class="va">x</span>, <span class="st">"matmul"</span>, y <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/diag.html" class="external-link">diag</a></span><span class="op">(</span><span class="fl">1000</span><span class="op">)</span><span class="op">)</span></span></code></pre></div>
-</div>
-<div class="section level2">
-<h2 id="residency-and-fallback-telemetry">Residency and fallback telemetry<a class="anchor" aria-label="anchor" href="#residency-and-fallback-telemetry"></a>
-</h2>
-<p>Two other surfaces help you understand runtime behavior:</p>
-<ul>
-<li><p><code><a href="../reference/amatrix_backend_status.html">amatrix_backend_status()</a></code> reports per-backend
-<code>health</code> (<code>unprobed</code> / <code>healthy</code> /
-<code>unhealthy:&lt;reason&gt;</code>), precision modes, feature flags,
-and capabilities. A backend that crashes during a health probe is marked
-<code>unhealthy</code> and never routed to again this session.</p></li>
-<li><p><code><a href="../reference/amatrix_fallback_log.html">amatrix_fallback_log()</a></code> records every time dispatch
-was forced to fall back from a GPU backend to CPU. After a clean
-conformance run it should be empty. If it isn’t, something claimed
-support for an op it couldn’t actually execute.</p></li>
-</ul>
-<div class="sourceCode" id="cb10"><pre class="downlit sourceCode r">
-<code class="sourceCode R"><span><span class="fu"><a href="../reference/amatrix_backend_status.html">amatrix_backend_status</a></span><span class="op">(</span><span class="op">)</span></span>
-<span><span class="fu"><a href="../reference/amatrix_fallback_log.html">amatrix_fallback_log</a></span><span class="op">(</span><span class="op">)</span></span></code></pre></div>
-</div>
-<div class="section level2">
-<h2 id="regenerating-the-baseline">Regenerating the baseline<a class="anchor" aria-label="anchor" href="#regenerating-the-baseline"></a>
-</h2>
-<p>The baseline you compare against is machine-local. For day-to-day
-inspection you rarely touch the raw data —
-<code><a href="../reference/amatrix_benchmark_report.html">amatrix_benchmark_report()</a></code> reads and summarizes it for you.
-To <em>measure</em> a fresh baseline (a first run, or after a hardware
-change), use the benchmark harness that ships in the package repository,
-<a href="https://github.com/bbuchsbaum/amatrix/blob/main/tools/benchmark-regression.R" class="external-link"><code>tools/benchmark-regression.R</code></a>:</p>
-<div class="sourceCode" id="cb11"><pre class="downlit sourceCode r">
-<code class="sourceCode R"><span><span class="co"># First run or after a hardware change (writes a new baseline):</span></span>
-<span><span class="co"># Rscript tools/benchmark-regression.R --update</span></span>
+<p>Time the whole calculation, and read the result inside the timing.
+Otherwise you can miss the cost of copying it back from the GPU. Run it
+once first, because the first GPU call also starts the GPU.</p>
+<div class="sourceCode" id="cb6"><pre class="downlit sourceCode r">
+<code class="sourceCode R"><span><span class="va">m</span> <span class="op">&lt;-</span> <span class="fu"><a href="https://rdrr.io/r/base/matrix.html" class="external-link">matrix</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/stats/Normal.html" class="external-link">rnorm</a></span><span class="op">(</span><span class="fl">4096</span> <span class="op">*</span> <span class="fl">2048</span><span class="op">)</span>, <span class="fl">4096</span><span class="op">)</span></span>
+<span><span class="va">M</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/matrix-exports.html">Matrix</a></span><span class="op">(</span><span class="va">m</span>, sparse <span class="op">=</span> <span class="cn">FALSE</span><span class="op">)</span></span>
 <span></span>
-<span><span class="co"># Subsequent runs — compare to the saved baseline:</span></span>
-<span><span class="co"># Rscript tools/benchmark-regression.R</span></span></code></pre></div>
-<p>Regression against the baseline is informational on your laptop; the
-authoritative gate runs in the nightly workflow on a reference
-machine.</p>
+<span><span class="va">on_gpu</span> <span class="op">&lt;-</span> <span class="kw">function</span><span class="op">(</span><span class="op">)</span> <span class="op">{</span></span>
+<span>  <span class="fu"><a href="https://rdrr.io/r/base/matrix.html" class="external-link">as.matrix</a></span><span class="op">(</span><span class="fu"><a href="../reference/with_amatrix.html">with_amatrix</a></span><span class="op">(</span>keep_classes <span class="op">=</span> <span class="cn">TRUE</span>, precision <span class="op">=</span> <span class="st">"fast"</span>,</span>
+<span>                         code <span class="op">=</span> <span class="fu"><a href="../reference/matrix-exports.html">crossprod</a></span><span class="op">(</span><span class="va">M</span><span class="op">)</span><span class="op">)</span><span class="op">)</span></span>
+<span><span class="op">}</span></span>
+<span><span class="va">first</span> <span class="op">&lt;-</span> <span class="fu">on_gpu</span><span class="op">(</span><span class="op">)</span></span>
+<span><span class="fu"><a href="https://rdrr.io/r/base/system.time.html" class="external-link">system.time</a></span><span class="op">(</span><span class="kw">for</span> <span class="op">(</span><span class="va">i</span> <span class="kw">in</span> <span class="fl">1</span><span class="op">:</span><span class="fl">20</span><span class="op">)</span> <span class="fu">on_gpu</span><span class="op">(</span><span class="op">)</span><span class="op">)</span></span>
+<span><span class="fu"><a href="https://rdrr.io/r/base/system.time.html" class="external-link">system.time</a></span><span class="op">(</span><span class="kw">for</span> <span class="op">(</span><span class="va">i</span> <span class="kw">in</span> <span class="fl">1</span><span class="op">:</span><span class="fl">20</span><span class="op">)</span> <span class="fu"><a href="https://rdrr.io/r/base/matrix.html" class="external-link">as.matrix</a></span><span class="op">(</span><span class="fu">Matrix</span><span class="fu">::</span><span class="fu"><a href="https://rdrr.io/pkg/Matrix/man/matmult-methods.html" class="external-link">crossprod</a></span><span class="op">(</span><span class="va">M</span><span class="op">)</span><span class="op">)</span><span class="op">)</span></span></code></pre></div>
+<p>To follow the speed of <code>amatrix</code> itself over time, use the
+benchmark in a source checkout. It saves a baseline and reports anything
+that gets more than 20% slower:</p>
+<div class="sourceCode" id="cb7"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="cb7-1"><a href="#cb7-1" tabindex="-1"></a><span class="ex">Rscript</span> tools/benchmark-regression.R <span class="at">--update</span>   <span class="co"># save a baseline</span></span>
+<span id="cb7-2"><a href="#cb7-2" tabindex="-1"></a><span class="ex">Rscript</span> tools/benchmark-regression.R            <span class="co"># compare with it</span></span></code></pre></div>
+<p>From the same folder, <code><a href="../reference/amatrix_benchmark_report.html">amatrix_benchmark_report()</a></code>
+summarizes that baseline.</p>
 </div>
 <div class="section level2">
-<h2 id="honest-defaults">Honest defaults<a class="anchor" aria-label="anchor" href="#honest-defaults"></a>
+<h2 id="where-next">Where next?<a class="anchor" aria-label="anchor" href="#where-next"></a>
 </h2>
-<p>amatrix ships with calibrated-conservative defaults: when no
-calibration exists, the dispatcher routes small workloads to CPU even if
-a GPU is available. This matches the Track 4 Speed Contract’s “never
-silently worse than CPU” rule. Once you’ve calibrated, the thresholds
-sharpen and the GPU gets its fair share of the work.</p>
-<p>The bottom line: <strong>you do not need to guess where amatrix is
-routing.</strong> Between <code><a href="../reference/amatrix_backend_plan.html">amatrix_backend_plan()</a></code>,
-<code><a href="../reference/amatrix_benchmark_report.html">amatrix_benchmark_report()</a></code>, and
-<code><a href="../reference/amatrix_fallback_log.html">amatrix_fallback_log()</a></code>, the runtime state is always
-introspectable.</p>
+<ul>
+<li>
+<code><a href="../articles/matrix-code.html">vignette("matrix-code", package = "amatrix")</a></code>: speed up
+existing Matrix code</li>
+<li>
+<code><a href="../articles/gpu.html">vignette("gpu", package = "amatrix")</a></code>: turn on a GPU and
+check that it’s used</li>
+<li>
+<code><a href="../reference/amatrix_explain.html">?amatrix_explain</a></code> and <code><a href="../reference/amatrix_trace.html">?amatrix_trace</a></code>: where
+an operation would run, and where it did</li>
+</ul>
 </div>
   </main><aside class="col-md-3"><nav id="toc" aria-label="Table of contents"><h2>On this page</h2>
     </nav></aside>

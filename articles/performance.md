@@ -1,224 +1,23 @@
 # When is amatrix fast?
 
-amatrix exists because some linear-algebra workloads are dramatically
-faster on a GPU than on a CPU. It also exists because **most workloads
-are not**. This vignette is about telling those two apart on your
-machine.
+`amatrix` helps in two separate ways. On the CPU, its own routines are
+faster than Matrix’s for many operations, mostly on small and medium
+matrices. On a GPU, it can speed up the largest products and a few other
+operations. This article shows where each one helps, where neither does,
+and how to check your own code.
 
-The short version: **a GPU helps when you’re amortizing upload cost over
-a large amount of compute, and when the compute is GPU-shaped (dense
-matmul, big factorizations, iterative solvers).** For everything else —
-small matrices, per-row operations, low arithmetic intensity,
-unpredictable shapes — the CPU is either faster or not worth the routing
-complexity.
+The short version:
 
-amatrix tries very hard to route to the CPU when the GPU wouldn’t win.
-If you’re ever unsure whether a given call is routing where you want,
-the dispatcher is introspectable: ask it.
-
-## The speed contract
-
-amatrix makes two promises about performance:
-
-1.  **Never worse than CPU by more than 10% on a calibrated op.** When
-    calibration data says a backend is slower than the CPU for a given
-    (op, size) cell, the dispatcher routes to the CPU instead. You don’t
-    need to guess — you can check.
-
-2.  **Regressions are stop-ship.** The nightly benchmark gate fails when
-    any op slows down by more than 20% against the recorded baseline on
-    the reference machine, so a performance regression blocks a release
-    the same way a correctness failure does.
-
-Neither promise is magic — both require a baseline and a calibration on
-your hardware. Running them is a one-time step per machine.
-
-## Calibrate once per machine
-
-Performance is machine-specific. A baseline from a MacBook M3 is not
-comparable to one from a Linux GPU box, and the crossover point where a
-GPU starts beating a CPU depends on the CPU/GPU you happen to own. The
-first time you use amatrix on a machine — or any time the hardware
-changes — run:
-
-``` r
-
-library(amatrix)
-
-# Calibrate the currently-registered non-CPU backends and keep the result
-# for future sessions.
-amatrix_calibrate(persist = TRUE)
-```
-
-This measures every calibration op on every registered backend at a set
-of canonical sizes and derives the minimum workload size at which each
-backend beats the CPU. With `persist = TRUE` the result is saved to the
-user cache directory; by default it is kept for the current session only
-and nothing is written to disk. The cache is tagged with a `sys_hash`
-covering your OS, machine, and R version; if you move the cache to a
-different machine, amatrix detects the mismatch and refuses to use the
-stale data.
-
-Inspect the current calibration at any time:
-
-``` r
-
-info <- amatrix_calibration_info()
-str(info$thresholds, max.level = 2)
-```
-
-## Read the benchmark report
-
-[`amatrix_benchmark_report()`](https://bbuchsbaum.github.io/amatrix/reference/amatrix_benchmark_report.md)
-surfaces the cold-vs-warm timings from the machine-local baseline plus
-the calibrated thresholds in one call:
-
-``` r
-
-rep <- amatrix_benchmark_report()
-
-# Cold vs warm per op × backend, with warm/cold ratio.
-head(rep$baseline)
-#>            op     size     backend  cold_ms    warm_ms  warm_vs_cold_ratio  speedup_vs_cpu
-#> 1  covariance  1024x128  cpu       11.19      11.24     1.00                1
-#> 2  matmul      1024x128  cpu        5.17       5.17     1.00                1
-#> ...
-#> 10 many_lm     1024x128  cpu       10.90       1.13     9.67                1
-
-# Calibrated thresholds: for each (backend, op) pair, the minimum workload
-# where the backend beats CPU.
-head(rep$calibration)
-```
-
-`warm_vs_cold_ratio` is the signal you care about most:
-
-- **≈ 1.0** means the op has no warm-up overhead. First call and tenth
-  call cost the same.
-- **\> 2.0** means there’s a significant cold-start cost — typically the
-  first upload of the matrix to the backend, or the first call pulling
-  in a JIT-compiled kernel. The warm runs are fast; the cold run is not.
-- For ops like `am_many_lm`, the ratio is close to 10× because the cache
-  stores the QR factorization on the first call and reuses it on
-  subsequent calls.
-
-## When the GPU wins
-
-The honest answer depends first on **which BLAS your R is linked to**.
-The recorded history in the source repository
-(`tools/benchmark-history.csv`, one Apple Silicon machine) contains two
-regimes. Between 2 July and 24 July 2026 the CPU timings on that machine
-became roughly 100 times faster while the MLX timings barely moved,
-which is the signature of R being switched from its reference BLAS to an
-optimized one. The history did not record the BLAS at the time, so this
-is an inference; the harness now records it, and a run on 12 November
-2026 confirmed the machine is linked to Accelerate (`libBLAS.dylib`)
-with timings matching the later regime.
-
-| 4096 x 1024, warm | CPU before | CPU after | MLX | MLX vs before | MLX vs after |
-|----|---:|---:|---:|---:|---:|
-| `matmul` | 1230 ms | 21.5 ms | 14 to 22 ms | about 56x | 1.5x |
-| `crossprod` | 2360 ms | 12.7 ms | 6 to 9 ms | about 260x | 2.0x |
-| `chol` | 164 ms | 6.0 ms | 21 to 24 ms | about 7x | 0.3x |
-| `svd` | 9040 ms | 364 ms | 690 to 710 ms | about 13x | 0.5x |
-
-So:
-
-- **Against R’s reference BLAS** (the default for the CRAN builds of R
-  on macOS and Windows), an accelerator backend is one to two orders of
-  magnitude faster for dense products and several times faster for
-  factorizations. On a Mac, `amatrix` now calls Accelerate for large
-  products even then, so use the next point for those.
-- **Against an optimized BLAS** (Accelerate, OpenBLAS, MKL), the gain
-  for a single dense product is modest and dense factorizations are
-  slower. Switching BLAS gets most of the same benefit for these
-  operations.
-
-Check yours with `extSoftVersion()[["BLAS"]]` and
-[`La_library()`](https://rdrr.io/r/base/La_library.html).
-
-The fuller table below is the 24 July snapshot, i.e. the optimized-BLAS
-regime: warm speed-up over the CPU backend, bold at 1.2x or more.
-
-| Operation             | Size        | CPU (ms) |       MLX |    OpenCL |
-|-----------------------|-------------|---------:|----------:|----------:|
-| `block_lanczos`       | 1024 x 128  |     27.5 |  **1.6x** |  **1.3x** |
-| `block_lanczos`       | 4096 x 128  |      107 |  **2.3x** |  **2.7x** |
-| `chol`                | 1024 x 128  |     1.06 |      1.0x |      0.8x |
-| `chol`                | 4096 x 1024 |     6.02 |      0.3x |      0.1x |
-| `covariance`          | 1024 x 128  |     3.19 |  **1.5x** |      0.8x |
-| `covariance`          | 4096 x 1024 |     49.4 |  **2.1x** |      1.1x |
-| `crossprod`           | 1024 x 128  |    0.937 |      0.5x |      0.3x |
-| `crossprod`           | 4096 x 1024 |     12.7 |  **2.0x** |      0.8x |
-| `dist`                | 1024 x 128  |     3.55 |      0.8x |      0.5x |
-| `dist`                | 4096 x 1024 |     6.23 |      0.8x |      0.7x |
-| `eigen_sym`           | 1024 x 128  |     1.56 |      1.2x |      1.0x |
-| `eigen_sym`           | 4096 x 1024 |      127 |  **1.9x** |      1.0x |
-| `many_lm`             | 1024 x 128  |     1.28 |      0.7x |      1.0x |
-| `many_lm`             | 4096 x 1024 |     17.5 |  **1.5x** |      1.0x |
-| `matmul`              | 1024 x 128  |    0.997 |      0.5x |      0.3x |
-| `matmul`              | 4096 x 1024 |     21.5 |  **1.5x** |      1.0x |
-| `rsvd`                | 1024 x 128  |     2.62 |      0.2x |      0.3x |
-| `rsvd`                | 4096 x 1024 |     19.1 |      0.5x |      0.7x |
-| `sinkhorn`            | 1024 x 128  |       46 |  **1.5x** |  **4.8x** |
-| `sinkhorn`            | 4096 x 1024 |     1090 | **13.2x** | **21.1x** |
-| `solve_rhs`           | 1024 x 128  |     1.46 |  **1.3x** |      0.6x |
-| `solve_rhs`           | 4096 x 1024 |     12.1 |      0.9x |      0.3x |
-| `svd`                 | 1024 x 128  |     7.38 |      0.4x |      1.0x |
-| `svd`                 | 4096 x 1024 |      364 |      0.5x |      1.0x |
-| `svd_factor_subspace` | 1024 x 128  |     15.6 |      1.0x |      0.9x |
-| `svd_factor_subspace` | 4096 x 128  |     51.1 |  **1.8x** |  **1.6x** |
-
-What survives a fast CPU BLAS:
-
-- **Iterative, resident workloads.** Sinkhorn scaling reaches 13x (MLX)
-  and 21x (OpenCL) at the largest size, and block Lanczos and the
-  subspace SVD gain 2x to 3x. These keep their data on the device across
-  many kernel launches.
-- **The largest dense products**, at 1.5x to 2x on MLX.
-
-What does not: dense factorizations, and anything small. Below about
-1024 x 128 nearly every operation is slower on a backend.
-
-When no calibration has been run, amatrix therefore keeps two kinds of
-cold work on the CPU for the accelerator backends: matrices with fewer
-than 32768 elements, and element-wise operations and row/column
-reductions on data that is not already on a device (they are
-memory-bound, so a round trip cannot win). When R is linked to an
-optimized BLAS the rule is stricter, following the table above. Cold
-products need at least about one million elements on MLX and two million
-on other backends. Cold solves on MLX depend mainly on the number of
-right-hand sides. Cold `chol` and `svd` stay on the CPU. Data that is
-already resident stays on the device. Run
-[`amatrix_calibrate()`](https://bbuchsbaum.github.io/amatrix/reference/amatrix_calibrate.md)
-to replace this rule with thresholds measured on your machine, or set
-`options(amatrix.uncalibrated_min_elements = 0)` to switch it off.
-
-``` r
-
-# Thresholds used for routing on this machine
-amatrix_calibrate()
-amatrix_calibration_info()$thresholds
-
-# The full table, from a source checkout
-# Rscript tools/benchmark-regression.R --update
-```
-
-### Keeping results on the device
-
-With MLX and Metal, a result stays on the device until R needs its
-values. In a chain of operations, only the final result has to come
-back.
-
-``` r
-
-Z <- X %*% B                          # no download
-W <- crossprod(Z)                     # no upload, no download
-as.matrix(W)                          # one download, here
-```
-
-Reading the values, editing the data or changing the shape ends the
-reuse. Set `options(amatrix.defer_host = FALSE)` to copy every result
-back at once.
+- **Put existing Matrix code in a
+  `with_amatrix(keep_classes = TRUE, ...)` block.** It was faster than
+  Matrix for all 14 operations we timed, at sizes up to 512, on the CPU
+  alone.
+- **Consider a GPU for dense matrices with a few million values or
+  more,** or for Sinkhorn scaling. See
+  [`vignette("gpu", package = "amatrix")`](https://bbuchsbaum.github.io/amatrix/articles/gpu.md)
+  for how to turn it on.
+- **Don’t expect a GPU to help** with small matrices, or with a single
+  Cholesky factorization, SVD or solve when R uses a fast BLAS.
 
 ## How does amatrix compare with Matrix on the CPU?
 
@@ -280,6 +79,143 @@ Apple Silicon, start the script like this:
 Rscript -e 'source("tools/benchmark-matrix-core.R")' --paired --tiny --keep-classes --auto > run.csv
 ```
 
+## When is a GPU faster?
+
+It depends mostly on size, on the operation, and on how fast your CPU
+is. The table compares a GPU, using MLX, with `amatrix` on the CPU. It
+was measured on an Apple M3 Max with R set to use Accelerate, and shows
+the range over five benchmark runs on 29 and 30 December 2026. A value
+above 1 means that the GPU was faster. The times include copying the
+data to the GPU. For `%*%` and
+[`crossprod()`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md),
+they also include copying the result back.
+
+| Operation | Size | GPU speed relative to the CPU |
+|:---|:---|---:|
+| [`am_sinkhorn()`](https://bbuchsbaum.github.io/amatrix/reference/am_sinkhorn.md), 25 steps | 2048 × 2048 | 12.1 to 13.0× |
+| [`am_covariance()`](https://bbuchsbaum.github.io/amatrix/reference/am_covariance.md) | 4096 × 1024 | 3.1 to 3.6× |
+| `%*%` | 4096 × 1024 by 1024 × 1024 | 2.1 to 2.7× |
+| [`crossprod()`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md) | 4096 × 1024 | 1.4 to 2.6× |
+| [`am_rsvd()`](https://bbuchsbaum.github.io/amatrix/reference/am_rsvd.md) | 4096 × 1024 | 1.0 to 1.3× |
+| [`am_block_lanczos()`](https://bbuchsbaum.github.io/amatrix/reference/am_block_lanczos.md) | 4096 × 128 | 0.5 to 1.4× |
+
+MLX computes some operations on the CPU, with its own library. In the
+same runs,
+[`am_eigh()`](https://bbuchsbaum.github.io/amatrix/reference/am_eigh.md)
+on a 1024 × 1024 matrix was about twice as fast that way.
+[`chol()`](https://rdrr.io/r/base/chol.html) and
+[`svd()`](https://bbuchsbaum.github.io/amatrix/reference/svd-methods.md)
+stayed in `amatrix`’s own CPU code.
+
+These runs are in
+[`tools/benchmark-history.csv`](https://github.com/bbuchsbaum/amatrix/blob/main/tools/benchmark-history.csv).
+GPUs other than Apple’s haven’t been measured.
+
+**Your BLAS changes the answer.** R for macOS and Windows comes with a
+slower reference BLAS. Against timings that appear to use it, from July
+2026, MLX was about 56 times faster for the same dense product, 13 times
+for an SVD and 7 times for a Cholesky factorization. Switching R to a
+fast BLAS gets you most of that without a GPU. On a Mac, `amatrix`
+already uses Accelerate for large dense products, but not for
+factorizations. To see which BLAS you have, run
+`extSoftVersion()[["BLAS"]]`.
+
+## How does amatrix choose between the CPU and the GPU?
+
+Work in double precision always runs on the CPU. When single precision
+is allowed, `amatrix` uses these rules by default:
+
+- **Under 32,768 values:** the CPU.
+- **Elementwise arithmetic,
+  [`rowSums()`](https://rdrr.io/r/base/colSums.html) and
+  [`colSums()`](https://rdrr.io/r/base/colSums.html):** the CPU, unless
+  the data is already on the GPU.
+- **Dense products, with a fast BLAS:** the GPU from about one million
+  values in the left matrix on MLX, and two million on other GPUs. The
+  calculation also has to be large enough to pay for copying the data.
+- **[`chol()`](https://rdrr.io/r/base/chol.html) and
+  [`svd()`](https://bbuchsbaum.github.io/amatrix/reference/svd-methods.md),
+  with a fast BLAS:** the CPU.
+- **[`solve()`](https://rdrr.io/r/base/solve.html), with a fast BLAS:**
+  the CPU, unless there are a great many right-hand sides.
+- **Other operations,** including
+  [`am_rsvd()`](https://bbuchsbaum.github.io/amatrix/reference/am_rsvd.md),
+  [`am_covariance()`](https://bbuchsbaum.github.io/amatrix/reference/am_covariance.md),
+  [`am_eigh()`](https://bbuchsbaum.github.io/amatrix/reference/am_eigh.md)
+  and QR: MLX from 32,768 values. That can be too early. At 4096 × 128,
+  [`am_rsvd()`](https://bbuchsbaum.github.io/amatrix/reference/am_rsvd.md)
+  was slower with MLX than without it, so time it on your own data.
+- **Data that is already on the GPU:** stays there if the GPU package
+  supports the operation.
+
+“A fast BLAS” includes Accelerate, OpenBLAS and MKL. On a Mac it also
+covers dense products when R uses its reference BLAS. To switch most of
+these size rules off, set
+`options(amatrix.uncalibrated_min_elements = 0)`. The GPU packages still
+have some minimum sizes of their own.
+
+To see the choice for your own matrix, ask for the plan. Use
+`mode = "fast"`, because a matrix in double precision always gets the
+CPU:
+
+``` r
+
+library(amatrix)
+x <- adgeMatrix(matrix(rnorm(2048^2), 2048), mode = "fast")
+
+amatrix_backend_plan(x, "crossprod")$chosen
+amatrix_explain(x, "crossprod")
+```
+
+That is only a plan.
+[`amatrix_trace()`](https://bbuchsbaum.github.io/amatrix/reference/amatrix_trace.md)
+runs the code and shows what happened:
+
+``` r
+
+amatrix_trace(crossprod(x))$events
+```
+
+### Keep results on the GPU
+
+With MLX and Metal, a result stays on the GPU until R needs its values.
+In a chain of operations, only the final result has to come back:
+
+``` r
+
+b <- adgeMatrix(matrix(rnorm(2048^2), 2048), mode = "fast")
+
+z <- x %*% b                          # not copied back
+w <- crossprod(z)                     # uses z where it is
+result <- as.matrix(w)                # one copy, here
+```
+
+Reading the values, editing the data or changing the shape ends the
+reuse. Set `options(amatrix.defer_host = FALSE)` to copy every result
+back at once.
+
+### Should I calibrate?
+
+Usually not, although
+[`amatrix_explain()`](https://bbuchsbaum.github.io/amatrix/reference/amatrix_explain.md)
+suggests it.
+[`amatrix_calibrate()`](https://bbuchsbaum.github.io/amatrix/reference/amatrix_calibrate.md)
+times the GPU on your computer and replaces the size rules above for the
+operations it measured. It also removes them for the operations it
+didn’t measure, so elementwise arithmetic can start using the GPU. Its
+default test matrices stop at 1024 × 512, which is below the size where
+a GPU usually starts to win, and its timer is too coarse for the fastest
+operations. On the M3 Max, running it with its default settings turned
+the GPU off for `%*%` at every size, including large products that it
+speeds up.
+
+If you have tried it and large products stay on the CPU, check
+`amatrix_calibration_info()$thresholds`. `Inf` means “never use the
+GPU”. A calibration lasts for the session unless you set
+`persist = TRUE`. To remove a saved one, delete `calibration.rds` from
+the folder that `tools::R_user_dir("amatrix", "cache")` gives, then
+restart R.
+
 ## Which CPU settings can I change?
 
 - **BLAS.** `amatrix` uses the optimized BLAS linked to R when it
@@ -304,97 +240,46 @@ Rscript -e 'source("tools/benchmark-matrix-core.R")' --paired --tiny --keep-clas
   [`amatrix_gc()`](https://bbuchsbaum.github.io/amatrix/reference/amatrix_gc.md)
   releases it, and `options(amatrix.cpu_workspace_mb = 0)` turns it off.
 
-## When the CPU wins (and you should let it)
+## How do I measure my own code?
 
-- **1×1, 1×n, n×1 matrices.** Always CPU. Degenerate shapes never route
-  to a GPU backend; the package’s adversarial-input test suite pins this
-  behavior.
-- **Element-wise ops on tiny matrices.** The dispatch overhead exceeds
-  the compute cost.
-- **Ops that allocate more than they compute.** If the GPU spends more
-  time copying bytes than running flops, the CPU wins.
-- **Backends you don’t have.** Optional backends (`amatrix.mlx`,
-  `amatrix.arrayfire`, `amatrix.opencl`, `amatrix.metal`) are separate
-  packages; if they’re not installed, the dispatcher routes to CPU. The
-  health probe in
-  [`amatrix_backend_status()`](https://bbuchsbaum.github.io/amatrix/reference/amatrix_backend_status.md)
-  tells you what’s registered and which backends passed the canary
-  check.
-
-## Ask the dispatcher
-
-If you’re debugging a performance surprise, don’t guess — ask the
-planner what it did:
+Time the whole calculation, and read the result inside the timing.
+Otherwise you can miss the cost of copying it back from the GPU. Run it
+once first, because the first GPU call also starts the GPU.
 
 ``` r
 
-x <- adgeMatrix(matrix(rnorm(1e6), 1000, 1000))
-amatrix_backend_plan(x, "matmul", y = diag(1000))
+m <- matrix(rnorm(4096 * 2048), 4096)
+M <- Matrix(m, sparse = FALSE)
+
+on_gpu <- function() {
+  as.matrix(with_amatrix(keep_classes = TRUE, precision = "fast",
+                         code = crossprod(M)))
+}
+first <- on_gpu()
+system.time(for (i in 1:20) on_gpu())
+system.time(for (i in 1:20) as.matrix(Matrix::crossprod(M)))
 ```
 
-The plan shows which backends were considered, which were rejected and
-why, and which one was chosen. The human-readable equivalent:
+To follow the speed of `amatrix` itself over time, use the benchmark in
+a source checkout. It saves a baseline and reports anything that gets
+more than 20% slower:
 
-``` r
-
-amatrix_explain(x, "matmul", y = diag(1000))
+``` sh
+Rscript tools/benchmark-regression.R --update   # save a baseline
+Rscript tools/benchmark-regression.R            # compare with it
 ```
 
-## Residency and fallback telemetry
-
-Two other surfaces help you understand runtime behavior:
-
-- [`amatrix_backend_status()`](https://bbuchsbaum.github.io/amatrix/reference/amatrix_backend_status.md)
-  reports per-backend `health` (`unprobed` / `healthy` /
-  `unhealthy:<reason>`), precision modes, feature flags, and
-  capabilities. A backend that crashes during a health probe is marked
-  `unhealthy` and never routed to again this session.
-
-- [`amatrix_fallback_log()`](https://bbuchsbaum.github.io/amatrix/reference/amatrix_fallback_log.md)
-  records every time dispatch was forced to fall back from a GPU backend
-  to CPU. After a clean conformance run it should be empty. If it isn’t,
-  something claimed support for an op it couldn’t actually execute.
-
-``` r
-
-amatrix_backend_status()
-amatrix_fallback_log()
-```
-
-## Regenerating the baseline
-
-The baseline you compare against is machine-local. For day-to-day
-inspection you rarely touch the raw data —
+From the same folder,
 [`amatrix_benchmark_report()`](https://bbuchsbaum.github.io/amatrix/reference/amatrix_benchmark_report.md)
-reads and summarizes it for you. To *measure* a fresh baseline (a first
-run, or after a hardware change), use the benchmark harness that ships
-in the package repository,
-[`tools/benchmark-regression.R`](https://github.com/bbuchsbaum/amatrix/blob/main/tools/benchmark-regression.R):
+summarizes that baseline.
 
-``` r
+## Where next?
 
-# First run or after a hardware change (writes a new baseline):
-# Rscript tools/benchmark-regression.R --update
-
-# Subsequent runs — compare to the saved baseline:
-# Rscript tools/benchmark-regression.R
-```
-
-Regression against the baseline is informational on your laptop; the
-authoritative gate runs in the nightly workflow on a reference machine.
-
-## Honest defaults
-
-amatrix ships with calibrated-conservative defaults: when no calibration
-exists, the dispatcher routes small workloads to CPU even if a GPU is
-available. This matches the Track 4 Speed Contract’s “never silently
-worse than CPU” rule. Once you’ve calibrated, the thresholds sharpen and
-the GPU gets its fair share of the work.
-
-The bottom line: **you do not need to guess where amatrix is routing.**
-Between
-[`amatrix_backend_plan()`](https://bbuchsbaum.github.io/amatrix/reference/amatrix_backend_plan.md),
-[`amatrix_benchmark_report()`](https://bbuchsbaum.github.io/amatrix/reference/amatrix_benchmark_report.md),
-and
-[`amatrix_fallback_log()`](https://bbuchsbaum.github.io/amatrix/reference/amatrix_fallback_log.md),
-the runtime state is always introspectable.
+- [`vignette("matrix-code", package = "amatrix")`](https://bbuchsbaum.github.io/amatrix/articles/matrix-code.md):
+  speed up existing Matrix code
+- [`vignette("gpu", package = "amatrix")`](https://bbuchsbaum.github.io/amatrix/articles/gpu.md):
+  turn on a GPU and check that it’s used
+- [`?amatrix_explain`](https://bbuchsbaum.github.io/amatrix/reference/amatrix_explain.md)
+  and
+  [`?amatrix_trace`](https://bbuchsbaum.github.io/amatrix/reference/amatrix_trace.md):
+  where an operation would run, and where it did

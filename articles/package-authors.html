@@ -109,10 +109,11 @@ precision:</p>
 <span><span class="fu"><a href="../reference/matrix-exports.html">all.equal</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/numeric.html" class="external-link">as.numeric</a></span><span class="op">(</span><span class="va">beta_fast</span><span class="op">)</span>, <span class="va">beta_ref</span>, tolerance <span class="op">=</span> <span class="fl">1e-4</span><span class="op">)</span></span>
 <span><span class="co">#&gt; [1] TRUE</span></span></code></pre></div>
 <p><code>precision = "fast"</code> allows a GPU but does not promise
-one. <code>amatrix</code> uses the GPU only where it expects to save
-time. On an Apple M3 Max with MLX, this function ran entirely on the CPU
-for an 8,000 x 300 matrix. At 20,000 x 600, both products ran on the
-GPU. With no accelerator, everything runs on the CPU.</p>
+one. Products go to the GPU only where <code>amatrix</code> expects to
+save time. Your users also need a GPU package. On an Apple M3 Max with
+MLX, this function ran entirely on the CPU for an 8,000 x 300 matrix. At
+20,000 x 600, both products ran on the GPU. With no accelerator,
+everything runs on the CPU.</p>
 </div>
 <div class="section level2">
 <h2 id="which-functions-should-you-learn-first">Which functions should you learn first?<a class="anchor" aria-label="anchor" href="#which-functions-should-you-learn-first"></a>
@@ -189,6 +190,12 @@ these:</p>
 </tr>
 </tbody>
 </table>
+<p>Take care with <code><a href="../reference/am_block_lanczos.html">am_block_lanczos()</a></code>,
+<code><a href="../reference/am_irlba.html">am_irlba()</a></code> and <code><a href="../reference/am_sinkhorn.html">am_sinkhorn()</a></code>. Their
+<code>mode</code> argument allows single precision by default for plain
+matrices, even in a block with <code>precision = "strict"</code>. Wrap
+their inputs, as <code>ridge_fit()</code> does, or pass
+<code>mode = "exact"</code>.</p>
 </div>
 <div class="section level2">
 <h2 id="what-goes-in-description-and-namespace">What goes in DESCRIPTION and NAMESPACE?<a class="anchor" aria-label="anchor" href="#what-goes-in-description-and-namespace"></a>
@@ -340,11 +347,10 @@ the device.</li>
 <strong>Not worth it:</strong> loops over many small matrices. Leave
 those in base R.</li>
 </ul>
-<p>The <em>Performance</em> article has a recorded table of speed-ups by
-operation, size and backend. The short version is that the gains are
-largest for iterative, resident workloads and for the largest sizes, and
-that a single dense product of moderate size is often no faster than a
-tuned CPU BLAS.</p>
+<p><code><a href="../articles/performance.html">vignette("performance", package = "amatrix")</a></code> has timings
+by operation and size. GPU gains are largest for some iterative methods
+and for the largest dense products. A single product of moderate size is
+often no faster than on the CPU with a fast BLAS.</p>
 <p>Inside a loop, avoid pulling results back to R on every iteration.
 <code><a href="https://rdrr.io/r/base/matrix.html" class="external-link">as.matrix()</a></code> and <code><a href="https://rdrr.io/r/base/numeric.html" class="external-link">as.numeric()</a></code> copy from the
 device; arithmetic between amatrix objects does not.</p>
@@ -430,13 +436,14 @@ instead.</p>
 correctness.</li>
 <li>
 <strong>Apple Silicon</strong> (<code>amatrix.mlx</code>): the main
-accelerator; used automatically for <code>mode = "float32"</code> when
-installed.</li>
+accelerator. Once it is installed, large calculations can use it
+whenever single precision is allowed.</li>
 <li>
-<strong>NVIDIA, AMD and Intel GPUs</strong>
-(<code>amatrix.arrayfire</code>, <code>amatrix.opencl</code>): the
-backends exist but have so far been certified only on Apple hardware.
-They are enabled on request with <code><a href="../reference/amatrix_use_gpu.html">amatrix_use_gpu()</a></code>.</li>
+<strong>Other GPUs</strong> (<code>amatrix.arrayfire</code> for
+NVIDIA, <code>amatrix.opencl</code> for the rest): these backends exist
+but have so far been tested only on Apple hardware. The user turns one
+on by name, for example with
+<code>amatrix_use_gpu("opencl")</code>.</li>
 </ul>
 <p><code><a href="../reference/amatrix_gpu_status.html">amatrix_gpu_status()</a></code> reports what is installed and
 usable on the current machine.</p>
