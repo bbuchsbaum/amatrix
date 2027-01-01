@@ -56,6 +56,6 @@ m <- matrix(rnorm(30), nrow = 6)
 A <- adgeMatrix(m)
 fac <- am_svd_factor(A, k = 3L)
 fac
-#> amSVD [6x5 -> rank 3 | strict | exact/exact_svd@cpu | source: 20261231154709.756032-5105-13f1b99c791:am:108]
+#> amSVD [6x5 -> rank 3 | strict | exact/exact_svd@cpu | source: 20270101172030.348834-5557-15b53274f6b4:am:108]
 #>   d[1:min(3,k)]: 3.7561, 2.607, 2.0098
 ```
