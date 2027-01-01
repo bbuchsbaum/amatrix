@@ -36,6 +36,7 @@ static const R_CallMethodDef call_methods[] = {
   {"am_sinkhorn_validate", (DL_FUNC) &am_sinkhorn_validate, 1},
   {"am_sinkhorn_host", (DL_FUNC) &am_sinkhorn_host, 6},
   {"am_has_accelerate", (DL_FUNC) &am_has_accelerate, 0},
+  {"am_uses_accelerate", (DL_FUNC) &am_uses_accelerate, 1},
   {"am_all_finite", (DL_FUNC) &am_all_finite, 1},
   {"am_force_host", (DL_FUNC) &am_force_host, 1},
   {"am_sparse_segment_sum_c", (DL_FUNC) &am_sparse_segment_sum_c, 6},

@@ -279,7 +279,7 @@ Rscript -e 'source("tools/benchmark-matrix-core.R")' --paired --tiny --keep-clas
 
 - **BLAS.** `amatrix` uses the optimized BLAS linked to R when it recognizes
   one. With the reference BLAS, it uses its own faster kernel for finite
-  products where every dimension is at least 32. If your optimized BLAS has a
+  products where every dimension is at least 32, except on a Mac. If your optimized BLAS has a
   generic file name, set `options(amatrix.host_blas = "optimized")`.
 - **Accelerate on a Mac.** When R uses its reference BLAS, `amatrix` calls
   Accelerate for larger finite dense products. It doesn't do this in processes

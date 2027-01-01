@@ -39,8 +39,7 @@ static int load(void) {
 }
 
 /* A forked child must not reuse the parent's Accelerate threads. */
-static int available(void) { return !am_cpu_forked() && load(); }
-static int usable(SEXP state) { return am_direct_blas(state) && available(); }
+static int usable(SEXP state) { return am_direct_blas(state) && !am_cpu_forked() && load(); }
 
 int am_direct_product(SEXP state, SEXP x, SEXP y, double *out,
                       int m, int n, int k, int ta, int tb, int gram) {
@@ -76,10 +75,14 @@ int am_direct_gemv(SEXP state, SEXP matrix, SEXP vector, double *out, int m, int
     return am_finite_region(out, m);
 }
 
-SEXP am_has_accelerate(void) { return Rf_ScalarLogical(available()); }
+/* The planner asks whether this Mac has Accelerate. Its answer must not
+ * change in a forked child, which inherits the parent's cached rules. */
+SEXP am_has_accelerate(void) { return Rf_ScalarLogical(load()); }
+SEXP am_uses_accelerate(SEXP state) { return Rf_ScalarLogical(usable(state)); }
 #else
 int am_direct_product(SEXP state, SEXP x, SEXP y, double *out,
                       int m, int n, int k, int ta, int tb, int gram) { return 0; }
 int am_direct_gemv(SEXP state, SEXP matrix, SEXP vector, double *out, int m, int k, int ta) { return 0; }
 SEXP am_has_accelerate(void) { return Rf_ScalarLogical(0); }
+SEXP am_uses_accelerate(SEXP state) { return Rf_ScalarLogical(0); }
 #endif

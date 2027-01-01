@@ -103,6 +103,7 @@ int am_direct_product(SEXP state, SEXP x, SEXP y, double *out,
                       int m, int n, int k, int ta, int tb, int gram);
 int am_direct_gemv(SEXP state, SEXP matrix, SEXP vector, double *out, int m, int k, int ta);
 SEXP am_has_accelerate(void);
+SEXP am_uses_accelerate(SEXP state);
 int am_reference_gemv(SEXP matrix, SEXP vector, double *out, int m, int k, int transpose);
 int am_blocked_product(SEXP state, SEXP x, SEXP y, double *out,
                        int m, int n, int k, int ta, int tb, int gram);

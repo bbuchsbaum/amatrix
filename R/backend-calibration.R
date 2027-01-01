@@ -402,7 +402,9 @@ amatrix_benchmark_report <- function(baseline_path = file.path("tools", "baselin
     Sys.info()[["release"]], "|",
     Sys.info()[["machine"]], "|",
     R.version$platform, "|",
-    R.version$major, ".", R.version$minor
+    R.version$major, ".", R.version$minor,
+    # Thresholds measured before large products used Accelerate are too low.
+    if (.amatrix_direct_accelerate()) "|accelerate"
   )
 }
 
@@ -507,11 +509,14 @@ amatrix_benchmark_report <- function(baseline_path = file.path("tools", "baselin
     out <- .amatrix_detect_host_blas()
     .amatrix_state$host_blas_class <- out
   }
-  if (!identical(out, "optimized") && !is.null(op) &&
-      op %in% c("matmul", "crossprod", "tcrossprod") && .Call(am_has_accelerate)) {
-    return("optimized")
-  }
+  if (!is.null(op) && op %in% c("matmul", "crossprod", "tcrossprod") &&
+      .amatrix_direct_accelerate()) return("optimized")
   out
+}
+
+# Does this Mac have Accelerate while R links the reference BLAS?
+.amatrix_direct_accelerate <- function() {
+  identical(.amatrix_state$host_blas_class, "reference") && .Call(am_has_accelerate)
 }
 
 .amatrix_detect_host_blas <- function() {
