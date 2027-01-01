@@ -47,13 +47,19 @@ void am_workers_init(void) {
     threads = Rf_install("amatrix.cpu_threads");
 }
 
+int am_cpu_forked(void) {
+#ifndef _WIN32
+    return getpid() != owner;
+#else
+    return 0;
+#endif
+}
+
 /* Called on the R thread, only for substantial independent work. A forked
  * process cannot safely reuse the parent's dispatch or OpenMP state. */
 int am_cpu_workers(int requested) {
 #if defined(__APPLE__) || defined(_OPENMP)
-#ifndef _WIN32
-    if (getpid() != owner) return 1;
-#endif
+    if (am_cpu_forked()) return 1;
     if (getenv("_R_CHECK_LIMIT_CORES_")) return 1;
 #if defined(__APPLE__)
     if (getenv("VECLIB_MAXIMUM_THREADS") || getenv("OMP_NUM_THREADS")) return 1;

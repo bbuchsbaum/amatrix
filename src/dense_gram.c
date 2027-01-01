@@ -183,8 +183,10 @@ SEXP am_gram_data(SEXP state, SEXP data, SEXP dim, int trans, int triangle) {
     /* One contiguous clear is faster than touching each half-column
      * separately. No uninitialized storage even in the private vector. */
     if (triangle || n >= 96) memset(out, 0, (size_t) len * sizeof(double));
-    int blocked = am_blocked_product(state, data, data, out, n, n, k, !trans, trans, 1);
-    if (!blocked)
+    int direct = am_direct_product(state, data, data, out, n, n, k, !trans, trans, 1);
+    int blocked = !direct &&
+                  am_blocked_product(state, data, data, out, n, n, k, !trans, trans, 1);
+    if (!direct && !blocked)
       F77_CALL(dsyrk)("U", trans ? "N" : "T", &n, &k, &one, REAL_RO(data),
                       &rows, &zero, out, &n FCONE FCONE);
     if (triangle) {

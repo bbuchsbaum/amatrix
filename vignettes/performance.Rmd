@@ -134,7 +134,8 @@ So:
 - **Against R's reference BLAS** (the default for the CRAN builds of R on
   macOS and Windows), an accelerator backend is one to two orders of
   magnitude faster for dense products and several times faster for
-  factorizations.
+  factorizations. On a Mac, `amatrix` now calls Accelerate for large products
+  even then, so use the next point for those.
 - **Against an optimized BLAS** (Accelerate, OpenBLAS, MKL), the gain for a
   single dense product is modest and dense factorizations are slower.
   Switching BLAS gets most of the same benefit for these operations.
@@ -242,12 +243,10 @@ Keep these limits in mind:
   faster for one 4 x 4 product, and `amatrix` was 1.41x faster for eight.
   A function defined once in a block avoids that cost: one product took
   1.23 microseconds, against 2.99 for Matrix.
-
-- **Matrix can use a faster BLAS than R does.** CRAN's Apple Silicon build of
-  Matrix 1.7-8 for R 4.5 calls Accelerate directly, while R uses its slower
-  reference BLAS by default. In that setup a 1024 x 1024 product took 56 ms with
-  `amatrix` and 5 ms with Matrix. With R set to use Accelerate, both took about
-  5 ms. `extSoftVersion()[["BLAS"]]` shows which BLAS R uses.
+- **These runs had R set to use Accelerate.** R for macOS uses its slower
+  reference BLAS by default. `amatrix` then calls Accelerate itself for large
+  dense products. So does CRAN's Apple Silicon build of Matrix 1.7-8 for R 4.5,
+  and a 1024 x 1024 product took about 6 ms with either.
 
 On GitHub's Ubuntu, macOS and Windows runners with Matrix 1.7-8, both kinds of
 block also won all 98 cases in double precision. Wrapped objects without a
@@ -280,8 +279,13 @@ Rscript -e 'source("tools/benchmark-matrix-core.R")' --paired --tiny --keep-clas
 
 - **BLAS.** `amatrix` uses the optimized BLAS linked to R when it recognizes
   one. With the reference BLAS, it uses its own faster kernel for finite
-  products where every dimension is at least 32. If your optimized BLAS has a
+  products where every dimension is at least 32, except on a Mac. If your optimized BLAS has a
   generic file name, set `options(amatrix.host_blas = "optimized")`.
+- **Accelerate on a Mac.** When R uses its reference BLAS, `amatrix` calls
+  Accelerate for larger finite dense products. It doesn't do this in processes
+  forked by `parallel::mclapply()`. To turn it off, set
+  `options(amatrix.host_blas = "reference")`. The planner then also assumes that
+  products are slow on the CPU, and sends smaller ones to the GPU.
 - **Threads.** Large operations can use several threads: up to six for
   sparse-by-dense products, and fewer for most others. Set
   `options(amatrix.cpu_threads = 1L)` to use one. This doesn't change the
