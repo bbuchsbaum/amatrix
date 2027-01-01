@@ -199,7 +199,8 @@ change the precision: with `precision = "strict"`, all the work stays on the CPU
 `policy = "gpu-required"` is for hardware tests. It needs `precision = "fast"`,
 skips the size limits for supported products, and stops with an error unless
 at least one operation is confirmed on a GPU. It also stops if a GPU operation
-fails and the CPU takes over. Planned CPU work is allowed. In `ridge_fit()`,
+fails or is declined once started, and the CPU takes over. MLX can decline a
+solve this way when the system is poorly conditioned. Planned CPU work is allowed. In `ridge_fit()`,
 the diagonal update always runs on the CPU and the solve may do so too. The
 error lists what ran and, where known, why it ran on the CPU. The check happens
 when the block ends, so it cannot undo side effects.

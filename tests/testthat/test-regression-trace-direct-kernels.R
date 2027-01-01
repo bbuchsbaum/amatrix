@@ -81,6 +81,20 @@ test_that("a device error that a function absorbs still fails gpu-required", {
   }, backend = b)
 })
 
+test_that("a driver that returns NULL to decline is not counted as GPU work", {
+  withr::local_options(amatrix.optional_backends = FALSE)
+  b <- .direct_driver()
+  b$rowargmax_resident <- b$scatter_mean_resident <- function(...) NULL
+  x <- matrix(as.double((1:24 * 7) %% 11), 6)
+  amatrix_with_test_backend({
+    X <- adgeMatrix(x, mode = "fast", backend = "amatrix_test")
+    expect_identical(amatrix_trace(am_rowargmax(X))$events$device, "cpu")
+    expect_identical(amatrix_trace(am_scatter_mean(X, rep(1:2, 3), 2L))$events$device, "cpu")
+    expect_error(with_amatrix(policy = "gpu-required", precision = "fast",
+                              code = am_rowargmax(X)), "rowargmax: cpu")
+  }, backend = b)
+})
+
 test_that("the CPU versions of direct kernels are traced too", {
   x <- matrix(as.double((1:24 * 7) %% 11), 6)
   X <- adgeMatrix(x, mode = "exact")
@@ -110,6 +124,15 @@ test_that("MLX confirms its direct GPU kernels and reports QR and eigen as CPU",
   x <- matrix(as.double((1:24 * 7) %% 11), 6)
   K <- with_amatrix(policy = "gpu-required", precision = "fast", code = am_kernel_matrix(x))
   expect_equal(as.matrix(K), tcrossprod(x), tolerance = 1e-4)
+
+  # Means that skip missing values use their own kernel.
+  y <- matrix(as.double(1:1048576 %% 97), 1024); y[5, 7] <- NA
+  Y <- amatrix_bind_resident(adgeMatrix(y, mode = "fast", backend = "mlx"))
+  run <- amatrix_trace(with_amatrix(policy = "gpu-required", precision = "fast",
+                                    code = rowMeans(Y, na.rm = TRUE)))
+  expect_identical(run$events$op, "rowMeans")
+  expect_identical(run$events$device, "gpu")
+  expect_equal(run$value, rowMeans(y, na.rm = TRUE), tolerance = 1e-4)
 
   S <- adgeMatrix(crossprod(x) + diag(4), mode = "fast", backend = "mlx")
   for (code in list(quote(am_qr(S)), quote(eigen(S)))) {

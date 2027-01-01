@@ -2204,9 +2204,11 @@ am_rowmeans <- function(x, na.rm = FALSE) {
 # and nonstandard flags continue through the installed Matrix methods.
 .amatrix_mean_omit <- function(x, margin) {
   host <- if (margin == 1L) Matrix::rowMeans else Matrix::colMeans
-  fallback <- function() host(amatrix_materialize_host(x), na.rm = TRUE)
-  if (!identical(x@precision, "fast") || any(x@Dim == 0L)) return(fallback())
   op <- if (margin == 1L) "rowSums" else "colSums"
+  event <- if (margin == 1L) "rowMeans" else "colMeans"
+  fallback <- function()
+    .amatrix_cpu_call(event, host(amatrix_materialize_host(x), na.rm = TRUE))
+  if (!identical(x@precision, "fast") || any(x@Dim == 0L)) return(fallback())
   choice <- .amatrix_backend_for(x, op)
   backend <- choice$backend
   fn <- backend[["mean_omit_resident"]]
@@ -2220,6 +2222,7 @@ am_rowmeans <- function(x, na.rm = FALSE) {
     value <- fn(lhs$key, margin, .amatrix_state$empty_mean)
     if (!is.double(value) || length(value) != x@Dim[margin] || !is.null(dim(value)))
       stop("invalid resident mean result")
+    .amatrix_execution_event(event, choice$name, "resident", x@precision)
     value
   }, error = function(e) {
     reason <- paste("resident mean error", conditionMessage(e))
@@ -2859,7 +2862,7 @@ am_pairwise_sqdist_argmin <- function(X, Ct, x_norms = NULL, c_norms = NULL) {
   if (!is.function(backend$scatter_mean_resident)) return(NULL)
   lhs <- .amatrix_prepare_resident_arg(x, backend_name)
   if (is.null(lhs)) return(NULL)
-  result <- .amatrix_device_call("scatter_mean", backend_name, x@precision,
+  result <- .amatrix_device_call("scatter_mean", backend_name, x@precision, null_declines = TRUE,
                                  backend$scatter_mean_resident(lhs$key, labels, K))
   .amatrix_cleanup_temp_resident(list(lhs), backend_name)
   result
@@ -2994,7 +2997,8 @@ am_sweep <- function(x, MARGIN, STATS, FUN = "-") {
   if (!is.function(backend[[fn_name]])) return(NULL)
   lhs <- .amatrix_prepare_resident_arg(x, backend_name)
   if (is.null(lhs)) return(NULL)
-  result <- .amatrix_device_call(kind, backend_name, x@precision, backend[[fn_name]](lhs$key))
+  result <- .amatrix_device_call(kind, backend_name, x@precision, null_declines = TRUE,
+                                 backend[[fn_name]](lhs$key))
   .amatrix_cleanup_temp_resident(list(lhs), backend_name)
   result
 }
@@ -3221,17 +3225,16 @@ am_set_dimnames <- function(x, value) {
     name <- preferred_backend
   }
 
-  # A plain matrix takes the session policy. "gpu" is not a driver name.
-  if (identical(name, "gpu")) name <- .amatrix_gpu_preference()
-
   # Both direct bridges compute in float32. A device preference cannot
   # relax either operand's precision or an explicit CPU policy.
   if (isTRUE(.amatrix_state$strict_scope) || identical(precision, "strict") || identical(policy, "cpu")) {
     name <- "cpu"
   } else if (is.null(name)) {
     name <- .amatrix_backend_for(template, "tcrossprod", y = if (left) Y else X)$name
-  } else if (!.amatrix_backend_health_eligible(name)) {
-    name <- "cpu"
+  } else {
+    # A plain matrix takes the session policy. "gpu" is not a driver name.
+    if (identical(name, "gpu")) name <- .amatrix_gpu_preference()
+    if (!.amatrix_backend_health_eligible(name)) name <- "cpu"
   }
   list(name = name, precision = precision, policy = policy)
 }

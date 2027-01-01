@@ -158,6 +158,9 @@ Initial public release.
   requires confirmed GPU work and allows planned CPU steps. It applies the
   check even when `return()` or `break` leaves the block early, and its error
   lists what ran.
+* `am_kernel_matrix()` and `am_dist_matrix()` now use the GPU for a plain
+  matrix under `policy = "gpu"` with fast precision, as they already did under
+  `"auto"`. They used to stay on the CPU, so these results are now float32.
 * `amatrix_use_gpu()` no longer accepts ArrayFire's CPU runtime as a GPU.
   It used to report "GPU enabled" and switch the session to float32; it now
   leaves the session defaults alone, and `amatrix_gpu_status()` gives the

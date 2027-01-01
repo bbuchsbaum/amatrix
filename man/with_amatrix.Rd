@@ -22,7 +22,9 @@ fast precision and a confirmed device on entry. Participating drivers
 can skip product size thresholds. The block must complete at least
 one confirmed GPU operation with no runtime fallback, including when
 \code{return()} or \code{break} leaves it early. Otherwise it stops with
-an error that lists the operations it traced. Planned CPU steps
+an error that lists the operations it traced. That error replaces a
+warning or message that a handler outside the block catches, unless
+the GPU work was already done. Planned CPU steps
 are allowed. See \code{\link{amatrix_trace}} for coverage. The check
 on exit does not undo side effects in the expression.}
 

@@ -109,7 +109,8 @@ amatrix_execution_info <- function(
   if (!traced && !is.null(.amatrix_state$execution)) {
     choice <- .amatrix_backend_for(x, op, y, traced = TRUE)
     frame <- .amatrix_state$execution
-    frame$why <- if (identical(choice$name, "cpu")) .amatrix_cpu_reason(x, y)
+    frame$why <- if (identical(choice$name, "cpu"))
+      list(op = op, reason = .amatrix_cpu_reason(x, y))
     return(choice)
   }
   if (isTRUE(.amatrix_state$strict_scope) ||

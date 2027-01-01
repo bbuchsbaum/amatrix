@@ -662,7 +662,7 @@ am_irlba_native <- function(A,
   q_mat <- .amatrix_block_lanczos_numeric_matrix(q_block)
   if (is.function(backend$matmul_resident_host)) {
     value <- tryCatch(
-      .amatrix_device_call("matmul", backend_name, "fast",
+      .amatrix_device_call("matmul", backend_name, "fast", null_declines = TRUE,
         backend$matmul_resident_host(operator$resident_key, q_mat)),
       error = function(e) NULL
     )
@@ -688,7 +688,7 @@ am_irlba_native <- function(A,
   )
 
   value <- tryCatch(
-    .amatrix_device_call("matmul", backend_name, "fast",
+    .amatrix_device_call("matmul", backend_name, "fast", null_declines = TRUE,
       backend$matmul_resident(operator$resident_key, rhs$key, out_key)),
     error = function(e) NULL
   )
@@ -726,7 +726,7 @@ am_irlba_native <- function(A,
   if (is.list(operator) && !is.null(operator$resident_key) && nzchar(operator$resident_key) &&
       is.function(backend$matmul_resident_host)) {
     value <- tryCatch(
-      .amatrix_device_call("matmul", backend_name, "fast",
+      .amatrix_device_call("matmul", backend_name, "fast", null_declines = TRUE,
         backend$matmul_resident_host(operator$resident_key, q_mat)),
       error = function(e) NULL
     )
@@ -758,7 +758,7 @@ am_irlba_native <- function(A,
   )
 
   value <- tryCatch(
-    .amatrix_device_call("matmul", backend_name, "fast",
+    .amatrix_device_call("matmul", backend_name, "fast", null_declines = TRUE,
       backend$matmul_resident(lhs$key, rhs$key, out_key)),
     error = function(e) NULL
   )

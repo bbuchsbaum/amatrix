@@ -1159,7 +1159,8 @@ amatrix_mlx_backend <- function() {
       if (op %in% c("matmul", "crossprod", "tcrossprod", "covariance") ||
           (path == "resident" && op %in% c(
             "ewise", "broadcast_ewise", "addmm", "sinkhorn", "segment_sum", "segment_mean",
-            "scatter_mean", "rowargmax", "rowargmin", "colargmax", "colargmin"
+            "scatter_mean", "rowMeans", "colMeans",
+            "rowargmax", "rowargmin", "colargmax", "colargmin"
           ))) return("gpu")
       "unknown"
     },

@@ -20,7 +20,10 @@
   failed <- identical(path, "fallback")
   if (!failed) {
     # The planner left its reason for a CPU choice on the innermost frame.
-    if (identical(name, "cpu") && is.na(reason)) reason <- frame$why %||% reason
+    # Ignore it if it was for another operation, one that recorded nothing.
+    if (identical(name, "cpu") && is.na(reason) &&
+        identical(frame$why$op, .amatrix_planned_op(op)))
+      reason <- frame$why$reason
     frame$why <- NULL
   }
   backend <- .amatrix_state$backends[[name]]
@@ -61,6 +64,11 @@
   invisible()
 }
 
+# Some functions ask the planner about a related operation.
+.amatrix_planned_op <- function(op) switch(op,
+  rowargmax = , rowargmin = , colargmax = , colargmin = "argmax",
+  rowMeans = "rowSums", colMeans = "colSums", pairwise_sqdist_argmin = "matmul", op)
+
 # Why the planner would give this operation to the CPU. Used for messages
 # only, never to make the choice.
 .amatrix_cpu_reason <- function(x, y = NULL) {
@@ -70,18 +78,21 @@
   if (identical(x@policy, "cpu") ||
       (x@policy %in% c("", "auto") && identical(.amatrix_state$default_policy, "cpu")))
     return("CPU policy")
-  "no eligible GPU kernel for this input"
+  "no suitable GPU kernel, or below its size limit"
 }
 
 # Run a kernel that calls a driver directly, outside amatrix_dispatch_op(),
 # and record how it ended. Callers still decide what to do about an error.
-# A driver returns FALSE to decline the work.
-.amatrix_device_call <- function(op, name, precision, code, path = "resident") {
+# A driver returns FALSE to decline the work. Some callers also take NULL as
+# a refusal. For the rest it is the normal result of a deferred kernel.
+.amatrix_device_call <- function(op, name, precision, code, path = "resident",
+                                 null_declines = FALSE) {
   if (is.null(.amatrix_state$execution)) return(code)
   value <- withCallingHandlers(code, error = function(e)
     .amatrix_execution_event(op, name, "fallback", NA_character_,
                              sprintf("%s runtime error: %s", op, conditionMessage(e))))
-  if (!identical(value, FALSE)) .amatrix_execution_event(op, name, path, precision)
+  if (!identical(value, FALSE) && !(null_declines && is.null(value)))
+    .amatrix_execution_event(op, name, path, precision)
   value
 }
 

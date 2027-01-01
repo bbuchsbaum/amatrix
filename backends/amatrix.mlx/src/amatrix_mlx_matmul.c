@@ -2708,6 +2708,7 @@ static SEXP amatrix_mlx_sum_axis_real(SEXP x, SEXP axis, bool resident,
   /* Publish only a complete result. The input and output key can coincide. */
   if (out_key != R_NilValue) {
     store_mapped(out_key, out, map);
+    last_axis_gpu = 1;
     UNPROTECT(2);
     return R_NilValue;
   }
