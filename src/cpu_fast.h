@@ -95,7 +95,14 @@ SEXP am_buffer_stats(SEXP pool, SEXP clear);
 SEXP am_buffer_acquire(SEXP pool, R_xlen_t n, int *reused);
 SEXP am_cpu_alloc(SEXP state, R_xlen_t n);
 SEXP am_all_finite(SEXP x);
+int am_finite_region(const double *p, R_xlen_t len);
 int am_reference_blas(SEXP state);
+int am_direct_blas(SEXP state);
+int am_cpu_forked(void);
+int am_direct_product(SEXP state, SEXP x, SEXP y, double *out,
+                      int m, int n, int k, int ta, int tb, int gram);
+int am_direct_gemv(SEXP state, SEXP matrix, SEXP vector, double *out, int m, int k, int ta);
+SEXP am_has_accelerate(void);
 int am_reference_gemv(SEXP matrix, SEXP vector, double *out, int m, int k, int transpose);
 int am_blocked_product(SEXP state, SEXP x, SEXP y, double *out,
                        int m, int n, int k, int ta, int tb, int gram);

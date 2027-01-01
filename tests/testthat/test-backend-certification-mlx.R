@@ -40,7 +40,7 @@ test_that("MLX beta certification: safe auto startup and claimed fast paths", {
       # Verify the default cold policy separately from certification of
       # the actual GPU kernels. On Accelerate these sizes route to CPU.
       default_plan <- amatrix_backend_plan(x, "matmul", y = y)
-      optimized <- identical(amatrix:::.amatrix_host_blas_class(), "optimized")
+      optimized <- identical(amatrix:::.amatrix_host_blas_class("matmul"), "optimized")
       uncalibrated <- is.null(amatrix_calibration_info())
       options(amatrix.uncalibrated_min_elements = 0)
       matmul_plan <- amatrix_backend_plan(x, "matmul", y = y)

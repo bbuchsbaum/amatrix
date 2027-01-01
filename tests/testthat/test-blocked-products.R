@@ -1,8 +1,11 @@
+# On a Mac, large products call Accelerate unless the option says "reference".
+# Everywhere else the two settings run the same portable kernels.
+for (setting in list(NULL, "reference")) {
 test_that("portable double products cover tile, panel and transpose boundaries", {
   old <- .amatrix_state$host_blas_class
   on.exit(.amatrix_state$host_blas_class <- old)
   .amatrix_state$host_blas_class <- "reference"
-  withr::local_options(list(amatrix.host_blas = NULL))
+  withr::local_options(list(amatrix.host_blas = setting))
   set.seed(5017L)
   make <- function(m) adgeMatrix(m, mode = "exact")
   check <- function(a, b) {
@@ -35,7 +38,7 @@ test_that("special values and an optimized BLAS override retain linked BLAS sema
   old <- .amatrix_state$host_blas_class
   on.exit(.amatrix_state$host_blas_class <- old)
   .amatrix_state$host_blas_class <- "reference"
-  withr::local_options(list(amatrix.host_blas = NULL))
+  withr::local_options(list(amatrix.host_blas = setting))
   make <- function(h) adgeMatrix(h, mode = "exact")
   set.seed(5018L)
   h <- matrix(rnorm(35L * 35L), 35L)
@@ -51,7 +54,7 @@ test_that("reference BLAS vector products use the correct stride in both orders"
   old <- .amatrix_state$host_blas_class
   on.exit(.amatrix_state$host_blas_class <- old)
   .amatrix_state$host_blas_class <- "reference"
-  withr::local_options(list(amatrix.host_blas = NULL))
+  withr::local_options(list(amatrix.host_blas = setting))
   set.seed(45693L)
   products <- function(h, u, v) lapply(list(
     h %*% v, crossprod(h, u), u %*% h, crossprod(u, h), tcrossprod(v, h),
@@ -82,3 +85,4 @@ test_that("reference BLAS vector products use the correct stride in both orders"
                      withr::with_options(list(amatrix.host_blas = "optimized"), products(x, u, v)))
   }
 })
+}

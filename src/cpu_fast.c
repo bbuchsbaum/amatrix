@@ -1710,6 +1710,11 @@ int am_reference_blas(SEXP state) {
            !string_is(Rf_GetOption1(opt_blas), "optimized");
 }
 
+/* Setting the option to "reference" asks for the portable kernels. */
+int am_direct_blas(SEXP state) {
+    return am_reference_blas(state) && !string_is(Rf_GetOption1(opt_blas), "reference");
+}
+
 #if defined(__APPLE__) && defined(AM_CSC_NEON)
 /* Both input lengths are multiples of four. Use NaN-propagating
  * max, so one failed comparison also catches NA, infinities and NaN. */
@@ -1908,8 +1913,9 @@ static SEXP cpu_product(SEXP state, SEXP x, SEXP y, int kind, int planned, SEXP 
                     F77_CALL(dsymv)("U", &a.nr, &one, upper, &a.nr, REAL_RO(b.data),
                                     &inc, &zero, out, &inc FCONE);
                 } else {
-                    int handled = m >= 32 && k >= 32 && am_reference_blas(state) &&
-                                  am_reference_gemv(a.data, b.data, out, m, k, ta);
+                    int handled = am_direct_gemv(state, a.data, b.data, out, m, k, ta) ||
+                                  (m >= 32 && k >= 32 && am_reference_blas(state) &&
+                                   am_reference_gemv(a.data, b.data, out, m, k, ta));
 #if defined(__APPLE__) && defined(__aarch64__)
                     /* Smaller products already fit in cache on the host
                      * and don't reliably repay the cost of dispatch. */
@@ -1933,11 +1939,13 @@ static SEXP cpu_product(SEXP state, SEXP x, SEXP y, int kind, int planned, SEXP 
                 for (int i = 0; i < m; ++i)
                     for (int j = 0; j < n; ++j)
                         out[j * m + i] = tmp[i * n + j];
-            } else if (!(m == 1 && n >= 32 && k >= 32 && am_reference_blas(state) &&
+            } else if (!(m == 1 && am_direct_gemv(state, b.data, a.data, out, n, k, !tb)) &&
+                       !(m == 1 && n >= 32 && k >= 32 && am_reference_blas(state) &&
                          am_reference_gemv(b.data, a.data, out, n, k, !tb)) &&
 #if defined(__APPLE__) && defined(AM_CSC_NEON)
                        !(!ta && !tb && accelerate_short(state, a.data, b.data, out, m, n, k)) &&
 #endif
+                       !am_direct_product(state, a.data, b.data, out, m, n, k, ta, tb, 0) &&
                        !am_blocked_product(state, a.data, b.data, out, m, n, k, ta, tb, 0)) {
                 F77_CALL(dgemm)(ta ? "T" : "N", tb ? "T" : "N", &m, &n, &k,
                                 &one, REAL_RO(a.data), &a.nr, REAL_RO(b.data), &b.nr,

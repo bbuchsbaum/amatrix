@@ -758,11 +758,16 @@ for (f in list(crossprod, tcrossprod, function(x) x %*% x, function(x) crossprod
 }
 message("Dense Gram and 100000-by-100000 compressed sparse checks passed")
 
-# Exercise the portable reference-BLAS route even on optimized runners.
-local({
+# Exercise the portable reference-BLAS route even on optimized runners. On a
+# Mac, the default setting calls Accelerate for the larger of these products.
+for (setting in list(NULL, "reference")) local({
   state <- get(".amatrix_state", envir = asNamespace("amatrix"))
   old <- state$host_blas_class
-  on.exit(state$host_blas_class <- old)
+  old_option <- options(amatrix.host_blas = setting)
+  on.exit({
+    state$host_blas_class <- old
+    options(old_option)
+  })
   state$host_blas_class <- "reference"
   make <- function(x) adgeMatrix(x, mode = "exact")
   compact <- make(matrix(rnorm(32L * 32L), 32L))

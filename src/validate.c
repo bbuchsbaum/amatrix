@@ -144,6 +144,8 @@ static inline int finite_region(const double *p, R_xlen_t len) {
     return finite;
 }
 
+int am_finite_region(const double *p, R_xlen_t len) { return finite_region(p, len); }
+
 /* Check a real payload without allocating a logical vector as large as the
  * input. Never request a writable pointer from a shared matrix or a lazy
  * device result. Read pointerless ALTREP vectors in bounded regions. */

@@ -494,15 +494,23 @@ amatrix_benchmark_report <- function(baseline_path = file.path("tools", "baselin
 # 4096 x 1024 product but only ~1x-1.5x faster than Accelerate, and slower
 # than Accelerate for everything below a few million elements.
 # options(amatrix.host_blas = "optimized" | "reference") overrides detection.
-.amatrix_host_blas_class <- function() {
+# On a Mac whose R links the reference BLAS, large dense products call
+# Accelerate directly (src/mac_blas.c). Only products are fast then, so name
+# the operation to ask about it. Factorizations still use R's own LAPACK.
+.amatrix_host_blas_class <- function(op = NULL) {
   forced <- getOption("amatrix.host_blas", NULL)
   if (is.character(forced) && length(forced) == 1L && forced %in% c("optimized", "reference")) {
     return(forced)
   }
-  cached <- .amatrix_state$host_blas_class
-  if (!is.null(cached)) return(cached)
-  out <- .amatrix_detect_host_blas()
-  .amatrix_state$host_blas_class <- out
+  out <- .amatrix_state$host_blas_class
+  if (is.null(out)) {
+    out <- .amatrix_detect_host_blas()
+    .amatrix_state$host_blas_class <- out
+  }
+  if (!identical(out, "optimized") && !is.null(op) &&
+      op %in% c("matmul", "crossprod", "tcrossprod") && .Call(am_has_accelerate)) {
+    return("optimized")
+  }
   out
 }
 
@@ -552,7 +560,7 @@ amatrix_benchmark_report <- function(baseline_path = file.path("tools", "baselin
            .amatrix_reusable_view(backend, y))) return(TRUE)
     }
     min_elements <- Inf
-  } else if (identical(.amatrix_host_blas_class(), "optimized")) {
+  } else if (identical(.amatrix_host_blas_class(op), "optimized")) {
     # Cold factorizations did not beat an optimized BLAS. Matrix products
     # amortize their uploads only for larger inputs.
     if (op %in% c("svd", "chol")) min_elements <- Inf

@@ -1,3 +1,11 @@
+# amatrix (development version)
+
+* On a Mac whose R uses its default reference BLAS, large dense products now
+  call Apple's Accelerate. They were about 10 times slower than in CRAN's Matrix
+  1.7-8 for R 4.5, which calls Accelerate itself. The GPU planner takes the
+  faster CPU into account. `options(amatrix.host_blas = "reference")` turns this
+  off.
+
 # amatrix 0.2.0
 
 * New article, `vignette("matrix-code")`, on speeding up code that already uses
