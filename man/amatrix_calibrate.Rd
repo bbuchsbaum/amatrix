@@ -68,7 +68,7 @@ and optionally persisted to disk for reuse in future sessions.
 \details{
 A threshold applies only to what was measured. The built-in size
   rules still decide for operations without a measurement, and for inputs
-  larger than any tested when the GPU never won. All test matrices are
+  larger than any tested if the GPU didn't win at the largest size. All test matrices are
   square or twice as tall as wide, so a threshold can be wrong for very
   narrow ones.
 }

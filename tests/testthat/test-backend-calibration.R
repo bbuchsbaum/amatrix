@@ -179,6 +179,10 @@ test_that("a calibration only decides what it measured", {
   expect_false(ok(9, "tcrossprod"))
   expect_false(ok(100, "ewise"))
 
+  # Only crossprod(x) was measured. crossprod(x, y) is a different product.
+  expect_true(ok(11, "crossprod", diag(11)))
+  expect_false(ok(9, "crossprod", diag(9)))
+
   # An older calibration does not say how far it reached.
   state$calibration$tested <- NULL
   expect_false(ok(11, "matmul", diag(11)))
@@ -196,7 +200,8 @@ test_that("amatrix_calibrate skips a failing call instead of timing it", {
       sizes = list(c(4L, 4L), c(8L, 4L)), n_reps = 3L
     ))
     expect_match(said, "failed, skipped: .*device lost", all = FALSE)
-    expect_match(said, "out of use after an error", all = FALSE)
+    # The failure stays inside the calibration.
+    expect_true(.amatrix_backend_health_eligible("failing_calibration"))
     expect_identical(names(cal$thresholds$failing_calibration), "rowSums")
     expect_equal(cal$tested$failing_calibration, list(rowSums = 32))
     expect_true(all(cal$results$cpu_ms > 0 & cal$results$gpu_ms > 0))
@@ -248,16 +253,57 @@ test_that("amatrix_explain says which rule kept an operation on the CPU", {
   old <- state$calibration
   on.exit(state$calibration <- old, add = TRUE)
   x <- adgeMatrix(matrix(1, 10, 10), mode = "fast", backend = "mlx")
-  plan <- list(chosen = "cpu", chosen_path = "cold", preferred = c("mlx", "cpu"),
-               candidates = list(list(name = "mlx", registered = TRUE, available = TRUE,
-                 precision_compatible = TRUE, calibration_ok = FALSE, supported_cold = TRUE)))
-  said <- function() paste(.amatrix_explain_suggestions(x, "matmul", plan, NULL, diag(10)),
-                           collapse = " ")
+  said <- function(rule) {
+    cand <- list(name = "mlx", registered = TRUE, available = TRUE, precision_compatible = TRUE,
+                 calibration_ok = FALSE, skipped_by = rule, supported_cold = TRUE)
+    plan <- list(chosen = "cpu", chosen_path = "cold", preferred = c("mlx", "cpu"),
+                 candidates = list(cand))
+    paste(.amatrix_explain_suggestions(x, "matmul", plan, NULL), collapse = " ")
+  }
+  expect_match(said(NULL), "built-in size rules")
+  expect_match(said("host copy"), "current copy in R")
+  expect_match(said(list(workload = 1000, threshold = 5000)), "workload 1,000 < threshold 5,000",
+               fixed = TRUE)
+  expect_match(said(list(workload = 1000, threshold = Inf)), "largest size")
+
+  # The plan records the rule that it applied.
+  backend <- make_recording_backend(new.env(parent = emptyenv()), supported_ops = "matmul")
+  with_registered_backend("explain_rule", backend, {
+    D <- adgeMatrix(matrix(1, 20, 20), preferred_backend = "explain_rule")
+    rule <- function(y) amatrix_backend_plan(D, "matmul", y)$candidates[[1L]]$skipped_by
+    state$calibration <- list(thresholds = list(explain_rule = list(gemm = 9000)))
+    expect_equal(rule(diag(20)), list(threshold = 9000, workload = 8000))
+    state$calibration <- NULL
+    expect_null(rule(diag(20)))
+  })
+})
+
+test_that("calibration leaves random numbers and an enclosing trace alone", {
+  state <- get(".amatrix_state", envir = asNamespace("amatrix"))
+  old <- state$calibration
+  on.exit(state$calibration <- old, add = TRUE)
+  backend <- make_recording_backend(new.env(parent = emptyenv()), supported_ops = "matmul",
+                                    supports_sparse_matmul = TRUE)
+  with_registered_backend("quiet_calibration", backend, {
+    set.seed(11)
+    expected <- runif(2)
+    set.seed(11)
+    traced <- amatrix_trace(amatrix_calibrate("quiet_calibration", ops = c("gemm", "spmm"),
+      sizes = list(c(16L, 8L)), n_reps = 1L, quiet = TRUE))
+    expect_identical(runif(2), expected)
+    expect_gt(nrow(traced$value$results), 1L)
+    expect_identical(nrow(traced$events), 0L)
+  })
+})
+
+test_that("a calibration saved by the first format is ignored", {
+  state <- get(".amatrix_state", envir = asNamespace("amatrix"))
+  old <- state$calibration
+  on.exit(state$calibration <- old, add = TRUE)
+  withr::local_envvar(R_USER_CACHE_DIR = withr::local_tempdir())
+  path <- .amatrix_calibration_path()
+  dir.create(dirname(path), recursive = TRUE)
+  saveRDS(list(version = "1", thresholds = list(mlx = list(gemm = Inf))), path)
   state$calibration <- NULL
-  expect_match(said(), "built-in size rules")
-  state$calibration <- list(version = "2", thresholds = list(mlx = list(gemm = 5000)))
-  expect_match(said(), "workload 1,000 < threshold 5,000", fixed = TRUE)
-  state$calibration <- list(version = "2", thresholds = list(mlx = list(gemm = Inf)),
-                            tested = list(mlx = list(gemm = 1000)))
-  expect_match(said(), "every size it tested")
+  expect_null(amatrix_calibration_info())
 })

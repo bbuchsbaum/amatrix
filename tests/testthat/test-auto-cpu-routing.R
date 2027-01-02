@@ -52,7 +52,7 @@ test_that("small host work follows policy, changed options and calibration", {
     withr::with_envvar(c(R_USER_CACHE_DIR = withr::local_tempdir()), {
       path <- .amatrix_calibration_path()
       dir.create(dirname(path), recursive = TRUE, showWarnings = FALSE)
-      saveRDS(list(version = "1", thresholds = list(mlx = list(gemm = 0))), path)
+      saveRDS(list(version = "2", sys_hash = .amatrix_sys_hash(), thresholds = list(mlx = list(gemm = 0))), path)
       z <- x %*% x
       expect_identical(b$calls$matmul, 3L)
     })

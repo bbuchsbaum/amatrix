@@ -227,8 +227,9 @@ amatrix_calibration_info()$thresholds
 ```
 
 Each threshold is the smallest workload that goes to the GPU. `Inf` means that
-the CPU was faster at every size tested. The built-in rules still decide for
-larger matrices than that, and for operations that weren't measured. The test
+the CPU won at the largest size tested. The built-in rules still decide for
+larger matrices than that, and for operations that weren't measured, such as
+`crossprod(x, y)`. The test
 matrices are square or twice as tall as wide, so a threshold can be wrong for
 very narrow ones.
 

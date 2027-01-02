@@ -241,7 +241,7 @@ amatrix_backend_plan <- function(x, op, y = NULL) {
     }
     registered <- !is.null(backend)
     eligible <- calibration_ok <- TRUE
-    available <- compatible <- active <- cold <- resident <- supported <- FALSE
+    available <- compatible <- active <- cold <- resident <- supported <- cached <- FALSE
     if (report) {
       capabilities <- features <- modes <- character()
       health <- NULL
@@ -296,6 +296,11 @@ amatrix_backend_plan <- function(x, op, y = NULL) {
       supported_cold = cold,
       supported_resident = resident,
       calibration_ok = calibration_ok,
+      # What kept a supported operation off this backend: a current host copy,
+      # a calibrated threshold, or (NULL) the built-in size rules.
+      skipped_by = if (!calibration_ok) {
+        if (cached) "host copy" else .amatrix_calibrated(x, op, candidate_name, y)
+      },
       supported = supported,
       chosen_path = if (resident) "resident" else if (supported) "cold" else NA_character_,
       chosen = !found && supported

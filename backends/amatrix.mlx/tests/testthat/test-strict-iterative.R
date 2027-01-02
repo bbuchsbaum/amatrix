@@ -25,9 +25,21 @@ test_that("iterative solvers leave MLX alone in strict blocks and for CPU matric
     X <- wrap(x)
     expect_identical(backends(strict(run(x, mode = "fast", backend = "mlx"))), "cpu")
     expect_identical(backends(strict(run(X))), "cpu")
-    expect_identical(backends(run(wrap(x, policy = "cpu"))), "cpu")
+    pinned <- wrap(x, policy = "cpu")
+    expect_identical(backends(run(pinned)), "cpu")
+    expect_identical(backends(run(amatrix::amatrix_bind_resident(pinned, "mlx"))), "cpu")
     # A copy already on the device doesn't change that.
     amatrix::amatrix_bind_resident(X, "mlx")
     expect_identical(backends(strict(run(X))), "cpu")
+  }
+
+  # The same for sparse input and am_irlba().
+  skip_if_not_installed("irlba")
+  S <- amatrix::as_adgCMatrix(Matrix::rsparsematrix(512, 64, 0.1), mode = "fast",
+                              backend = "mlx", policy = "cpu")
+  for (X in list(wrap(m, policy = "cpu"), S)) {
+    X <- amatrix::amatrix_bind_resident(X, "mlx")
+    expect_false("mlx" %in% backends(lanczos(X)))
+    expect_false("mlx" %in% backends(amatrix::am_irlba(X, 3)))
   }
 })

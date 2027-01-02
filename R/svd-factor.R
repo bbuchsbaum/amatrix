@@ -121,6 +121,14 @@ setMethod("show", "amSVD", function(object) {
   identical(X@policy, "cpu") || isTRUE(.amatrix_state$strict_scope)
 }
 
+# The planner keeps using a copy that is already on a device. For code that
+# multiplies by X repeatedly, leave that copy behind.
+.amatrix_host_only_copy <- function(X) {
+  if (!.amatrix_host_only(X)) return(X)
+  wrap <- if (inherits(X, "adgCMatrix")) as_adgCMatrix else as_adgeMatrix
+  wrap(amatrix_materialize_host(X), mode = "exact", policy = "cpu")
+}
+
 .amatrix_svd_factor_rsvd_backend <- function(X) {
   if (!inherits(X, "adgeMatrix") || !identical(X@precision, "fast") ||
       .amatrix_host_only(X)) {

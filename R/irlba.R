@@ -96,6 +96,7 @@ am_irlba <- function(A,
       adgeMatrix(A, mode = mode, backend = backend)
     }
   }
+  A <- .amatrix_host_only_copy(A)
 
   dots <- list(...)
   planned <- tryCatch(amatrix_backend_plan(A, "matmul")$chosen, error = function(e) "cpu")
@@ -467,8 +468,7 @@ am_irlba_native <- function(A,
   if (!inherits(A, "adgeMatrix")) {
     return(.amatrix_block_lanczos_compile_operator(A, op = "matmul"))
   }
-  if (!identical(A@preferred_backend, "mlx") || !identical(A@precision, "fast") ||
-      .amatrix_host_only(A)) {
+  if (!identical(A@preferred_backend, "mlx") || !identical(A@precision, "fast")) {
     return(.amatrix_block_lanczos_compile_operator(A, op = "matmul"))
   }
 
@@ -536,8 +536,7 @@ am_irlba_native <- function(A,
   if (!inherits(A, "adgeMatrix")) {
     return(.amatrix_block_lanczos_compile_operator(A, op = "crossprod"))
   }
-  if (!identical(A@preferred_backend, "mlx") || !identical(A@precision, "fast") ||
-      .amatrix_host_only(A)) {
+  if (!identical(A@preferred_backend, "mlx") || !identical(A@precision, "fast")) {
     return(.amatrix_block_lanczos_compile_operator(A, op = "crossprod"))
   }
 
@@ -718,7 +717,7 @@ am_irlba_native <- function(A,
   if (is.null(backend_name)) {
     if (!inherits(A, "adgeMatrix") ||
         !identical(A@preferred_backend, "mlx") ||
-        !identical(A@precision, "fast") || .amatrix_host_only(A)) {
+        !identical(A@precision, "fast")) {
       return(as.matrix(A %*% q_block))
     }
     backend_name <- "mlx"
@@ -837,6 +836,7 @@ am_block_lanczos <- function(A,
   if (!inherits(A, c("adgeMatrix", "adgCMatrix"))) {
     A <- adgeMatrix(A, mode = mode, backend = backend)
   }
+  A <- .amatrix_host_only_copy(A)
 
   if (!.amatrix_host_slot_stale(A) && !.amatrix_all_finite(A@x)) {
     stop("A must not contain NA, NaN or infinite values", call. = FALSE)

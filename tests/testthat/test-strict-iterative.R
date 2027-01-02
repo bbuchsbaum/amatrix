@@ -39,6 +39,10 @@ test_that("strict blocks and CPU matrices keep iterative solvers on the CPU", {
       run <- runs[[name]]
       expect_true("amatrix_test" %in% .strict_events(run(X)), info = name)
       expect_identical(.strict_events(run(pinned)), "cpu", info = name)
+      # Also when a copy is already on the device.
+      bound <- amatrix_bind_resident(
+        adgeMatrix(x, mode = "fast", backend = "amatrix_test", policy = "cpu"), "amatrix_test")
+      expect_identical(.strict_events(run(bound)), "cpu", info = name)
       expect_identical(.strict_events(with_amatrix(precision = "strict", code = run(X))),
                        "cpu", info = name)
       # A strict block also wins over the function's own argument.

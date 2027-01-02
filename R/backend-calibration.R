@@ -50,7 +50,7 @@
 #'
 #' @details A threshold applies only to what was measured. The built-in size
 #'   rules still decide for operations without a measurement, and for inputs
-#'   larger than any tested when the GPU never won. All test matrices are
+#'   larger than any tested if the GPU didn't win at the largest size. All test matrices are
 #'   square or twice as tall as wide, so a threshold can be wrong for very
 #'   narrow ones.
 #'
@@ -132,9 +132,8 @@ amatrix_calibrate <- function(
 
         if (!is.list(row)) {
           if (!quiet) message(
-            if (!is.null(row)) paste(" failed, skipped:", row)
-            else if (!.amatrix_backend_health_eligible(be)) " skipped, backend out of use after an error"
-            else " not supported at this size, skipped"
+            if (is.null(row)) " not supported at this size, skipped"
+            else paste(" failed, skipped:", row)
           )
           next
         }
@@ -206,7 +205,7 @@ amatrix_calibrate <- function(
         thresh <- thresholds[[be]][[op]]
         message(sprintf("  %-12s %-10s  %s",
           be, op,
-          if (is.infinite(thresh)) "none (CPU faster at every tested size)"
+          if (is.infinite(thresh)) "none (CPU won at the largest size tested)"
           else paste(">=", format(thresh, big.mark = ",", scientific = FALSE))
         ))
       }
@@ -433,7 +432,7 @@ amatrix_benchmark_report <- function(baseline_path = file.path("tools", "baselin
   model <- .amatrix_state$cpu_model
   if (is.null(model)) {
     model <- tryCatch(suppressWarnings(switch(Sys.info()[["sysname"]],
-      Darwin = system2("sysctl", c("-n", "machdep.cpu.brand_string"), stdout = TRUE, stderr = FALSE),
+      Darwin = system2("/usr/sbin/sysctl", c("-n", "machdep.cpu.brand_string"), stdout = TRUE, stderr = FALSE),
       Linux = sub("^[^:]*:\\s*", "", grep("^model name", readLines("/proc/cpuinfo"), value = TRUE)),
       Sys.getenv("PROCESSOR_IDENTIFIER")
     )), error = function(e) "")
@@ -467,19 +466,13 @@ amatrix_benchmark_report <- function(baseline_path = file.path("tools", "baselin
   # A readable but malformed cache file must never break dispatch.
   if (!is.list(cal) || !is.list(cal$thresholds)) return(invisible(NULL))
 
-  # Version gate — v1 is grandfathered with NULL hash (will re-calibrate on
-  # next explicit amatrix_calibrate() call). v2+ carries sys_hash.
-  if (!identical(cal$version, "1") && !identical(cal$version, "2")) {
-    return(invisible(NULL))
-  }
+  # Version 1 had no hash and was measured with the old, slower GPU path.
+  if (!identical(cal$version, "2")) return(invisible(NULL))
 
-  # Hardware invalidation for v2+: skip the cache if the hash does not match.
-  if (identical(cal$version, "2")) {
-    current_hash <- tryCatch(.amatrix_sys_hash(), error = function(e) NULL)
-    if (is.null(current_hash) || !identical(cal$sys_hash, current_hash)) {
-      # Stale — do NOT populate state. Caller must re-calibrate.
-      return(invisible(NULL))
-    }
+  # Skip the cache if the hardware, R or the measurement method changed.
+  current_hash <- tryCatch(.amatrix_sys_hash(), error = function(e) NULL)
+  if (is.null(current_hash) || !identical(cal$sys_hash, current_hash)) {
+    return(invisible(NULL))
   }
 
   .amatrix_state$calibration <- cal
@@ -498,11 +491,16 @@ amatrix_benchmark_report <- function(baseline_path = file.path("tools", "baselin
 }
 
 # The calibrated threshold and the workload to compare with it, or NULL if the
-# calibration says nothing about this case. A GPU that never won has an
-# infinite threshold, which holds only up to the largest workload tested.
+# calibration says nothing about this case. The threshold is infinite if the
+# GPU didn't win at the largest workload tested, and holds only up to there.
 .amatrix_calibrated <- function(x, op, backend_name, y = NULL) {
   cal <- .amatrix_state$calibration
   if (is.null(cal)) return(NULL)
+  # The dense cross-product was measured for one matrix with itself, and
+  # solve() with a right-hand side. The other forms do different work.
+  if (inherits(x, "adgeMatrix") &&
+      ((op %in% c("crossprod", "tcrossprod") && !is.null(y)) ||
+       (op == "solve" && is.null(y)))) return(NULL)
   key <- .amatrix_dispatch_signature(x, op, y = y)
   threshold <- cal$thresholds[[backend_name]][[key]]
   if (is.null(threshold)) return(NULL)
@@ -785,9 +783,18 @@ amatrix_benchmark_report <- function(baseline_path = file.path("tools", "baselin
   # A result can stay on the device until it is read, so read it.
   read <- function(z) if (inherits(z, "Matrix")) as.matrix(z)[1L] else z
 
-  old <- mget(c("calibration", "default_policy", "strict_scope"), envir = .amatrix_state,
-              ifnotfound = list(NULL))
-  on.exit(for (name in names(old)) assign(name, old[[name]], envir = .amatrix_state), add = TRUE)
+  # Put back the session's settings. Leave these runs out of an enclosing
+  # trace, and keep a failure here from taking the backend out of use.
+  old <- mget(c("calibration", "default_policy", "strict_scope", "execution"),
+              envir = .amatrix_state, ifnotfound = list(NULL))
+  health <- .amatrix_state$backend_health[[be_name]]
+  on.exit({
+    for (name in names(old)) assign(name, old[[name]], envir = .amatrix_state)
+    if (!.amatrix_backend_health_eligible(be_name)) {
+      .amatrix_state$backend_health[[be_name]] <- health
+    }
+  }, add = TRUE)
+  .amatrix_state$execution <- NULL
   .amatrix_state$default_policy <- "auto"
   .amatrix_state$strict_scope <- FALSE
   # Let the backend run work that the size rules would give to the CPU.
@@ -1000,13 +1007,14 @@ amatrix_benchmark_report <- function(baseline_path = file.path("tools", "baselin
 
   total <- nr * nc
   target <- max(1L, min(total, as.integer(ceiling(total * density))))
-  positions <- sample.int(total, target, replace = FALSE)
+  # Scattered, but without using the caller's random numbers.
+  positions <- order(sin(as.double(seq_len(total))^2))[seq_len(target)]
   rows <- ((positions - 1L) %% nr) + 1L
   cols <- ((positions - 1L) %/% nr) + 1L
 
   missing_cols <- setdiff(seq_len(nc), unique(cols))
   if (length(missing_cols) > 0L) {
-    rows <- c(rows, sample.int(nr, length(missing_cols), replace = TRUE))
+    rows <- c(rows, (missing_cols * 31L) %% nr + 1L)
     cols <- c(cols, missing_cols)
   }
 
