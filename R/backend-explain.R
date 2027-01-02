@@ -33,16 +33,15 @@ amatrix_explain <- function(x, op, y = NULL) {
   stopifnot(inherits(x, "aMatrix"), is.character(op), length(op) == 1L)
 
   plan  <- amatrix_backend_plan(x, op = op, y = y)
-  cal   <- amatrix_calibration_info()
   resid <- amatrix_residency_info(x)
 
-  .amatrix_explain_print(x, op, plan, cal, resid)
+  .amatrix_explain_print(x, op, plan, resid, y)
   invisible(plan)
 }
 
 # -- Formatting helpers --------------------------------------------------------
 
-.amatrix_explain_print <- function(x, op, plan, cal, resid) {
+.amatrix_explain_print <- function(x, op, plan, resid, y = NULL) {
   width <- 72L
   rule  <- function(title = "") {
     pad <- width - nchar(title) - 4L
@@ -82,7 +81,7 @@ amatrix_explain <- function(x, op, y = NULL) {
   cat(sprintf("  chosen: %s  via %s\n\n", plan$chosen, chosen_path_label))
 
   # -- Suggestions -------------------------------------------------------------
-  suggestions <- .amatrix_explain_suggestions(x, op, plan, cal, resid)
+  suggestions <- .amatrix_explain_suggestions(x, op, plan, resid, y)
   if (length(suggestions) > 0L) {
     cat(rule("suggestions"), "\n")
     for (s in suggestions) cat(s, "\n")
@@ -116,20 +115,13 @@ amatrix_explain <- function(x, op, y = NULL) {
     chosen_marker, cand$name, flags, path_label))
 }
 
-.amatrix_explain_suggestions <- function(x, op, plan, cal, resid) {
+.amatrix_explain_suggestions <- function(x, op, plan, resid, y = NULL) {
   s <- character()
   add <- function(...) { s <<- c(s, paste0(...)) }
 
   chosen      <- plan$chosen
   chosen_path <- plan$chosen_path
   preferred   <- plan$preferred[[1L]]
-
-  # -- Calibration missing -----------------------------------------------------
-  if (is.null(cal) && preferred != "cpu") {
-    add("* No calibration data found. GPU dispatch uses static capability")
-    add("  checks only -- GPU may be chosen even when CPU is faster.")
-    add("  \u2192 Run amatrix_calibrate() once to tune thresholds for this machine.")
-  }
 
   # -- CPU fallback analysis ---------------------------------------------------
   if (chosen == "cpu" && preferred != "cpu") {
@@ -160,15 +152,18 @@ amatrix_explain <- function(x, op, y = NULL) {
         next
       }
       if (!isTRUE(cand$calibration_ok)) {
-        n_elem   <- nrow(x) * ncol(x)
-        thresh   <- cal$thresholds[[be]][[op]]
-        thresh_s <- if (!is.null(thresh) && !is.infinite(thresh))
-          formatC(thresh, format = "d", big.mark = ",") else "unknown"
-        add(sprintf(
-          "* '%s' skipped by calibration: %s elements < threshold %s.",
-          be, formatC(n_elem, format="d", big.mark=","), thresh_s))
-        add("  \u2192 Use a larger matrix, or re-run amatrix_calibrate() if the")
-        add("    threshold seems wrong for your hardware.")
+        measured <- .amatrix_calibrated(x, op, be, y)
+        count <- function(n) format(n, big.mark = ",", scientific = FALSE)
+        if (is.null(measured)) {
+          add(sprintf("* '%s' skipped: the built-in size rules expect the CPU to be", be))
+          add("  faster for this operation and size when the data starts on the CPU.")
+        } else if (is.infinite(measured$threshold)) {
+          add(sprintf("* '%s' skipped: amatrix_calibrate() found the CPU faster at", be))
+          add("  every size it tested.")
+        } else {
+          add(sprintf("* '%s' skipped by calibration: workload %s < threshold %s.",
+                      be, count(measured$workload), count(measured$threshold)))
+        }
         next
       }
       if (!cand$supported_cold) {

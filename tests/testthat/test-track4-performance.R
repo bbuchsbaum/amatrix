@@ -18,7 +18,7 @@ test_that(".amatrix_sys_hash returns a stable non-empty string", {
   expect_type(h1, "character")
   expect_true(nzchar(h1))
   expect_identical(h1, h2)                    # deterministic
-  expect_true(startsWith(h1, "v1|"))          # versioned
+  expect_true(startsWith(h1, "v2|"))          # versioned
   expect_true(grepl(R.version$platform, h1, fixed = TRUE))
 })
 

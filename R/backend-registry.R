@@ -624,6 +624,7 @@ amatrix_register_backend <- function(name, backend, overwrite = FALSE) {
       if (!is.null(calibration$thresholds)) {
         calibration$thresholds[[name]] <- NULL
       }
+      calibration$tested[[name]] <- NULL
       if (is.data.frame(calibration$results) && "backend" %in% names(calibration$results)) {
         calibration$results <- calibration$results[calibration$results$backend != name, , drop = FALSE]
       }

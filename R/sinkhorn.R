@@ -15,12 +15,16 @@
 #'   measured on the final result even when early stopping is disabled.
 #' @param check_every Check convergence every \code{check_every} iterations.
 #' @param eps Floor applied to row/column sums before division.
-#' @param mode Execution mode used when coercing a plain matrix. Default
-#'   \code{"fast"} allows accelerated backends to use lower precision.
-#' @param backend Backend name used when coercing a plain matrix. With a fast
-#'   session, sufficiently large plain inputs may use an eligible resident
-#'   backend automatically. Exact mode, small automatic workloads and unsafe
-#'   float32 ranges stay on the CPU. Ignored for an \code{adgeMatrix}.
+#' @param mode Execution mode used when coercing a plain matrix.
+#'   \code{"fast"} permits single precision, which a GPU needs. The default
+#'   \code{NULL} uses the precision of the enclosing
+#'   \code{\link{with_amatrix}()} block or of the session. A block with
+#'   \code{precision = "strict"} always uses double precision on the CPU.
+#' @param backend Backend name used when coercing a plain matrix. When single
+#'   precision is allowed for the block or the session, sufficiently large
+#'   plain inputs may use an eligible resident backend automatically. Exact
+#'   mode, small automatic workloads and unsafe float32 ranges stay on the CPU.
+#'   Ignored for an \code{adgeMatrix}.
 #' @param return_info When \code{TRUE}, return convergence metadata alongside
 #'   the scaled matrix.
 #'
@@ -42,7 +46,7 @@ am_sinkhorn <- function(
   tol = 1e-8,
   check_every = 5L,
   eps = 1e-15,
-  mode = "fast",
+  mode = NULL,
   backend = NULL,
   return_info = FALSE
 ) {
@@ -171,7 +175,7 @@ am_sinkhorn <- function(
 }
 
 .amatrix_sinkhorn_resident_backend <- function(x) {
-  if (!inherits(x, "adgeMatrix") || identical(x@policy, "cpu")) {
+  if (!inherits(x, "adgeMatrix") || .amatrix_host_only(x)) {
     return(NULL)
   }
 

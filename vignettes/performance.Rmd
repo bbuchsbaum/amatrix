@@ -216,18 +216,23 @@ Reading the values, editing the data or changing the shape ends the reuse. Set
 
 ### Should I calibrate?
 
-Usually not, although `amatrix_explain()` suggests it. `amatrix_calibrate()` times the GPU on your computer and replaces
-the size rules above for the operations it measured. It also removes them for
-the operations it didn't measure, so elementwise arithmetic can start using the GPU.
-Its default test
-matrices stop at 1024 × 512, which is below the size where a GPU usually starts to
-win, and its timer is too coarse for the fastest operations. On the M3 Max, running it with
-its default settings turned the GPU off for `%*%` at every size, including large
-products that it speeds up.
+Usually not. If you think the size rules above are wrong for your computer,
+`amatrix_calibrate()` times the CPU and the GPU, and replaces the rules for the
+operations it measured. Close other programs first, because a busy computer
+gives unreliable timings.
 
-If you have tried it and large products stay on the CPU, check
-`amatrix_calibration_info()$thresholds`. `Inf` means "never use the GPU". A
-calibration lasts for the session unless you set `persist = TRUE`. To remove a
+```{r calibrate, eval = FALSE}
+amatrix_calibrate()
+amatrix_calibration_info()$thresholds
+```
+
+Each threshold is the smallest workload that goes to the GPU. `Inf` means that
+the CPU was faster at every size tested. The built-in rules still decide for
+larger matrices than that, and for operations that weren't measured. The test
+matrices are square or twice as tall as wide, so a threshold can be wrong for
+very narrow ones.
+
+A calibration lasts for the session unless you set `persist = TRUE`. To remove a
 saved one, delete `calibration.rds` from the folder that
 `tools::R_user_dir("amatrix", "cache")` gives, then restart R.
 

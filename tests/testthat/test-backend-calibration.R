@@ -153,3 +153,111 @@ test_that("amatrix_calibrate benchmarks spmv and spmm separately", {
     }
   )
 })
+
+test_that("a calibration only decides what it measured", {
+  state <- get(".amatrix_state", envir = asNamespace("amatrix"))
+  old <- state$calibration
+  on.exit(state$calibration <- old, add = TRUE)
+  withr::local_options(amatrix.uncalibrated_min_elements = 100)
+  local_mocked_bindings(.amatrix_host_blas_class = function(op = NULL) "reference")
+  state$calibration <- list(
+    version = "2", calibrated_at = Sys.time(),
+    thresholds = list(mlx = list(gemm = Inf, crossprod = 400)),
+    tested = list(mlx = list(gemm = 1000, crossprod = 400))
+  )
+  ok <- function(n, op, y = NULL) .amatrix_calibration_ok(
+    adgeMatrix(matrix(1, n, n), mode = "fast", backend = "cpu"), op, "mlx", y)
+
+  # The GPU lost at every tested size, so it also loses inside that range.
+  expect_false(ok(10, "matmul", diag(10)))
+  # Past the largest test the size rules decide, as they do without calibration.
+  expect_true(ok(11, "matmul", diag(11)))
+  expect_false(ok(11, "crossprod"))
+  expect_true(ok(20, "crossprod"))
+  # These were not measured. Elementwise work never gains from a cold upload.
+  expect_true(ok(10, "tcrossprod"))
+  expect_false(ok(9, "tcrossprod"))
+  expect_false(ok(100, "ewise"))
+
+  # An older calibration does not say how far it reached.
+  state$calibration$tested <- NULL
+  expect_false(ok(11, "matmul", diag(11)))
+})
+
+test_that("amatrix_calibrate skips a failing call instead of timing it", {
+  state <- get(".amatrix_state", envir = asNamespace("amatrix"))
+  backend <- make_recording_backend(new.env(parent = emptyenv()), supported_ops = c("matmul", "rowSums"))
+  backend$matmul <- backend$matmul_resident <- function(...) stop("device lost")
+  with_registered_backend("failing_calibration", backend, {
+    old <- state$calibration
+    on.exit(state$calibration <- old, add = TRUE)
+    said <- capture_messages(cal <- amatrix_calibrate(
+      backend = "failing_calibration", ops = c("rowSums", "gemm"),
+      sizes = list(c(4L, 4L), c(8L, 4L)), n_reps = 3L
+    ))
+    expect_match(said, "failed, skipped: .*device lost", all = FALSE)
+    expect_match(said, "out of use after an error", all = FALSE)
+    expect_identical(names(cal$thresholds$failing_calibration), "rowSums")
+    expect_equal(cal$tested$failing_calibration, list(rowSums = 32))
+    expect_true(all(cal$results$cpu_ms > 0 & cal$results$gpu_ms > 0))
+  })
+})
+
+test_that("calibration times calls that are shorter than a clock tick", {
+  expect_gt(.amatrix_time_ms(function() NULL, 3L), 0)
+  slow <- .amatrix_time_ms(function() Sys.sleep(0.03), 50L, budget = 0.05)
+  expect_gte(slow, 25)
+  largest <- function(op) max(vapply(.amatrix_calibration_sizes(op), prod, 1))
+  expect_gte(largest("gemm"), 4096 * 2048)
+  expect_gte(largest("crossprod"), 4096 * 2048)
+})
+
+test_that("calibration times the operators that users call and restores the session", {
+  state <- get(".amatrix_state", envir = asNamespace("amatrix"))
+  backend <- make_recording_backend(new.env(parent = emptyenv()), supported_ops = c("matmul", "qr"))
+  with_registered_backend("operator_calibration", backend, {
+    old <- state$calibration
+    on.exit(state$calibration <- old, add = TRUE)
+    policy <- state$default_policy
+    # A saved "never" and a strict block must not stop the measurement.
+    state$calibration <- list(thresholds = list(operator_calibration = list(gemm = Inf)))
+    with_amatrix(precision = "strict", code = {
+      cal <- amatrix_calibrate("operator_calibration", ops = "gemm", sizes = list(c(6L, 4L)),
+                               n_reps = 3L, quiet = TRUE)
+      expect_true(state$strict_scope)
+    })
+    expect_identical(cal$results$op, "gemm")
+    expect_identical(state$calibration, cal)
+    expect_identical(state$default_policy, policy)
+    expect_false(isTRUE(state$strict_scope))
+
+    # Base R's QR is very slow for a rank-deficient matrix, so don't time one.
+    seen <- NULL
+    real_qr <- backend$qr
+    state$backends$operator_calibration$qr <- function(x, ...) {
+      seen <<- as.matrix(x)
+      real_qr(x, ...)
+    }
+    .amatrix_benchmark_op("operator_calibration", backend, "qr", 32L, 16L, "strict", 1L)
+    expect_identical(base::qr(seen)$rank, 16L)
+  })
+})
+
+test_that("amatrix_explain says which rule kept an operation on the CPU", {
+  state <- get(".amatrix_state", envir = asNamespace("amatrix"))
+  old <- state$calibration
+  on.exit(state$calibration <- old, add = TRUE)
+  x <- adgeMatrix(matrix(1, 10, 10), mode = "fast", backend = "mlx")
+  plan <- list(chosen = "cpu", chosen_path = "cold", preferred = c("mlx", "cpu"),
+               candidates = list(list(name = "mlx", registered = TRUE, available = TRUE,
+                 precision_compatible = TRUE, calibration_ok = FALSE, supported_cold = TRUE)))
+  said <- function() paste(.amatrix_explain_suggestions(x, "matmul", plan, NULL, diag(10)),
+                           collapse = " ")
+  state$calibration <- NULL
+  expect_match(said(), "built-in size rules")
+  state$calibration <- list(version = "2", thresholds = list(mlx = list(gemm = 5000)))
+  expect_match(said(), "workload 1,000 < threshold 5,000", fixed = TRUE)
+  state$calibration <- list(version = "2", thresholds = list(mlx = list(gemm = Inf)),
+                            tested = list(mlx = list(gemm = 1000)))
+  expect_match(said(), "every size it tested")
+})

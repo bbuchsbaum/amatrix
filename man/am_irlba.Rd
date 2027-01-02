@@ -9,7 +9,7 @@ am_irlba(
   nv = 5,
   nu = nv,
   ...,
-  mode = "fast",
+  mode = NULL,
   backend = NULL,
   implementation = c("compat", "block"),
   block_size = NULL,
@@ -29,8 +29,11 @@ are coerced via \code{adgeMatrix(A, mode=mode, backend=backend)}.}
 S4 dispatch and cannot be GPU-accelerated.}
 
 \item{mode}{Execution mode passed to \code{adgeMatrix()} when coercing.
-\code{"fast"} permits float32 and enables GPU routing. Ignored if \code{A}
-is already an \code{adgeMatrix} or \code{adgCMatrix}.}
+\code{"fast"} permits single precision, which a GPU needs. The default
+\code{NULL} uses the precision of the enclosing
+\code{\link{with_amatrix}()} block or of the session. A block with
+\code{precision = "strict"} always uses double precision on the CPU.
+Ignored if \code{A} is already an \code{adgeMatrix} or \code{adgCMatrix}.}
 
 \item{backend}{Backend name (e.g. \code{"mlx"}, \code{"arrayfire"}).
 Ignored if \code{A} is already an amatrix object.}

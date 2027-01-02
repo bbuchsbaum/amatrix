@@ -10,8 +10,11 @@
 #' @param nv Number of right singular vectors.
 #' @param nu Number of left singular vectors. Defaults to \code{nv}.
 #' @param mode Execution mode passed to \code{adgeMatrix()} when coercing.
-#'   \code{"fast"} permits float32 and enables GPU routing. Ignored if \code{A}
-#'   is already an \code{adgeMatrix} or \code{adgCMatrix}.
+#'   \code{"fast"} permits single precision, which a GPU needs. The default
+#'   \code{NULL} uses the precision of the enclosing
+#'   \code{\link{with_amatrix}()} block or of the session. A block with
+#'   \code{precision = "strict"} always uses double precision on the CPU.
+#'   Ignored if \code{A} is already an \code{adgeMatrix} or \code{adgCMatrix}.
 #' @param backend Backend name (e.g. \code{"mlx"}, \code{"arrayfire"}).
 #'   Ignored if \code{A} is already an amatrix object.
 #' @param implementation Lanczos implementation to use. \code{"compat"}
@@ -53,7 +56,7 @@ am_irlba <- function(A,
                      nv = 5,
                      nu = nv,
                      ...,
-                     mode = "fast",
+                     mode = NULL,
                      backend = NULL,
                      implementation = c("compat", "block"),
                      block_size = NULL,
@@ -137,7 +140,10 @@ am_irlba <- function(A,
 #'   converge in fewer restarts at the cost of more memory and work per
 #'   restart. Default is \code{max(nv + 20L, 3L * nv)}.
 #' @param v0 Optional starting vector (length \code{ncol(A)}).
-#' @param mode,backend Passed to \code{adgeMatrix()} when coercing.
+#' @param mode,backend Passed to \code{adgeMatrix()} when coercing. The GPU is
+#'   used only when single precision is allowed, by \code{mode = "fast"}, the
+#'   enclosing \code{\link{with_amatrix}()} block, the session default or
+#'   \code{A} itself. Otherwise the call falls back to \code{am_irlba()}.
 #'
 #' @return A list with components \code{d}, \code{u}, \code{v}, \code{iter},
 #'   \code{mprod}, compatible with \code{irlba::irlba()}.
@@ -160,17 +166,18 @@ am_irlba_native <- function(A,
                              maxit = 100L,
                              work  = max(nv + 20L, 3L * nv),
                              v0    = NULL,
-                             mode  = "fast",
+                             mode  = NULL,
                              backend = NULL) {
 
   if (!inherits(A, c("adgeMatrix", "adgCMatrix"))) {
     A <- adgeMatrix(A, mode = mode, backend = backend)
   }
 
-  af_ok <- .am_af_ok()
+  # The ArrayFire kernel computes in single precision, so it needs permission.
+  allowed <- identical(A@precision, "fast") && !.amatrix_host_only(A)
 
-  if (!af_ok) {
-    if (!isTRUE(.amatrix_state$irlba_native_fallback_noted)) {
+  if (!allowed || !.am_af_ok()) {
+    if (allowed && !isTRUE(.amatrix_state$irlba_native_fallback_noted)) {
       .amatrix_state$irlba_native_fallback_noted <- TRUE
       message("irlba_native: ArrayFire unavailable, falling back to am_irlba (noted once per session)")
     }
@@ -460,7 +467,8 @@ am_irlba_native <- function(A,
   if (!inherits(A, "adgeMatrix")) {
     return(.amatrix_block_lanczos_compile_operator(A, op = "matmul"))
   }
-  if (!identical(A@preferred_backend, "mlx") || !identical(A@precision, "fast")) {
+  if (!identical(A@preferred_backend, "mlx") || !identical(A@precision, "fast") ||
+      .amatrix_host_only(A)) {
     return(.amatrix_block_lanczos_compile_operator(A, op = "matmul"))
   }
 
@@ -506,7 +514,7 @@ am_irlba_native <- function(A,
 }
 
 .amatrix_block_lanczos_compile_operator <- function(A, op) {
-  if (!inherits(A, "aMatrix")) {
+  if (!inherits(A, "aMatrix") || .amatrix_host_only(A)) {
     return(NULL)
   }
 
@@ -528,7 +536,8 @@ am_irlba_native <- function(A,
   if (!inherits(A, "adgeMatrix")) {
     return(.amatrix_block_lanczos_compile_operator(A, op = "crossprod"))
   }
-  if (!identical(A@preferred_backend, "mlx") || !identical(A@precision, "fast")) {
+  if (!identical(A@preferred_backend, "mlx") || !identical(A@precision, "fast") ||
+      .amatrix_host_only(A)) {
     return(.amatrix_block_lanczos_compile_operator(A, op = "crossprod"))
   }
 
@@ -709,7 +718,7 @@ am_irlba_native <- function(A,
   if (is.null(backend_name)) {
     if (!inherits(A, "adgeMatrix") ||
         !identical(A@preferred_backend, "mlx") ||
-        !identical(A@precision, "fast")) {
+        !identical(A@precision, "fast") || .amatrix_host_only(A)) {
       return(as.matrix(A %*% q_block))
     }
     backend_name <- "mlx"
@@ -787,7 +796,10 @@ am_irlba_native <- function(A,
 #'   starting value is chosen automatically and doubled until the residuals
 #'   meet \code{tol}. An explicit value is used as given.
 #' @param mode Execution mode passed to \code{adgeMatrix()} when coercing
-#'   plain matrices.
+#'   plain matrices. \code{"fast"} permits single precision, which a GPU needs.
+#'   The default \code{NULL} uses the precision of the enclosing
+#'   \code{\link{with_amatrix}()} block or of the session. A block with
+#'   \code{precision = "strict"} always uses double precision on the CPU.
 #' @param backend Backend name passed to \code{adgeMatrix()} when coercing
 #'   plain matrices. Ignored when \code{A} is already an \code{aMatrix}.
 #' @param tol Convergence tolerance on the residuals
@@ -819,7 +831,7 @@ am_block_lanczos <- function(A,
                              nu = nv,
                              block_size = NULL,
                              n_steps = NULL,
-                             mode = "fast",
+                             mode = NULL,
                              backend = NULL,
                              tol = 1e-5) {
   if (!inherits(A, c("adgeMatrix", "adgCMatrix"))) {
@@ -1018,7 +1030,7 @@ am_block_svd <- function(A,
                          k,
                          block_size = NULL,
                          n_steps = NULL,
-                         mode = "fast",
+                         mode = NULL,
                          backend = NULL,
                          tol = 1e-5) {
   am_block_lanczos(
