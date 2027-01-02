@@ -29,11 +29,15 @@
 #'   \code{"rowSums"}, \code{"colSums"}, \code{"qr"}, \code{"chol"},
 #'   \code{"solve"}, \code{"svd"}.
 #' @param sizes List of integer vectors of length 2 giving
-#'   \code{c(nrow, ncol)} test matrix dimensions.
+#'   \code{c(nrow, ncol)} test matrix dimensions. The default \code{NULL} goes
+#'   up to 4096 by 2048 for \code{"gemm"} and \code{"crossprod"}, where a GPU
+#'   needs large inputs to win, and up to 1024 by 512 for the others.
 #' @param sparse_densities Numeric vector of target fill densities used
 #'   when benchmarking \code{"spmv"} and \code{"spmm"}.
 #' @param n_reps Positive integer. Number of timed repetitions per
-#'   benchmark cell, after 2 warm-up repetitions.
+#'   benchmark cell, after 2 warm-up repetitions. Very short operations are
+#'   timed in groups. Repetitions of slow ones stop after about a second, once
+#'   there are three.
 #' @param margin Non-negative numeric less than 1. Fraction by which
 #'   GPU median time must beat CPU to count as a GPU win (default
 #'   \code{0.10} means GPU must be at least 10\% faster).
@@ -44,9 +48,16 @@
 #'   ask for it.
 #' @param quiet Logical. Suppress progress messages.
 #'
+#' @details A threshold applies only to what was measured. The built-in size
+#'   rules still decide for operations without a measurement, and for inputs
+#'   larger than any tested if the GPU didn't win at the largest size. All test matrices are
+#'   square or twice as tall as wide, so a threshold can be wrong for very
+#'   narrow ones.
+#'
 #' @return Invisibly, a list with elements \code{version},
 #'   \code{calibrated_at} (POSIXct), \code{thresholds} (nested list
-#'   keyed by backend then op), and \code{results} (data.frame of all
+#'   keyed by backend then op), \code{tested} (the largest workload measured,
+#'   in the same form), and \code{results} (data.frame of all
 #'   benchmark measurements).
 #'
 #' @examples
@@ -62,7 +73,7 @@
 amatrix_calibrate <- function(
   backend  = NULL,
   ops      = c("gemm", "gemv", "crossprod", "rowSums", "colSums", "qr", "chol", "solve", "svd"),
-  sizes    = list(c(64L, 32L), c(128L, 64L), c(256L, 128L), c(512L, 256L), c(1024L, 512L)),
+  sizes    = NULL,
   sparse_densities = c(0.01, 0.05, 0.20),
   n_reps   = 10L,
   margin   = 0.10,
@@ -71,7 +82,7 @@ amatrix_calibrate <- function(
 ) {
   stopifnot(
     is.character(ops), length(ops) >= 1L,
-    is.list(sizes), length(sizes) >= 1L,
+    is.null(sizes) || (is.list(sizes) && length(sizes) >= 1L),
     is.numeric(n_reps), n_reps >= 1L,
     is.numeric(margin), margin >= 0, margin < 1
   )
@@ -87,6 +98,7 @@ amatrix_calibrate <- function(
 
   all_rows <- list()
   thresholds <- list()
+  tested <- list()
 
   for (be in backend) {
     be_obj <- tryCatch(.amatrix_get_backend(be), error = function(e) NULL)
@@ -104,7 +116,7 @@ amatrix_calibrate <- function(
 
       density_values <- if (op %in% c("spmv", "spmm")) sparse_densities else NA_real_
       for (density in density_values) {
-      for (sz in sizes) {
+      for (sz in sizes %||% .amatrix_calibration_sizes(op)) {
         nr <- as.integer(sz[[1L]])
         nc <- as.integer(sz[[2L]])
 
@@ -115,11 +127,14 @@ amatrix_calibrate <- function(
 
         row <- tryCatch(
           .amatrix_benchmark_op(be, be_obj, op, nr, nc, precision, n_reps, sparse_density = density),
-          error = function(e) NULL
+          error = function(e) conditionMessage(e)
         )
 
-        if (is.null(row)) {
-          if (!quiet) message(" failed, skipped")
+        if (!is.list(row)) {
+          if (!quiet) message(
+            if (is.null(row)) " not supported at this size, skipped"
+            else paste(" failed, skipped:", row)
+          )
           next
         }
 
@@ -127,7 +142,7 @@ amatrix_calibrate <- function(
         row$gpu_wins <- row$gpu_ms < row$cpu_ms * (1 - margin)
 
         if (!quiet) message(sprintf(
-          " cpu=%.1fms  gpu=%.1fms  speedup=%.2fx  %s",
+          " cpu=%.3gms  gpu=%.3gms  speedup=%.2fx  %s",
           row$cpu_ms, row$gpu_ms,
           row$cpu_ms / row$gpu_ms,
           if (row$gpu_wins) "GPU wins" else "CPU wins"
@@ -143,6 +158,7 @@ amatrix_calibrate <- function(
     results_be <- do.call(rbind, lapply(be_rows, as.data.frame, stringsAsFactors = FALSE))
     all_rows   <- c(all_rows, be_rows)
     thresholds[[be]] <- .amatrix_derive_thresholds(results_be, unique(results_be$op))
+    tested[[be]] <- lapply(split(results_be$elements, results_be$op), max)
   }
 
   results_df <- if (length(all_rows) > 0L) {
@@ -163,6 +179,7 @@ amatrix_calibrate <- function(
     calibrated_at = Sys.time(),
     sys_hash      = .amatrix_sys_hash(),
     thresholds    = thresholds,
+    tested        = tested,
     results       = results_df
   )
 
@@ -182,15 +199,14 @@ amatrix_calibrate <- function(
   }
 
   if (!quiet) {
-    message("\nThresholds (min elements for GPU dispatch on cold path):")
+    message("\nThresholds (smallest workload sent to the GPU, for data not already there):")
     for (be in names(thresholds)) {
       for (op in names(thresholds[[be]])) {
         thresh <- thresholds[[be]][[op]]
         message(sprintf("  %-12s %-10s  %s",
           be, op,
-          if (is.infinite(thresh)) "never (CPU always faster)"
-          else if (thresh == 0L)   "always (GPU always faster)"
-          else                     sprintf(">= %d elements", thresh)
+          if (is.infinite(thresh)) "none (CPU won at the largest size tested)"
+          else paste(">=", format(thresh, big.mark = ",", scientific = FALSE))
         ))
       }
     }
@@ -396,16 +412,33 @@ amatrix_benchmark_report <- function(baseline_path = file.path("tools", "baselin
   # fields that would change if the calibration target moves. Using the
   # fields directly (joined by pipe) keeps the implementation base-R-only
   # and makes hash mismatches self-documenting in the cache file.
+  # v2: earlier calibrations timed a slower path than the one in use.
   paste0(
-    "v1|",
+    "v2|",
     Sys.info()[["sysname"]], "|",
     Sys.info()[["release"]], "|",
     Sys.info()[["machine"]], "|",
     R.version$platform, "|",
-    R.version$major, ".", R.version$minor,
+    R.version$major, ".", R.version$minor, "|",
+    .amatrix_cpu_model(),
     # Thresholds measured before large products used Accelerate are too low.
     if (.amatrix_direct_accelerate()) "|accelerate"
   )
+}
+
+# Two Macs with different chips can otherwise look the same.
+.amatrix_cpu_model <- function() {
+  model <- .amatrix_state$cpu_model
+  if (is.null(model)) {
+    model <- tryCatch(suppressWarnings(switch(Sys.info()[["sysname"]],
+      Darwin = system2("/usr/sbin/sysctl", c("-n", "machdep.cpu.brand_string"), stdout = TRUE, stderr = FALSE),
+      Linux = sub("^[^:]*:\\s*", "", grep("^model name", readLines("/proc/cpuinfo"), value = TRUE)),
+      Sys.getenv("PROCESSOR_IDENTIFIER")
+    )), error = function(e) "")
+    model <- if (length(model)) model[[1L]] else ""
+    .amatrix_state$cpu_model <- model
+  }
+  model
 }
 
 # Lazy-load calibration from disk on first use. Invalidates the cached file
@@ -432,19 +465,13 @@ amatrix_benchmark_report <- function(baseline_path = file.path("tools", "baselin
   # A readable but malformed cache file must never break dispatch.
   if (!is.list(cal) || !is.list(cal$thresholds)) return(invisible(NULL))
 
-  # Version gate — v1 is grandfathered with NULL hash (will re-calibrate on
-  # next explicit amatrix_calibrate() call). v2+ carries sys_hash.
-  if (!identical(cal$version, "1") && !identical(cal$version, "2")) {
-    return(invisible(NULL))
-  }
+  # Version 1 had no hash and was measured with the old, slower GPU path.
+  if (!identical(cal$version, "2")) return(invisible(NULL))
 
-  # Hardware invalidation for v2+: skip the cache if the hash does not match.
-  if (identical(cal$version, "2")) {
-    current_hash <- tryCatch(.amatrix_sys_hash(), error = function(e) NULL)
-    if (is.null(current_hash) || !identical(cal$sys_hash, current_hash)) {
-      # Stale — do NOT populate state. Caller must re-calibrate.
-      return(invisible(NULL))
-    }
+  # Skip the cache if the hardware, R or the measurement method changed.
+  current_hash <- tryCatch(.amatrix_sys_hash(), error = function(e) NULL)
+  if (is.null(current_hash) || !identical(cal$sys_hash, current_hash)) {
+    return(invisible(NULL))
   }
 
   .amatrix_state$calibration <- cal
@@ -452,23 +479,38 @@ amatrix_benchmark_report <- function(baseline_path = file.path("tools", "baselin
 }
 
 # Returns TRUE when the workload clears the calibrated threshold for
-# (op class, backend). Always returns TRUE when no calibration data exists
-# (backward compatible) or for the CPU backend.
+# (op class, backend). Without a measurement that covers it, the built-in size
+# rules decide. Always TRUE for the CPU backend.
 .amatrix_calibration_ok <- function(x, op, backend_name, y = NULL) {
   if (backend_name == "cpu") return(TRUE)
   .amatrix_load_calibration(use_negative_cache = TRUE)
+  measured <- .amatrix_calibrated(x, op, backend_name, y)
+  if (is.null(measured)) return(.amatrix_uncalibrated_ok(x, op, backend_name, y))
+  measured$workload >= measured$threshold
+}
+
+# The calibrated threshold and the workload to compare with it, or NULL if the
+# calibration says nothing about this case. The threshold is infinite if the
+# GPU didn't win at the largest workload tested, and holds only up to there.
+.amatrix_calibrated <- function(x, op, backend_name, y = NULL) {
   cal <- .amatrix_state$calibration
-  if (is.null(cal)) return(.amatrix_uncalibrated_ok(x, op, backend_name, y))
-
-  op_key <- .amatrix_dispatch_signature(x, op, y = y)
-  thresh <- cal$thresholds[[backend_name]][[op_key]]
-  if (is.null(thresh)) return(TRUE)     # op not benchmarked
-  if (is.infinite(thresh)) return(FALSE) # GPU never wins
-
+  if (is.null(cal)) return(NULL)
+  # The dense cross-product was measured for one matrix with itself, and
+  # solve() with a right-hand side. The other forms do different work.
+  if (inherits(x, "adgeMatrix") &&
+      ((op %in% c("crossprod", "tcrossprod") && !is.null(y)) ||
+       (op == "solve" && is.null(y)))) return(NULL)
+  key <- .amatrix_dispatch_signature(x, op, y = y)
+  threshold <- cal$thresholds[[backend_name]][[key]]
+  if (is.null(threshold)) return(NULL)
   workload <- .amatrix_dispatch_workload(x, op, y = y)
-  if (!is.finite(workload) || workload == 0) return(TRUE)
-
-  workload >= thresh
+  if (is.infinite(threshold)) {
+    largest <- cal$tested[[backend_name]][[key]]
+    if (!is.null(largest) && isTRUE(workload > largest)) return(NULL)
+  } else if (!is.finite(workload) || workload == 0) {
+    return(NULL)
+  }
+  list(threshold = threshold, workload = workload)
 }
 
 # Routing rule for the accelerator backends when the user has not run
@@ -662,106 +704,125 @@ amatrix_benchmark_report <- function(baseline_path = file.path("tools", "baselin
   worth_upload
 }
 
-# Benchmark one (backend, op, size) cell. Returns a one-row list.
+.amatrix_calibration_sizes <- function(op) {
+  sizes <- list(c(64L, 32L), c(128L, 64L), c(256L, 128L), c(512L, 256L), c(1024L, 512L))
+  if (op %in% c("gemm", "crossprod")) {
+    sizes <- c(sizes, list(c(2048L, 1024L), c(2048L, 2048L), c(4096L, 2048L)))
+  }
+  sizes
+}
+
+# Median time of one call in milliseconds. Short calls are repeated until a
+# group is long enough for the clock, which ticks more slowly on Windows.
+.amatrix_time_ms <- function(fn, reps, budget = 1,
+                             resolution = if (.Platform$OS.type == "windows") 0.02 else 0.002) {
+  run <- function(calls) {
+    start <- Sys.time()
+    for (i in seq_len(calls)) fn()
+    max(0, as.numeric(Sys.time() - start, units = "secs"))
+  }
+  run(1L)
+  calls <- 1L
+  took <- run(calls)
+  while (took < resolution && calls < 1e6) {
+    calls <- calls * 4L
+    took <- run(calls)
+  }
+  times <- numeric()
+  while (length(times) < reps && (length(times) < 3L || sum(times) < budget)) {
+    times <- c(times, run(calls))
+  }
+  stats::median(times) / calls * 1000
+}
+
+# Benchmark one (backend, op, size) cell. Returns a one-row list, or NULL if
+# the backend does not run the cell. Both sides use the operators that users
+# call, on newly wrapped matrices, because a backend's own functions can take a
+# much slower path than the one the planner chooses.
 .amatrix_benchmark_op <- function(be_name, be_obj, op, nr, nc, precision, n_reps, sparse_density = NA_real_) {
-  X_host  <- matrix(seq_len(nr * nc) / (nr * nc + 1L), nr, nc)
-  Y_host <- matrix(seq_len(nc * nc) / (nc * nc + 1L), nc, nc)
-  v_host <- matrix(seq_len(nc) / (nc + 1L), nc, 1L)
-  spd_host <- crossprod(X_host) + diag(nc)  # nc×nc SPD for chol
-  solve_rhs_width <- min(max(2L, getOption("amatrix.calibration.solve_rhs_width", 8L)), max(2L, nc))
-  solve_rhs_host <- matrix(seq_len(nc * solve_rhs_width) / (nc * solve_rhs_width + 1L), nc, solve_rhs_width)
+  sparse <- op %in% c("spmv", "spmm")
+  # Regular values such as 1, 2, 3, ... give a matrix of rank two, which base
+  # R's QR handles very slowly. These have full rank and use no random numbers.
+  values <- function(nrow, ncol) matrix(sin(as.double(seq_len(nrow * ncol))^2), nrow, ncol)
+  width_option <- if (sparse) "amatrix.calibration.spmm_rhs_width" else "amatrix.calibration.solve_rhs_width"
+  rhs_width <- min(max(2L, getOption(width_option, 8L)), max(2L, nc))
   svd_rank <- min(nr, nc, max(1L, as.integer(getOption("amatrix.calibration.svd_rank", 16L))))
 
-  X_adge  <- as_adgeMatrix(X_host,  preferred_backend = be_name, precision = precision)
-  Y_adge <- as_adgeMatrix(Y_host, preferred_backend = be_name, precision = precision)
-  v_adge <- as_adgeMatrix(v_host, preferred_backend = be_name, precision = precision)
-  SPD_adge <- as_adgeMatrix(spd_host, preferred_backend = be_name, precision = precision)
-  solve_rhs_adge <- as_adgeMatrix(solve_rhs_host, preferred_backend = be_name, precision = precision)
-
-  if (op %in% c("spmv", "spmm")) {
-    X_sparse_host <- .amatrix_sparse_benchmark_matrix(nr, nc, density = sparse_density)
-    rhs_width <- if (identical(op, "spmv")) 1L else min(max(2L, getOption("amatrix.calibration.spmm_rhs_width", 8L)), max(2L, nc))
-    rhs_host <- matrix(seq_len(nc * rhs_width) / (nc * rhs_width + 1L), nc, rhs_width)
-    X_sparse <- as_adgCMatrix(X_sparse_host, preferred_backend = be_name, precision = precision)
-    rhs_adge <- as_adgeMatrix(rhs_host, preferred_backend = be_name, precision = precision)
-
-    if (!isTRUE(be_obj$supports("matmul", X_sparse, y = rhs_adge))) {
-      return(NULL)
-    }
-
-    cpu_fn <- function() X_sparse_host %*% rhs_host
-    gpu_fn <- function() be_obj$matmul(X_sparse, rhs_adge)
-    nnz <- length(X_sparse_host@x)
-    density_value <- .amatrix_sparse_density(X_sparse_host)
-    density_bucket <- .amatrix_sparse_density_bucket(density_value)
-    op_label <- paste0(op, ":", density_bucket)
-    workload <- as.integer(nnz * rhs_width)
-  } else {
-    probe_y <- switch(op,
-      gemm = Y_adge,
-      gemv = v_adge,
-      solve = solve_rhs_adge,
-      NULL
-    )
-    if (!isTRUE(.amatrix_backend_supports_benchmark_cell(be_obj, op, X_adge, probe_y, SPD_adge))) {
-      return(NULL)
-    }
-
-    cpu_fn <- switch(op,
-      gemm      = function() X_host %*% Y_host,
-      gemv      = function() X_host %*% v_host,
-      crossprod = function() base::crossprod(X_host),
-      rowSums   = function() base::rowSums(X_host),
-      colSums   = function() base::colSums(X_host),
-      qr        = function() base::qr(X_host),
-      chol      = function() base::chol(spd_host),
-      solve     = function() base::solve(spd_host, solve_rhs_host),
-      svd       = function() base::svd(X_host, nu = svd_rank, nv = svd_rank)
-    )
-    gpu_fn <- switch(op,
-      gemm      = function() be_obj$matmul(X_adge, Y_adge),
-      gemv      = function() be_obj$matmul(X_adge, v_adge),
-      crossprod = function() be_obj$crossprod(X_adge),
-      rowSums   = function() be_obj$rowSums(X_adge),
-      colSums   = function() be_obj$colSums(X_adge),
-      qr        = function() be_obj$qr(X_adge),
-      chol      = function() be_obj$chol(SPD_adge),
-      solve     = function() be_obj$solve(SPD_adge, solve_rhs_adge),
-      svd       = function() be_obj$svd(X_adge, nu = svd_rank, nv = svd_rank)
-    )
-    nnz <- NA_integer_
-    density_value <- NA_real_
-    density_bucket <- NA_character_
-    op_label <- op
-    workload <- .amatrix_benchmark_workload(op, nr, nc)
+  X <- if (sparse) .amatrix_sparse_benchmark_matrix(nr, nc, density = sparse_density) else values(nr, nc)
+  if (op %in% c("chol", "solve")) X <- crossprod(X) + diag(nc)
+  Y <- switch(op,
+    gemm = values(nc, nc),
+    gemv = , spmv = values(nc, 1L),
+    solve = , spmm = values(nc, rhs_width),
+    NULL
+  )
+  on_backend <- function(z) {
+    wrap <- if (inherits(z, "sparseMatrix")) as_adgCMatrix else as_adgeMatrix
+    wrap(z, preferred_backend = be_name, policy = "auto", precision = precision)
+  }
+  on_cpu <- function(z) {
+    wrap <- if (inherits(z, "sparseMatrix")) as_adgCMatrix else as_adgeMatrix
+    wrap(z, preferred_backend = "cpu", policy = "cpu", precision = "strict")
+  }
+  base_op <- if (op %in% c("gemm", "gemv", "spmv", "spmm")) "matmul" else op
+  if (!isTRUE(be_obj$supports(base_op, on_backend(X), y = if (!is.null(Y)) on_backend(Y)))) {
+    return(NULL)
   }
 
-  # Two warm-up reps each (discard compilation cost for GPU, cache for CPU)
-  for (i in seq_len(2L)) tryCatch(cpu_fn(), error = function(e) NULL)
-  for (i in seq_len(2L)) tryCatch(gpu_fn(), error = function(e) NULL)
+  run <- switch(op,
+    gemm = , gemv = , spmv = , spmm = function(wrap) wrap(X) %*% wrap(Y),
+    crossprod = function(wrap) crossprod(wrap(X)),
+    rowSums = function(wrap) rowSums(wrap(X)),
+    colSums = function(wrap) colSums(wrap(X)),
+    qr = function(wrap) qr(wrap(X)),
+    chol = function(wrap) chol(wrap(X)),
+    solve = function(wrap) solve(wrap(X), wrap(Y)),
+    svd = function(wrap) svd(wrap(X), nu = svd_rank, nv = svd_rank)
+  )
+  # A result can stay on the device until it is read, so read it.
+  read <- function(z) if (inherits(z, "Matrix")) as.matrix(z)[1L] else z
 
-  .time_ms <- function(fn, reps) {
-    times <- vapply(seq_len(reps), function(i) {
-      t0 <- proc.time()[["elapsed"]]
-      tryCatch(fn(), error = function(e) NULL)
-      (proc.time()[["elapsed"]] - t0) * 1000
-    }, numeric(1))
-    median(times)
-  }
+  # Put back the session's settings. Leave these runs out of an enclosing
+  # trace, and keep a failure here from taking the backend out of use.
+  old <- mget(c("calibration", "default_policy", "strict_scope", "execution"),
+              envir = .amatrix_state, ifnotfound = list(NULL))
+  health <- .amatrix_state$backend_health[[be_name]]
+  on.exit({
+    for (name in names(old)) assign(name, old[[name]], envir = .amatrix_state)
+    if (!.amatrix_backend_health_eligible(be_name)) {
+      .amatrix_state$backend_health[[be_name]] <- health
+    }
+  }, add = TRUE)
+  .amatrix_state$execution <- NULL
+  .amatrix_state$default_policy <- "auto"
+  .amatrix_state$strict_scope <- FALSE
+  # Let the backend run work that the size rules would give to the CPU.
+  keys <- c("gemm", "gemv", "crossprod", "rowSums", "colSums", "qr", "chol", "solve", "svd",
+            outer(c("spmv:", "spmm:"), c("ultra_sparse", "sparse", "semi_dense", "denseish"), paste0))
+  .amatrix_state$calibration <- list(
+    thresholds = structure(list(as.list(structure(numeric(length(keys)), names = keys))), names = be_name)
+  )
 
-  cpu_ms <- .time_ms(cpu_fn, n_reps)
-  gpu_ms <- .time_ms(gpu_fn, n_reps)
+  # An error ends the cell. Timing it would make a broken call look fast.
+  events <- amatrix_trace(read(run(on_backend)))$events
+  events <- events[events$backend == be_name, ]
+  if (!all(events$success)) stop(events$reason[!events$success][[1L]], call. = FALSE)
+  if (!nrow(events)) return(NULL)
+  gpu_ms <- .amatrix_time_ms(function() read(run(on_backend)), n_reps)
+  cpu_ms <- .amatrix_time_ms(function() read(run(on_cpu)), n_reps)
 
+  density_value <- if (sparse) .amatrix_sparse_density(X) else NA_real_
+  density_bucket <- if (sparse) .amatrix_sparse_density_bucket(density_value) else NA_character_
   list(
     backend  = be_name,
-    op       = op_label,
+    op       = if (sparse) paste0(op, ":", density_bucket) else op,
     op_base  = op,
     nrow     = nr,
     ncol     = nc,
-    nnz      = nnz,
+    nnz      = if (sparse) length(X@x) else NA_integer_,
     density  = density_value,
     density_bucket = density_bucket,
-    elements = workload,
+    elements = if (sparse) length(X@x) * ncol(Y) else .amatrix_benchmark_workload(op, nr, nc),
     cpu_ms   = cpu_ms,
     gpu_ms   = gpu_ms
   )
@@ -818,12 +879,6 @@ amatrix_benchmark_report <- function(baseline_path = file.path("tools", "baselin
     return("matmul" %in% caps)
   }
   op %in% caps
-}
-
-.amatrix_backend_supports_benchmark_cell <- function(backend, op, X_adge, y_arg = NULL, SPD_adge = NULL) {
-  mapped_op <- if (op %in% c("gemm", "gemv")) "matmul" else op
-  x_arg <- if (op %in% c("chol", "solve")) SPD_adge else X_adge
-  isTRUE(backend$supports(mapped_op, x_arg, y = y_arg))
 }
 
 .amatrix_rhs_dims <- function(y) {
@@ -951,13 +1006,14 @@ amatrix_benchmark_report <- function(baseline_path = file.path("tools", "baselin
 
   total <- nr * nc
   target <- max(1L, min(total, as.integer(ceiling(total * density))))
-  positions <- sample.int(total, target, replace = FALSE)
+  # Scattered, but without using the caller's random numbers.
+  positions <- order(sin(as.double(seq_len(total))^2))[seq_len(target)]
   rows <- ((positions - 1L) %% nr) + 1L
   cols <- ((positions - 1L) %/% nr) + 1L
 
   missing_cols <- setdiff(seq_len(nc), unique(cols))
   if (length(missing_cols) > 0L) {
-    rows <- c(rows, sample.int(nr, length(missing_cols), replace = TRUE))
+    rows <- c(rows, (missing_cols * 31L) %% nr + 1L)
     cols <- c(cols, missing_cols)
   }
 

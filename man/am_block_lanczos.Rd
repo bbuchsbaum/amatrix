@@ -11,7 +11,7 @@ am_block_lanczos(
   nu = nv,
   block_size = NULL,
   n_steps = NULL,
-  mode = "fast",
+  mode = NULL,
   backend = NULL,
   tol = 1e-05
 )
@@ -21,7 +21,7 @@ am_block_svd(
   k,
   block_size = NULL,
   n_steps = NULL,
-  mode = "fast",
+  mode = NULL,
   backend = NULL,
   tol = 1e-05
 )
@@ -44,7 +44,10 @@ starting value is chosen automatically and doubled until the residuals
 meet \code{tol}. An explicit value is used as given.}
 
 \item{mode}{Execution mode passed to \code{adgeMatrix()} when coercing
-plain matrices.}
+plain matrices. \code{"fast"} permits single precision, which a GPU needs.
+The default \code{NULL} uses the precision of the enclosing
+\code{\link{with_amatrix}()} block or of the session. A block with
+\code{precision = "strict"} always uses double precision on the CPU.}
 
 \item{backend}{Backend name passed to \code{adgeMatrix()} when coercing
 plain matrices. Ignored when \code{A} is already an \code{aMatrix}.}

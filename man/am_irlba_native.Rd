@@ -12,7 +12,7 @@ am_irlba_native(
   maxit = 100L,
   work = max(nv + 20L, 3L * nv),
   v0 = NULL,
-  mode = "fast",
+  mode = NULL,
   backend = NULL
 )
 }
@@ -33,7 +33,10 @@ restart. Default is \code{max(nv + 20L, 3L * nv)}.}
 
 \item{v0}{Optional starting vector (length \code{ncol(A)}).}
 
-\item{mode, backend}{Passed to \code{adgeMatrix()} when coercing.}
+\item{mode, backend}{Passed to \code{adgeMatrix()} when coercing. The GPU is
+used only when single precision is allowed, by \code{mode = "fast"}, the
+enclosing \code{\link{with_amatrix}()} block, the session default or
+\code{A} itself. Otherwise the call falls back to \code{am_irlba()}.}
 }
 \value{
 A list with components \code{d}, \code{u}, \code{v}, \code{iter},

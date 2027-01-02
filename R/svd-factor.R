@@ -117,13 +117,21 @@ setMethod("show", "amSVD", function(object) {
 }
 
 # Strict blocks and CPU matrices keep every approximate method on the host.
-.amatrix_svd_factor_host_only <- function(X) {
+.amatrix_host_only <- function(X) {
   identical(X@policy, "cpu") || isTRUE(.amatrix_state$strict_scope)
+}
+
+# The planner keeps using a copy that is already on a device. For code that
+# multiplies by X repeatedly, leave that copy behind.
+.amatrix_host_only_copy <- function(X) {
+  if (!.amatrix_host_only(X)) return(X)
+  wrap <- if (inherits(X, "adgCMatrix")) as_adgCMatrix else as_adgeMatrix
+  wrap(amatrix_materialize_host(X), mode = "exact", policy = "cpu")
 }
 
 .amatrix_svd_factor_rsvd_backend <- function(X) {
   if (!inherits(X, "adgeMatrix") || !identical(X@precision, "fast") ||
-      .amatrix_svd_factor_host_only(X)) {
+      .amatrix_host_only(X)) {
     return(NULL)
   }
 
@@ -146,7 +154,7 @@ setMethod("show", "amSVD", function(object) {
 }
 
 .amatrix_svd_factor_subspace_backend <- function(X) {
-  if (!inherits(X, "aMatrix") || .amatrix_svd_factor_host_only(X)) {
+  if (!inherits(X, "aMatrix") || .amatrix_host_only(X)) {
     return(NULL)
   }
 
@@ -254,7 +262,7 @@ setMethod("show", "amSVD", function(object) {
 }
 
 .amatrix_subspace_compile_operator <- function(work_x, op, target_backend = NULL) {
-  backend_name <- if (.amatrix_svd_factor_host_only(work_x)) "cpu" else
+  backend_name <- if (.amatrix_host_only(work_x)) "cpu" else
     if (is.null(target_backend) || !nzchar(target_backend)) "auto" else target_backend
   tryCatch(
     amatrix_compile_product(

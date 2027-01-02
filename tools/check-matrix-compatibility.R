@@ -1001,7 +1001,8 @@ if (.Platform$OS.type == "windows") local({
     path <- file.path(tools::R_user_dir("amatrix", "cache"), "calibration.rds")
     stopifnot(startsWith(path, Sys.getenv("LOCALAPPDATA")))
     dir.create(dirname(path), recursive = TRUE)
-    saveRDS(list(version = "1", thresholds = list(mlx = list(rowSums = 0))), path)
+    saveRDS(list(version = "2", sys_hash = amatrix:::.amatrix_sys_hash(),
+                 thresholds = list(mlx = list(rowSums = 0))), path)
     stopifnot(identical(rowSums(x), c(4, 6)), identical(b$calls$rowSums, 1L))
   }, backend = b, name = "mlx")
   message("Windows cache location changes honored")

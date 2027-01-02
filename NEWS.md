@@ -8,9 +8,7 @@
 * The articles were checked against the code and corrected. The GPU article now
   compares the three ways to send work to a GPU: a `with_amatrix()` block, a
   matrix wrapped with `mode = "fast"`, and the session default. The performance
-  article has current timings and no longer recommends `amatrix_calibrate()` for
-  everyone, because its default settings can turn the GPU off for products that
-  it speeds up.
+  article has current timings.
 * `am_rsvd()` is faster with MLX. On an M3 Max, 10 singular vectors of an 8192 by
   4096 matrix took about a third of the CPU's time. Another call with the same
   wrapped matrix is faster still, because the matrix stays on the GPU. Small
@@ -21,6 +19,19 @@
   a matrix with `policy = "cpu"`. They could run on the GPU in single precision,
   and a strict block could return a factor saved by an earlier GPU call.
   `amatrix_trace()` now records randomized SVDs.
+* `am_block_lanczos()`, `am_block_svd()`, `am_irlba()`, `am_irlba_native()` and
+  `am_sinkhorn()` no longer use single precision unless it is allowed. Their
+  `mode` argument used to be `"fast"`, so a plain matrix could run on a GPU even
+  in a strict block. The new default, `NULL`, follows the block or the session.
+  Set `mode = "fast"` to get the earlier speed. Strict blocks and matrices with
+  `policy = "cpu"` now always keep these functions on the CPU.
+* `amatrix_calibrate()` no longer turns the GPU off for products that it speeds
+  up. It timed an older, slower GPU path and stopped at small sizes. It now times
+  the operators that you call, tests products up to 4096 by 2048, and skips calls
+  that fail. The built-in size rules still apply to anything it didn't measure.
+  Calibrations saved earlier are ignored.
+* `amatrix_explain()` no longer suggests calibrating, and says which rule kept an
+  operation on the CPU.
 * `am_rsvd()` with `k = 1` always returns `u` and `v` as matrices, and it checks
   `n_oversamples` and `n_iter`.
 

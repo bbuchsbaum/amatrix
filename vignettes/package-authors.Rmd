@@ -106,10 +106,8 @@ author rarely needs more than these:
 | Back to base R | `as.matrix()`, `as.numeric()` |
 | See what ran where | `amatrix_trace()`, `amatrix_explain()`, `amatrix_backend_plan()` |
 
-Take care with `am_block_lanczos()`, `am_irlba()` and `am_sinkhorn()`. Their `mode`
-argument allows single precision by default for plain matrices, even in a block
-with `precision = "strict"`. Wrap their inputs, as `ridge_fit()` does, or pass
-`mode = "exact"`.
+`am_block_lanczos()`, `am_irlba()` and `am_sinkhorn()` also take a plain matrix.
+They follow your user's block or session unless you set their `mode` argument.
 
 ## What goes in DESCRIPTION and NAMESPACE?
 

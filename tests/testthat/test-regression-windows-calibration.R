@@ -26,7 +26,7 @@ test_that("a Windows LOCALAPPDATA change invalidates host-only routing", {
       path <- .amatrix_calibration_path()
       stopifnot(startsWith(path, Sys.getenv("LOCALAPPDATA")))
       dir.create(dirname(path), recursive = TRUE, showWarnings = FALSE)
-      saveRDS(list(version = "1", thresholds = list(mlx = list(rowSums = 0))), path)
+      saveRDS(list(version = "2", sys_hash = amatrix:::.amatrix_sys_hash(), thresholds = list(mlx = list(rowSums = 0))), path)
       expect_equal(rowSums(x), c(4, 6))
       expect_identical(b$calls$rowSums, 1L)
     })

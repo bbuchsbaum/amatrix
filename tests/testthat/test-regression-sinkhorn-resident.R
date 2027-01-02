@@ -89,7 +89,7 @@ for (target in c("mlx", "opencl")) {
       ns <- optional_backend_namespace(spec$package)
       get(spec$register_fun, envir = ns, inherits = FALSE)(overwrite = TRUE)
       x <- matrix(c(1, 2, 2, 1), 2)
-      z <- am_sinkhorn(x, backend = target, max_iter = 1L, return_info = TRUE)
+      z <- am_sinkhorn(x, mode = "fast", backend = target, max_iter = 1L, return_info = TRUE)
       expect_identical(z$backend, target)
       expect_equal(z$result@x, as.double(x / 3), tolerance = 1e-5)
       expect_equal(as.matrix(unserialize(serialize(z$result, NULL))), x / 3, tolerance = 1e-5)

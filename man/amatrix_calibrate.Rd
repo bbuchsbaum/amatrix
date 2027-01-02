@@ -8,7 +8,7 @@ amatrix_calibrate(
   backend = NULL,
   ops = c("gemm", "gemv", "crossprod", "rowSums", "colSums", "qr", "chol", "solve",
     "svd"),
-  sizes = list(c(64L, 32L), c(128L, 64L), c(256L, 128L), c(512L, 256L), c(1024L, 512L)),
+  sizes = NULL,
   sparse_densities = c(0.01, 0.05, 0.2),
   n_reps = 10L,
   margin = 0.1,
@@ -28,13 +28,17 @@ values: \code{"matmul"} (alias for \code{"gemm"}), \code{"gemm"},
 \code{"solve"}, \code{"svd"}.}
 
 \item{sizes}{List of integer vectors of length 2 giving
-\code{c(nrow, ncol)} test matrix dimensions.}
+\code{c(nrow, ncol)} test matrix dimensions. The default \code{NULL} goes
+up to 4096 by 2048 for \code{"gemm"} and \code{"crossprod"}, where a GPU
+needs large inputs to win, and up to 1024 by 512 for the others.}
 
 \item{sparse_densities}{Numeric vector of target fill densities used
 when benchmarking \code{"spmv"} and \code{"spmm"}.}
 
 \item{n_reps}{Positive integer. Number of timed repetitions per
-benchmark cell, after 2 warm-up repetitions.}
+benchmark cell, after 2 warm-up repetitions. Very short operations are
+timed in groups. Repetitions of slow ones stop after about a second, once
+there are three.}
 
 \item{margin}{Non-negative numeric less than 1. Fraction by which
 GPU median time must beat CPU to count as a GPU win (default
@@ -51,7 +55,8 @@ ask for it.}
 \value{
 Invisibly, a list with elements \code{version},
   \code{calibrated_at} (POSIXct), \code{thresholds} (nested list
-  keyed by backend then op), and \code{results} (data.frame of all
+  keyed by backend then op), \code{tested} (the largest workload measured,
+  in the same form), and \code{results} (data.frame of all
   benchmark measurements).
 }
 \description{
@@ -59,6 +64,13 @@ Runs micro-benchmarks for each (op, backend, size) combination and
 derives the minimum matrix element count at which each GPU backend
 reliably outperforms CPU. Results are stored in the current session
 and optionally persisted to disk for reuse in future sessions.
+}
+\details{
+A threshold applies only to what was measured. The built-in size
+  rules still decide for operations without a measurement, and for inputs
+  larger than any tested if the GPU didn't win at the largest size. All test matrices are
+  square or twice as tall as wide, so a threshold can be wrong for very
+  narrow ones.
 }
 \examples{
 # Time one small product on available accelerators for illustration.

@@ -7,7 +7,7 @@ test_that("irlba_native returns nv singular values [amatrix-doj]", {
   set.seed(42)
   m <- matrix(rnorm(50), 10, 5)
   native <- .am_af_ok()
-  trial <- .factor_outcome(am_irlba_native(m, nv = 3L))
+  trial <- .factor_outcome(am_irlba_native(m, nv = 3L, mode = "fast"))
   upstream <- if (native) character() else {
     .factor_outcome(irlba::irlba(m, nv = 3L, tol = sqrt(.Machine$double.eps),
                                  maxit = 100L))$warnings
