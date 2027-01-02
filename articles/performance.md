@@ -83,10 +83,11 @@ Rscript -e 'source("tools/benchmark-matrix-core.R")' --paired --tiny --keep-clas
 
 It depends mostly on size, on the operation, and on how fast your CPU
 is. The table compares a GPU, using MLX, with `amatrix` on the CPU. It
-was measured on an Apple M3 Max with R set to use Accelerate, and shows
-the range over five benchmark runs on 29 and 30 December 2026. A value
-above 1 means that the GPU was faster. The times include copying the
-data to the GPU. For `%*%` and
+was measured on an Apple M3 Max with R set to use Accelerate. Except for
+[`am_rsvd()`](https://bbuchsbaum.github.io/amatrix/reference/am_rsvd.md),
+it shows the range over five benchmark runs on 29 and 30 December 2026.
+A value above 1 means that the GPU was faster. The times include copying
+the data to the GPU. For `%*%` and
 [`crossprod()`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md),
 they also include copying the result back.
 
@@ -96,18 +97,25 @@ they also include copying the result back.
 | [`am_covariance()`](https://bbuchsbaum.github.io/amatrix/reference/am_covariance.md) | 4096 × 1024 | 3.1 to 3.6× |
 | `%*%` | 4096 × 1024 by 1024 × 1024 | 2.1 to 2.7× |
 | [`crossprod()`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md) | 4096 × 1024 | 1.4 to 2.6× |
-| [`am_rsvd()`](https://bbuchsbaum.github.io/amatrix/reference/am_rsvd.md) | 4096 × 1024 | 1.0 to 1.3× |
+| [`am_rsvd()`](https://bbuchsbaum.github.io/amatrix/reference/am_rsvd.md), 10 vectors | 8192 × 4096 | 2.8 to 4.0× |
+| [`am_rsvd()`](https://bbuchsbaum.github.io/amatrix/reference/am_rsvd.md), 10 vectors | 4096 × 1024 | 1.5 to 2.5× |
 | [`am_block_lanczos()`](https://bbuchsbaum.github.io/amatrix/reference/am_block_lanczos.md) | 4096 × 128 | 0.5 to 1.4× |
 
+The
+[`am_rsvd()`](https://bbuchsbaum.github.io/amatrix/reference/am_rsvd.md)
+rows come from three separate runs on 1 January 2027, after it was made
+faster. A second call with the same wrapped matrix skips the copy to the
+GPU, and was 4 to 8 times faster than the CPU at 8192 × 4096.
+
 MLX computes some operations on the CPU, with its own library. In the
-same runs,
+December runs,
 [`am_eigh()`](https://bbuchsbaum.github.io/amatrix/reference/am_eigh.md)
 on a 1024 × 1024 matrix was about twice as fast that way.
 [`chol()`](https://rdrr.io/r/base/chol.html) and
 [`svd()`](https://bbuchsbaum.github.io/amatrix/reference/svd-methods.md)
 stayed in `amatrix`’s own CPU code.
 
-These runs are in
+The December runs are in
 [`tools/benchmark-history.csv`](https://github.com/bbuchsbaum/amatrix/blob/main/tools/benchmark-history.csv).
 GPUs other than Apple’s haven’t been measured.
 
@@ -138,13 +146,17 @@ is allowed, `amatrix` uses these rules by default:
   with a fast BLAS:** the CPU.
 - **[`solve()`](https://rdrr.io/r/base/solve.html), with a fast BLAS:**
   the CPU, unless there are a great many right-hand sides.
+- **[`am_rsvd()`](https://bbuchsbaum.github.io/amatrix/reference/am_rsvd.md)**
+  has one rule, which replaces the others: MLX when rows × columns ×
+  (`k` + `n_oversamples`) is at least 5 million. With the default 10
+  extra columns and `k = 10`, that is a matrix of 250,000 values.
+  Smaller problems use the CPU, even if the matrix is already on the
+  GPU.
 - **Other operations,** including
-  [`am_rsvd()`](https://bbuchsbaum.github.io/amatrix/reference/am_rsvd.md),
   [`am_covariance()`](https://bbuchsbaum.github.io/amatrix/reference/am_covariance.md),
   [`am_eigh()`](https://bbuchsbaum.github.io/amatrix/reference/am_eigh.md)
-  and QR: MLX from 32,768 values. That can be too early. At 4096 × 128,
-  [`am_rsvd()`](https://bbuchsbaum.github.io/amatrix/reference/am_rsvd.md)
-  was slower with MLX than without it, so time it on your own data.
+  and QR: MLX from 32,768 values. That can be too early, so time it on
+  your own data.
 - **Data that is already on the GPU:** stays there if the GPU package
   supports the operation.
 

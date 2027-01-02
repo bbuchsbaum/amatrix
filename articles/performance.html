@@ -181,10 +181,11 @@ allow single precision on Apple Silicon, start the script like this:</p>
 <p>It depends mostly on size, on the operation, and on how fast your CPU
 is. The table compares a GPU, using MLX, with <code>amatrix</code> on
 the CPU. It was measured on an Apple M3 Max with R set to use
-Accelerate, and shows the range over five benchmark runs on 29 and 30
-December 2026. A value above 1 means that the GPU was faster. The times
-include copying the data to the GPU. For <code>%*%</code> and
-<code><a href="../reference/matrix-exports.html">crossprod()</a></code>, they also include copying the result back.</p>
+Accelerate. Except for <code><a href="../reference/am_rsvd.html">am_rsvd()</a></code>, it shows the range over
+five benchmark runs on 29 and 30 December 2026. A value above 1 means
+that the GPU was faster. The times include copying the data to the GPU.
+For <code>%*%</code> and <code><a href="../reference/matrix-exports.html">crossprod()</a></code>, they also include
+copying the result back.</p>
 <table class="table">
 <thead><tr class="header">
 <th align="left">Operation</th>
@@ -214,22 +215,33 @@ include copying the data to the GPU. For <code>%*%</code> and
 <td align="right">1.4 to 2.6×</td>
 </tr>
 <tr class="odd">
-<td align="left"><code><a href="../reference/am_rsvd.html">am_rsvd()</a></code></td>
-<td align="left">4096 × 1024</td>
-<td align="right">1.0 to 1.3×</td>
+<td align="left">
+<code><a href="../reference/am_rsvd.html">am_rsvd()</a></code>, 10 vectors</td>
+<td align="left">8192 × 4096</td>
+<td align="right">2.8 to 4.0×</td>
 </tr>
 <tr class="even">
+<td align="left">
+<code><a href="../reference/am_rsvd.html">am_rsvd()</a></code>, 10 vectors</td>
+<td align="left">4096 × 1024</td>
+<td align="right">1.5 to 2.5×</td>
+</tr>
+<tr class="odd">
 <td align="left"><code><a href="../reference/am_block_lanczos.html">am_block_lanczos()</a></code></td>
 <td align="left">4096 × 128</td>
 <td align="right">0.5 to 1.4×</td>
 </tr>
 </tbody>
 </table>
+<p>The <code><a href="../reference/am_rsvd.html">am_rsvd()</a></code> rows come from three separate runs on 1
+January 2027, after it was made faster. A second call with the same
+wrapped matrix skips the copy to the GPU, and was 4 to 8 times faster
+than the CPU at 8192 × 4096.</p>
 <p>MLX computes some operations on the CPU, with its own library. In the
-same runs, <code><a href="../reference/am_eigh.html">am_eigh()</a></code> on a 1024 × 1024 matrix was about
+December runs, <code><a href="../reference/am_eigh.html">am_eigh()</a></code> on a 1024 × 1024 matrix was about
 twice as fast that way. <code><a href="https://rdrr.io/r/base/chol.html" class="external-link">chol()</a></code> and <code><a href="../reference/svd-methods.html">svd()</a></code>
 stayed in <code>amatrix</code>’s own CPU code.</p>
-<p>These runs are in <a href="https://github.com/bbuchsbaum/amatrix/blob/main/tools/benchmark-history.csv" class="external-link"><code>tools/benchmark-history.csv</code></a>.
+<p>The December runs are in <a href="https://github.com/bbuchsbaum/amatrix/blob/main/tools/benchmark-history.csv" class="external-link"><code>tools/benchmark-history.csv</code></a>.
 GPUs other than Apple’s haven’t been measured.</p>
 <p><strong>Your BLAS changes the answer.</strong> R for macOS and
 Windows comes with a slower reference BLAS. Against timings that appear
@@ -265,11 +277,16 @@ BLAS:</strong> the CPU.</li>
 <strong><code><a href="https://rdrr.io/r/base/solve.html" class="external-link">solve()</a></code>, with a fast BLAS:</strong> the CPU,
 unless there are a great many right-hand sides.</li>
 <li>
-<strong>Other operations,</strong> including <code><a href="../reference/am_rsvd.html">am_rsvd()</a></code>,
+<strong><code><a href="../reference/am_rsvd.html">am_rsvd()</a></code></strong> has one rule, which replaces
+the others: MLX when rows × columns × (<code>k</code> +
+<code>n_oversamples</code>) is at least 5 million. With the default 10
+extra columns and <code>k = 10</code>, that is a matrix of 250,000
+values. Smaller problems use the CPU, even if the matrix is already on
+the GPU.</li>
+<li>
+<strong>Other operations,</strong> including
 <code><a href="../reference/am_covariance.html">am_covariance()</a></code>, <code><a href="../reference/am_eigh.html">am_eigh()</a></code> and QR: MLX from
-32,768 values. That can be too early. At 4096 × 128,
-<code><a href="../reference/am_rsvd.html">am_rsvd()</a></code> was slower with MLX than without it, so time it
-on your own data.</li>
+32,768 values. That can be too early, so time it on your own data.</li>
 <li>
 <strong>Data that is already on the GPU:</strong> stays there if the
 GPU package supports the operation.</li>

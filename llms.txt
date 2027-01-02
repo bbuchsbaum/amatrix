@@ -325,7 +325,7 @@ MIT © Bradley Buchsbaum
   [`am_colsums()`](https://bbuchsbaum.github.io/amatrix/reference/am_rowsums.md)
   : Row and column sums
 - [`am_rsvd()`](https://bbuchsbaum.github.io/amatrix/reference/am_rsvd.md)
-  : GPU-native randomized SVD (Halko et al. 2011)
+  : Randomized truncated SVD (Halko et al. 2011)
 - [`am_scatter_mean()`](https://bbuchsbaum.github.io/amatrix/reference/am_scatter_mean.md)
   : Scatter mean by group labels
 - [`am_segment_mean()`](https://bbuchsbaum.github.io/amatrix/reference/am_segment_mean.md)

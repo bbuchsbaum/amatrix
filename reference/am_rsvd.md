@@ -1,9 +1,12 @@
-# GPU-native randomized SVD (Halko et al. 2011)
+# Randomized truncated SVD (Halko et al. 2011)
 
-Computes a truncated SVD via randomized projection entirely on the GPU.
-All QR, matmul, and SVD steps stay on device; a single `mlx_eval`
-materializes the results. Falls back to `irlba::svdr` on CPU if no GPU
-backend with rsvd support is active.
+Computes the leading singular values and vectors by random projection.
+An `adgeMatrix` in `"fast"` precision can use a GPU backend, except in a
+strict block or with `policy = "cpu"`. All other input uses
+`irlba::svdr()`, or
+[`svd()`](https://bbuchsbaum.github.io/amatrix/reference/svd-methods.md)
+if 'irlba' isn't installed. For a sparse or transposed matrix, `svdr()`
+calls this package's products, which follow their own rules.
 
 ## Usage
 
@@ -39,6 +42,17 @@ am_rsvd(x, k, n_oversamples = 10L, n_iter = 2L, ...)
 
 A list with components `u` (m x k), `d` (length-k singular values,
 decreasing), and `v` (n x k).
+
+## Details
+
+With the MLX backend, the products with `x` run on the GPU in single
+precision. The smaller steps between them run on the CPU in double
+precision. `x` stays on the GPU afterwards, so another call with the
+same matrix doesn't copy it again. Small problems are faster on the CPU
+and stay there: those where `nrow(x) * ncol(x) * (k + n_oversamples)` is
+below `getOption("amatrix.mlx.rsvd_min_work", 5e6)`. Set that option to
+0 to always use MLX. Inside a `"gpu-required"` block the limit is
+ignored.
 
 ## References
 

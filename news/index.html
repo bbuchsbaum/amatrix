@@ -44,6 +44,12 @@
 <h2 class="pkg-version" data-toc-text="development version" id="amatrix-development-version">amatrix (development version)<a class="anchor" aria-label="anchor" href="#amatrix-development-version"></a></h2>
 <ul><li>On a Mac whose R uses its default reference BLAS, large dense products now call Apple’s Accelerate. They were about 10 times slower than in CRAN’s Matrix 1.7-8 for R 4.5, which calls Accelerate itself. The GPU planner takes the faster CPU into account. Calibrations saved earlier on these Macs are ignored. <code>options(amatrix.host_blas = "reference")</code> turns this off.</li>
 <li>The articles were checked against the code and corrected. The GPU article now compares the three ways to send work to a GPU: a <code><a href="../reference/with_amatrix.html">with_amatrix()</a></code> block, a matrix wrapped with <code>mode = "fast"</code>, and the session default. The performance article has current timings and no longer recommends <code><a href="../reference/amatrix_calibrate.html">amatrix_calibrate()</a></code> for everyone, because its default settings can turn the GPU off for products that it speeds up.</li>
+<li>
+<code><a href="../reference/am_rsvd.html">am_rsvd()</a></code> is faster with MLX. On an M3 Max, 10 singular vectors of an 8192 by 4096 matrix took about a third of the CPU’s time. Another call with the same wrapped matrix is faster still, because the matrix stays on the GPU. Small problems now stay on the CPU. The option <code>amatrix.mlx.rsvd_min_work</code> sets the limit. The option <code>amatrix.mlx.rsvd.engine</code> is gone. Its <code>"native"</code> setting returned inaccurate vectors.</li>
+<li>
+<code><a href="../reference/am_rsvd.html">am_rsvd()</a></code> and <code><a href="../reference/am_svd_factor.html">am_svd_factor()</a></code> now run on the CPU in a strict block and for a matrix with <code>policy = "cpu"</code>. They could run on the GPU in single precision, and a strict block could return a factor saved by an earlier GPU call. <code><a href="../reference/amatrix_trace.html">amatrix_trace()</a></code> now records randomized SVDs.</li>
+<li>
+<code><a href="../reference/am_rsvd.html">am_rsvd()</a></code> with <code>k = 1</code> always returns <code>u</code> and <code>v</code> as matrices, and it checks <code>n_oversamples</code> and <code>n_iter</code>.</li>
 </ul></div>
     <div class="section level2">
 <h2 class="pkg-version" data-toc-text="0.2.0" id="amatrix-020">amatrix 0.2.0<a class="anchor" aria-label="anchor" href="#amatrix-020"></a></h2>
