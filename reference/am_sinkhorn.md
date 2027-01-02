@@ -17,7 +17,7 @@ am_sinkhorn(
   tol = 1e-08,
   check_every = 5L,
   eps = 1e-15,
-  mode = "fast",
+  mode = NULL,
   backend = NULL,
   return_info = FALSE
 )
@@ -50,15 +50,20 @@ am_sinkhorn(
 
 - mode:
 
-  Execution mode used when coercing a plain matrix. Default `"fast"`
-  allows accelerated backends to use lower precision.
+  Execution mode used when coercing a plain matrix. `"fast"` permits
+  single precision, which a GPU needs. The default `NULL` uses the
+  precision of the enclosing
+  [`with_amatrix()`](https://bbuchsbaum.github.io/amatrix/reference/with_amatrix.md)
+  block or of the session. A block with `precision = "strict"` always
+  uses double precision on the CPU.
 
 - backend:
 
-  Backend name used when coercing a plain matrix. With a fast session,
-  sufficiently large plain inputs may use an eligible resident backend
-  automatically. Exact mode, small automatic workloads and unsafe
-  float32 ranges stay on the CPU. Ignored for an `adgeMatrix`.
+  Backend name used when coercing a plain matrix. When single precision
+  is allowed for the block or the session, sufficiently large plain
+  inputs may use an eligible resident backend automatically. Exact mode,
+  small automatic workloads and unsafe float32 ranges stay on the CPU.
+  Ignored for an `adgeMatrix`.
 
 - return_info:
 

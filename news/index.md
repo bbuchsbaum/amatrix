@@ -12,10 +12,7 @@
   article now compares the three ways to send work to a GPU: a
   [`with_amatrix()`](https://bbuchsbaum.github.io/amatrix/reference/with_amatrix.md)
   block, a matrix wrapped with `mode = "fast"`, and the session default.
-  The performance article has current timings and no longer recommends
-  [`amatrix_calibrate()`](https://bbuchsbaum.github.io/amatrix/reference/amatrix_calibrate.md)
-  for everyone, because its default settings can turn the GPU off for
-  products that it speeds up.
+  The performance article has current timings.
 - [`am_rsvd()`](https://bbuchsbaum.github.io/amatrix/reference/am_rsvd.md)
   is faster with MLX. On an M3 Max, 10 singular vectors of an 8192 by
   4096 matrix took about a third of the CPU’s time. Another call with
@@ -32,6 +29,27 @@
   strict block could return a factor saved by an earlier GPU call.
   [`amatrix_trace()`](https://bbuchsbaum.github.io/amatrix/reference/amatrix_trace.md)
   now records randomized SVDs.
+- [`am_block_lanczos()`](https://bbuchsbaum.github.io/amatrix/reference/am_block_lanczos.md),
+  [`am_block_svd()`](https://bbuchsbaum.github.io/amatrix/reference/am_block_lanczos.md),
+  [`am_irlba()`](https://bbuchsbaum.github.io/amatrix/reference/am_irlba.md),
+  [`am_irlba_native()`](https://bbuchsbaum.github.io/amatrix/reference/am_irlba_native.md)
+  and
+  [`am_sinkhorn()`](https://bbuchsbaum.github.io/amatrix/reference/am_sinkhorn.md)
+  no longer use single precision unless it is allowed. Their `mode`
+  argument used to be `"fast"`, so a plain matrix could run on a GPU
+  even in a strict block. The new default, `NULL`, follows the block or
+  the session. Set `mode = "fast"` to get the earlier speed. Strict
+  blocks and matrices with `policy = "cpu"` now always keep these
+  functions on the CPU.
+- [`amatrix_calibrate()`](https://bbuchsbaum.github.io/amatrix/reference/amatrix_calibrate.md)
+  no longer turns the GPU off for products that it speeds up. It timed
+  an older, slower GPU path and stopped at small sizes. It now times the
+  operators that you call, tests products up to 4096 by 2048, and skips
+  calls that fail. The built-in size rules still apply to anything it
+  didn’t measure. Calibrations saved earlier are ignored.
+- [`amatrix_explain()`](https://bbuchsbaum.github.io/amatrix/reference/amatrix_explain.md)
+  no longer suggests calibrating, and says which rule kept an operation
+  on the CPU.
 - [`am_rsvd()`](https://bbuchsbaum.github.io/amatrix/reference/am_rsvd.md)
   with `k = 1` always returns `u` and `v` as matrices, and it checks
   `n_oversamples` and `n_iter`.

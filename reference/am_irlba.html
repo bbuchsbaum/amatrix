@@ -61,7 +61,7 @@ Lanczos loop avoid host round-trips.</p>
 <span>  nv <span class="op">=</span> <span class="fl">5</span>,</span>
 <span>  nu <span class="op">=</span> <span class="va">nv</span>,</span>
 <span>  <span class="va">...</span>,</span>
-<span>  mode <span class="op">=</span> <span class="st">"fast"</span>,</span>
+<span>  mode <span class="op">=</span> <span class="cn">NULL</span>,</span>
 <span>  backend <span class="op">=</span> <span class="cn">NULL</span>,</span>
 <span>  implementation <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"compat"</span>, <span class="st">"block"</span><span class="op">)</span>,</span>
 <span>  block_size <span class="op">=</span> <span class="cn">NULL</span>,</span>
@@ -94,8 +94,11 @@ S4 dispatch and cannot be GPU-accelerated.</p></dd>
 
 <dt id="arg-mode">mode<a class="anchor" aria-label="anchor" href="#arg-mode"></a></dt>
 <dd><p>Execution mode passed to <code><a href="adgeMatrix.html">adgeMatrix()</a></code> when coercing.
-<code>"fast"</code> permits float32 and enables GPU routing. Ignored if <code>A</code>
-is already an <code>adgeMatrix</code> or <code>adgCMatrix</code>.</p></dd>
+<code>"fast"</code> permits single precision, which a GPU needs. The default
+<code>NULL</code> uses the precision of the enclosing
+<code><a href="with_amatrix.html">with_amatrix()</a></code> block or of the session. A block with
+<code>precision = "strict"</code> always uses double precision on the CPU.
+Ignored if <code>A</code> is already an <code>adgeMatrix</code> or <code>adgCMatrix</code>.</p></dd>
 
 
 <dt id="arg-backend">backend<a class="anchor" aria-label="anchor" href="#arg-backend"></a></dt>

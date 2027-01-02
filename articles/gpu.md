@@ -93,17 +93,16 @@ and
 also follow the matrix you give them. Pass a wrapped matrix if you want
 them to use the GPU.
 
-**A few functions allow single precision by default.**
+**Some functions also accept a plain matrix.**
 [`am_block_lanczos()`](https://bbuchsbaum.github.io/amatrix/reference/am_block_lanczos.md),
 [`am_block_svd()`](https://bbuchsbaum.github.io/amatrix/reference/am_block_lanczos.md),
-`am_irlba(implementation = "block")`,
+[`am_irlba()`](https://bbuchsbaum.github.io/amatrix/reference/am_irlba.md),
 [`am_irlba_native()`](https://bbuchsbaum.github.io/amatrix/reference/am_irlba_native.md)
 and
 [`am_sinkhorn()`](https://bbuchsbaum.github.io/amatrix/reference/am_sinkhorn.md)
-have their own `mode` argument, which is `"fast"` for plain matrices.
-They can use a GPU without being asked, even in a block with
-`precision = "strict"`. For double precision, set `mode = "exact"` or
-pass `adgeMatrix(m)`.
+have their own `mode` argument. Set `mode = "fast"` to allow single
+precision for one call. Otherwise they follow the block or the session.
+A block with `precision = "strict"` always keeps them on the CPU.
 
 ### Change the default for the session
 

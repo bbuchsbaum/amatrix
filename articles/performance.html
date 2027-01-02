@@ -328,20 +328,21 @@ every result back at once.</p>
 <div class="section level3">
 <h3 id="should-i-calibrate">Should I calibrate?<a class="anchor" aria-label="anchor" href="#should-i-calibrate"></a>
 </h3>
-<p>Usually not, although <code><a href="../reference/amatrix_explain.html">amatrix_explain()</a></code> suggests it.
-<code><a href="../reference/amatrix_calibrate.html">amatrix_calibrate()</a></code> times the GPU on your computer and
-replaces the size rules above for the operations it measured. It also
-removes them for the operations it didn’t measure, so elementwise
-arithmetic can start using the GPU. Its default test matrices stop at
-1024 × 512, which is below the size where a GPU usually starts to win,
-and its timer is too coarse for the fastest operations. On the M3 Max,
-running it with its default settings turned the GPU off for
-<code>%*%</code> at every size, including large products that it speeds
-up.</p>
-<p>If you have tried it and large products stay on the CPU, check
-<code>amatrix_calibration_info()$thresholds</code>. <code>Inf</code>
-means “never use the GPU”. A calibration lasts for the session unless
-you set <code>persist = TRUE</code>. To remove a saved one, delete
+<p>Usually not. If you think the size rules above are wrong for your
+computer, <code><a href="../reference/amatrix_calibrate.html">amatrix_calibrate()</a></code> times the CPU and the GPU,
+and replaces the rules for the operations it measured. Close other
+programs first, because a busy computer gives unreliable timings.</p>
+<div class="sourceCode" id="cb6"><pre class="downlit sourceCode r">
+<code class="sourceCode R"><span><span class="fu"><a href="../reference/amatrix_calibrate.html">amatrix_calibrate</a></span><span class="op">(</span><span class="op">)</span></span>
+<span><span class="fu"><a href="../reference/amatrix_calibration_info.html">amatrix_calibration_info</a></span><span class="op">(</span><span class="op">)</span><span class="op">$</span><span class="va">thresholds</span></span></code></pre></div>
+<p>Each threshold is the smallest workload that goes to the GPU.
+<code>Inf</code> means that the CPU won at the largest size tested. The
+built-in rules still decide for larger matrices than that, and for
+operations that weren’t measured, such as <code>crossprod(x, y)</code>.
+The test matrices are square or twice as tall as wide, so a threshold
+can be wrong for very narrow ones.</p>
+<p>A calibration lasts for the session unless you set
+<code>persist = TRUE</code>. To remove a saved one, delete
 <code>calibration.rds</code> from the folder that
 <code>tools::R_user_dir("amatrix", "cache")</code> gives, then restart
 R.</p>
@@ -384,7 +385,7 @@ reuse. <code>amatrix_memory_stats()$cpu_workspace</code> shows how much,
 <p>Time the whole calculation, and read the result inside the timing.
 Otherwise you can miss the cost of copying it back from the GPU. Run it
 once first, because the first GPU call also starts the GPU.</p>
-<div class="sourceCode" id="cb6"><pre class="downlit sourceCode r">
+<div class="sourceCode" id="cb7"><pre class="downlit sourceCode r">
 <code class="sourceCode R"><span><span class="va">m</span> <span class="op">&lt;-</span> <span class="fu"><a href="https://rdrr.io/r/base/matrix.html" class="external-link">matrix</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/stats/Normal.html" class="external-link">rnorm</a></span><span class="op">(</span><span class="fl">4096</span> <span class="op">*</span> <span class="fl">2048</span><span class="op">)</span>, <span class="fl">4096</span><span class="op">)</span></span>
 <span><span class="va">M</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/matrix-exports.html">Matrix</a></span><span class="op">(</span><span class="va">m</span>, sparse <span class="op">=</span> <span class="cn">FALSE</span><span class="op">)</span></span>
 <span></span>
@@ -398,8 +399,8 @@ once first, because the first GPU call also starts the GPU.</p>
 <p>To follow the speed of <code>amatrix</code> itself over time, use the
 benchmark in a source checkout. It saves a baseline and reports anything
 that gets more than 20% slower:</p>
-<div class="sourceCode" id="cb7"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="cb7-1"><a href="#cb7-1" tabindex="-1"></a><span class="ex">Rscript</span> tools/benchmark-regression.R <span class="at">--update</span>   <span class="co"># save a baseline</span></span>
-<span id="cb7-2"><a href="#cb7-2" tabindex="-1"></a><span class="ex">Rscript</span> tools/benchmark-regression.R            <span class="co"># compare with it</span></span></code></pre></div>
+<div class="sourceCode" id="cb8"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="cb8-1"><a href="#cb8-1" tabindex="-1"></a><span class="ex">Rscript</span> tools/benchmark-regression.R <span class="at">--update</span>   <span class="co"># save a baseline</span></span>
+<span id="cb8-2"><a href="#cb8-2" tabindex="-1"></a><span class="ex">Rscript</span> tools/benchmark-regression.R            <span class="co"># compare with it</span></span></code></pre></div>
 <p>From the same folder, <code><a href="../reference/amatrix_benchmark_report.html">amatrix_benchmark_report()</a></code>
 summarizes that baseline.</p>
 </div>

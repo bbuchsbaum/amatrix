@@ -64,7 +64,7 @@ host transfers.</p>
 <span>  maxit <span class="op">=</span> <span class="fl">100L</span>,</span>
 <span>  work <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/Extremes.html" class="external-link">max</a></span><span class="op">(</span><span class="va">nv</span> <span class="op">+</span> <span class="fl">20L</span>, <span class="fl">3L</span> <span class="op">*</span> <span class="va">nv</span><span class="op">)</span>,</span>
 <span>  v0 <span class="op">=</span> <span class="cn">NULL</span>,</span>
-<span>  mode <span class="op">=</span> <span class="st">"fast"</span>,</span>
+<span>  mode <span class="op">=</span> <span class="cn">NULL</span>,</span>
 <span>  backend <span class="op">=</span> <span class="cn">NULL</span></span>
 <span><span class="op">)</span></span></code></pre></div>
     </div>
@@ -104,7 +104,10 @@ restart. Default is <code>max(nv + 20L, 3L * nv)</code>.</p></dd>
 
 
 <dt id="arg-mode-backend">mode, backend<a class="anchor" aria-label="anchor" href="#arg-mode-backend"></a></dt>
-<dd><p>Passed to <code><a href="adgeMatrix.html">adgeMatrix()</a></code> when coercing.</p></dd>
+<dd><p>Passed to <code><a href="adgeMatrix.html">adgeMatrix()</a></code> when coercing. The GPU is
+used only when single precision is allowed, by <code>mode = "fast"</code>, the
+enclosing <code><a href="with_amatrix.html">with_amatrix()</a></code> block, the session default or
+<code>A</code> itself. Otherwise the call falls back to <code><a href="am_irlba.html">am_irlba()</a></code>.</p></dd>
 
 </dl></div>
     <div class="section level2">

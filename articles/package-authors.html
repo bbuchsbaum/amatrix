@@ -190,12 +190,10 @@ these:</p>
 </tr>
 </tbody>
 </table>
-<p>Take care with <code><a href="../reference/am_block_lanczos.html">am_block_lanczos()</a></code>,
-<code><a href="../reference/am_irlba.html">am_irlba()</a></code> and <code><a href="../reference/am_sinkhorn.html">am_sinkhorn()</a></code>. Their
-<code>mode</code> argument allows single precision by default for plain
-matrices, even in a block with <code>precision = "strict"</code>. Wrap
-their inputs, as <code>ridge_fit()</code> does, or pass
-<code>mode = "exact"</code>.</p>
+<p><code><a href="../reference/am_block_lanczos.html">am_block_lanczos()</a></code>, <code><a href="../reference/am_irlba.html">am_irlba()</a></code> and
+<code><a href="../reference/am_sinkhorn.html">am_sinkhorn()</a></code> also take a plain matrix. They follow your
+user’s block or session unless you set their <code>mode</code>
+argument.</p>
 </div>
 <div class="section level2">
 <h2 id="what-goes-in-description-and-namespace">What goes in DESCRIPTION and NAMESPACE?<a class="anchor" aria-label="anchor" href="#what-goes-in-description-and-namespace"></a>

@@ -13,7 +13,7 @@ am_irlba(
   nv = 5,
   nu = nv,
   ...,
-  mode = "fast",
+  mode = NULL,
   backend = NULL,
   implementation = c("compat", "block"),
   block_size = NULL,
@@ -46,8 +46,12 @@ am_irlba(
 
   Execution mode passed to
   [`adgeMatrix()`](https://bbuchsbaum.github.io/amatrix/reference/adgeMatrix.md)
-  when coercing. `"fast"` permits float32 and enables GPU routing.
-  Ignored if `A` is already an `adgeMatrix` or `adgCMatrix`.
+  when coercing. `"fast"` permits single precision, which a GPU needs.
+  The default `NULL` uses the precision of the enclosing
+  [`with_amatrix()`](https://bbuchsbaum.github.io/amatrix/reference/with_amatrix.md)
+  block or of the session. A block with `precision = "strict"` always
+  uses double precision on the CPU. Ignored if `A` is already an
+  `adgeMatrix` or `adgCMatrix`.
 
 - backend:
 

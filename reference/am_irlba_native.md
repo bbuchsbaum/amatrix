@@ -16,7 +16,7 @@ am_irlba_native(
   maxit = 100L,
   work = max(nv + 20L, 3L * nv),
   v0 = NULL,
-  mode = "fast",
+  mode = NULL,
   backend = NULL
 )
 ```
@@ -57,7 +57,12 @@ am_irlba_native(
 
   Passed to
   [`adgeMatrix()`](https://bbuchsbaum.github.io/amatrix/reference/adgeMatrix.md)
-  when coercing.
+  when coercing. The GPU is used only when single precision is allowed,
+  by `mode = "fast"`, the enclosing
+  [`with_amatrix()`](https://bbuchsbaum.github.io/amatrix/reference/with_amatrix.md)
+  block, the session default or `A` itself. Otherwise the call falls
+  back to
+  [`am_irlba()`](https://bbuchsbaum.github.io/amatrix/reference/am_irlba.md).
 
 ## Value
 

@@ -173,14 +173,13 @@ matrix.</p>
 <code><a href="../reference/am_many_lm.html">am_many_lm()</a></code> and <code><a href="../reference/am_rsvd.html">am_rsvd()</a></code>, also follow the
 matrix you give them. Pass a wrapped matrix if you want them to use the
 GPU.</p>
-<p><strong>A few functions allow single precision by default.</strong>
+<p><strong>Some functions also accept a plain matrix.</strong>
 <code><a href="../reference/am_block_lanczos.html">am_block_lanczos()</a></code>, <code><a href="../reference/am_block_lanczos.html">am_block_svd()</a></code>,
-<code>am_irlba(implementation = "block")</code>,
-<code><a href="../reference/am_irlba_native.html">am_irlba_native()</a></code> and <code><a href="../reference/am_sinkhorn.html">am_sinkhorn()</a></code> have their
-own <code>mode</code> argument, which is <code>"fast"</code> for plain
-matrices. They can use a GPU without being asked, even in a block with
-<code>precision = "strict"</code>. For double precision, set
-<code>mode = "exact"</code> or pass <code>adgeMatrix(m)</code>.</p>
+<code><a href="../reference/am_irlba.html">am_irlba()</a></code>, <code><a href="../reference/am_irlba_native.html">am_irlba_native()</a></code> and
+<code><a href="../reference/am_sinkhorn.html">am_sinkhorn()</a></code> have their own <code>mode</code> argument.
+Set <code>mode = "fast"</code> to allow single precision for one call.
+Otherwise they follow the block or the session. A block with
+<code>precision = "strict"</code> always keeps them on the CPU.</p>
 </div>
 <div class="section level3">
 <h3 id="change-the-default-for-the-session">Change the default for the session<a class="anchor" aria-label="anchor" href="#change-the-default-for-the-session"></a>

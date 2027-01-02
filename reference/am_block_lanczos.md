@@ -13,7 +13,7 @@ am_block_lanczos(
   nu = nv,
   block_size = NULL,
   n_steps = NULL,
-  mode = "fast",
+  mode = NULL,
   backend = NULL,
   tol = 1e-05
 )
@@ -23,7 +23,7 @@ am_block_svd(
   k,
   block_size = NULL,
   n_steps = NULL,
-  mode = "fast",
+  mode = NULL,
   backend = NULL,
   tol = 1e-05
 )
@@ -59,7 +59,11 @@ am_block_svd(
 
   Execution mode passed to
   [`adgeMatrix()`](https://bbuchsbaum.github.io/amatrix/reference/adgeMatrix.md)
-  when coercing plain matrices.
+  when coercing plain matrices. `"fast"` permits single precision, which
+  a GPU needs. The default `NULL` uses the precision of the enclosing
+  [`with_amatrix()`](https://bbuchsbaum.github.io/amatrix/reference/with_amatrix.md)
+  block or of the session. A block with `precision = "strict"` always
+  uses double precision on the CPU.
 
 - backend:
 

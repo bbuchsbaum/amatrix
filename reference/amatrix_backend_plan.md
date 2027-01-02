@@ -142,6 +142,9 @@ amatrix_backend_plan(m, "matmul")
 #> $candidates[[1]]$calibration_ok
 #> [1] TRUE
 #> 
+#> $candidates[[1]]$skipped_by
+#> NULL
+#> 
 #> $candidates[[1]]$supported
 #> [1] TRUE
 #> 

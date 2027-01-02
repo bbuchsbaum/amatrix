@@ -68,7 +68,7 @@ storage until materialization. The input is never modified.</p>
 <span>  tol <span class="op">=</span> <span class="fl">1e-08</span>,</span>
 <span>  check_every <span class="op">=</span> <span class="fl">5L</span>,</span>
 <span>  eps <span class="op">=</span> <span class="fl">1e-15</span>,</span>
-<span>  mode <span class="op">=</span> <span class="st">"fast"</span>,</span>
+<span>  mode <span class="op">=</span> <span class="cn">NULL</span>,</span>
 <span>  backend <span class="op">=</span> <span class="cn">NULL</span>,</span>
 <span>  return_info <span class="op">=</span> <span class="cn">FALSE</span></span>
 <span><span class="op">)</span></span></code></pre></div>
@@ -102,15 +102,19 @@ measured on the final result even when early stopping is disabled.</p></dd>
 
 
 <dt id="arg-mode">mode<a class="anchor" aria-label="anchor" href="#arg-mode"></a></dt>
-<dd><p>Execution mode used when coercing a plain matrix. Default
-<code>"fast"</code> allows accelerated backends to use lower precision.</p></dd>
+<dd><p>Execution mode used when coercing a plain matrix.
+<code>"fast"</code> permits single precision, which a GPU needs. The default
+<code>NULL</code> uses the precision of the enclosing
+<code><a href="with_amatrix.html">with_amatrix()</a></code> block or of the session. A block with
+<code>precision = "strict"</code> always uses double precision on the CPU.</p></dd>
 
 
 <dt id="arg-backend">backend<a class="anchor" aria-label="anchor" href="#arg-backend"></a></dt>
-<dd><p>Backend name used when coercing a plain matrix. With a fast
-session, sufficiently large plain inputs may use an eligible resident
-backend automatically. Exact mode, small automatic workloads and unsafe
-float32 ranges stay on the CPU. Ignored for an <code>adgeMatrix</code>.</p></dd>
+<dd><p>Backend name used when coercing a plain matrix. When single
+precision is allowed for the block or the session, sufficiently large
+plain inputs may use an eligible resident backend automatically. Exact
+mode, small automatic workloads and unsafe float32 ranges stay on the CPU.
+Ignored for an <code>adgeMatrix</code>.</p></dd>
 
 
 <dt id="arg-return-info">return_info<a class="anchor" aria-label="anchor" href="#arg-return-info"></a></dt>

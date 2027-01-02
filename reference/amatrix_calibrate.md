@@ -12,7 +12,7 @@ amatrix_calibrate(
   backend = NULL,
   ops = c("gemm", "gemv", "crossprod", "rowSums", "colSums", "qr", "chol", "solve",
     "svd"),
-  sizes = list(c(64L, 32L), c(128L, 64L), c(256L, 128L), c(512L, 256L), c(1024L, 512L)),
+  sizes = NULL,
   sparse_densities = c(0.01, 0.05, 0.2),
   n_reps = 10L,
   margin = 0.1,
@@ -38,7 +38,9 @@ amatrix_calibrate(
 - sizes:
 
   List of integer vectors of length 2 giving `c(nrow, ncol)` test matrix
-  dimensions.
+  dimensions. The default `NULL` goes up to 4096 by 2048 for `"gemm"`
+  and `"crossprod"`, where a GPU needs large inputs to win, and up to
+  1024 by 512 for the others.
 
 - sparse_densities:
 
@@ -48,7 +50,9 @@ amatrix_calibrate(
 - n_reps:
 
   Positive integer. Number of timed repetitions per benchmark cell,
-  after 2 warm-up repetitions.
+  after 2 warm-up repetitions. Very short operations are timed in
+  groups. Repetitions of slow ones stop after about a second, once there
+  are three.
 
 - margin:
 
@@ -70,8 +74,17 @@ amatrix_calibrate(
 ## Value
 
 Invisibly, a list with elements `version`, `calibrated_at` (POSIXct),
-`thresholds` (nested list keyed by backend then op), and `results`
-(data.frame of all benchmark measurements).
+`thresholds` (nested list keyed by backend then op), `tested` (the
+largest workload measured, in the same form), and `results` (data.frame
+of all benchmark measurements).
+
+## Details
+
+A threshold applies only to what was measured. The built-in size rules
+still decide for operations without a measurement, and for inputs larger
+than any tested if the GPU didn't win at the largest size. All test
+matrices are square or twice as tall as wide, so a threshold can be
+wrong for very narrow ones.
 
 ## See also
 
@@ -87,5 +100,5 @@ cal <- amatrix_calibrate(ops = "matmul", sizes = list(c(64L, 32L)),
                          n_reps = 3L, quiet = TRUE)
 names(cal)
 #> [1] "version"       "calibrated_at" "sys_hash"      "thresholds"   
-#> [5] "results"      
+#> [5] "tested"        "results"      
 ```

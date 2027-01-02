@@ -98,6 +98,10 @@ ArrayFire, call `amatrix_use_gpu("opencl")` or
 `amatrix_use_gpu("arrayfire")` first. That call enables the GPU but
 leaves precision alone.
 
+- `adgeMatrix(m, mode = "fast")` wraps one matrix, so that ordinary
+  calls on it, such as
+  [`crossprod()`](https://bbuchsbaum.github.io/amatrix/reference/matrix-exports.md),
+  can use the GPU without a block.
 - `amatrix_use_gpu(precision = "fast")` also allows single precision for
   the rest of the session, in
   [`with_amatrix()`](https://bbuchsbaum.github.io/amatrix/reference/with_amatrix.md)

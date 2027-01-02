@@ -72,14 +72,12 @@ author rarely needs more than these:
 | Back to base R | [`as.matrix()`](https://rdrr.io/r/base/matrix.html), [`as.numeric()`](https://rdrr.io/r/base/numeric.html) |
 | See what ran where | [`amatrix_trace()`](https://bbuchsbaum.github.io/amatrix/reference/amatrix_trace.md), [`amatrix_explain()`](https://bbuchsbaum.github.io/amatrix/reference/amatrix_explain.md), [`amatrix_backend_plan()`](https://bbuchsbaum.github.io/amatrix/reference/amatrix_backend_plan.md) |
 
-Take care with
 [`am_block_lanczos()`](https://bbuchsbaum.github.io/amatrix/reference/am_block_lanczos.md),
 [`am_irlba()`](https://bbuchsbaum.github.io/amatrix/reference/am_irlba.md)
 and
-[`am_sinkhorn()`](https://bbuchsbaum.github.io/amatrix/reference/am_sinkhorn.md).
-Their `mode` argument allows single precision by default for plain
-matrices, even in a block with `precision = "strict"`. Wrap their
-inputs, as `ridge_fit()` does, or pass `mode = "exact"`.
+[`am_sinkhorn()`](https://bbuchsbaum.github.io/amatrix/reference/am_sinkhorn.md)
+also take a plain matrix. They follow your user’s block or session
+unless you set their `mode` argument.
 
 ## What goes in DESCRIPTION and NAMESPACE?
 

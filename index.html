@@ -120,6 +120,8 @@
 <p>MLX starts by itself when you allow single precision. For OpenCL or ArrayFire, call <code>amatrix_use_gpu("opencl")</code> or <code>amatrix_use_gpu("arrayfire")</code> first. That call enables the GPU but leaves precision alone.</p>
 <ul>
 <li>
+<code>adgeMatrix(m, mode = "fast")</code> wraps one matrix, so that ordinary calls on it, such as <code><a href="reference/matrix-exports.html">crossprod()</a></code>, can use the GPU without a block.</li>
+<li>
 <code>amatrix_use_gpu(precision = "fast")</code> also allows single precision for the rest of the session, in <code><a href="reference/with_amatrix.html">with_amatrix()</a></code> blocks that set no precision of their own and in newly wrapped matrices. To undo it, call <code>amatrix_set_default_precision("strict")</code>.</li>
 <li>
 <code><a href="reference/amatrix_trace.html">amatrix_trace()</a></code> around a call shows which operations ran on the GPU.</li>

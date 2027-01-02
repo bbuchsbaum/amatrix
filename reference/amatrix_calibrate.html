@@ -60,7 +60,7 @@ and optionally persisted to disk for reuse in future sessions.</p>
 <span>  backend <span class="op">=</span> <span class="cn">NULL</span>,</span>
 <span>  ops <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"gemm"</span>, <span class="st">"gemv"</span>, <span class="st">"crossprod"</span>, <span class="st">"rowSums"</span>, <span class="st">"colSums"</span>, <span class="st">"qr"</span>, <span class="st">"chol"</span>, <span class="st">"solve"</span>,</span>
 <span>    <span class="st">"svd"</span><span class="op">)</span>,</span>
-<span>  sizes <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/list.html" class="external-link">list</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="fl">64L</span>, <span class="fl">32L</span><span class="op">)</span>, <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="fl">128L</span>, <span class="fl">64L</span><span class="op">)</span>, <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="fl">256L</span>, <span class="fl">128L</span><span class="op">)</span>, <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="fl">512L</span>, <span class="fl">256L</span><span class="op">)</span>, <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="fl">1024L</span>, <span class="fl">512L</span><span class="op">)</span><span class="op">)</span>,</span>
+<span>  sizes <span class="op">=</span> <span class="cn">NULL</span>,</span>
 <span>  sparse_densities <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="fl">0.01</span>, <span class="fl">0.05</span>, <span class="fl">0.2</span><span class="op">)</span>,</span>
 <span>  n_reps <span class="op">=</span> <span class="fl">10L</span>,</span>
 <span>  margin <span class="op">=</span> <span class="fl">0.1</span>,</span>
@@ -89,7 +89,9 @@ values: <code>"matmul"</code> (alias for <code>"gemm"</code>), <code>"gemm"</cod
 
 <dt id="arg-sizes">sizes<a class="anchor" aria-label="anchor" href="#arg-sizes"></a></dt>
 <dd><p>List of integer vectors of length 2 giving
-<code>c(nrow, ncol)</code> test matrix dimensions.</p></dd>
+<code>c(nrow, ncol)</code> test matrix dimensions. The default <code>NULL</code> goes
+up to 4096 by 2048 for <code>"gemm"</code> and <code>"crossprod"</code>, where a GPU
+needs large inputs to win, and up to 1024 by 512 for the others.</p></dd>
 
 
 <dt id="arg-sparse-densities">sparse_densities<a class="anchor" aria-label="anchor" href="#arg-sparse-densities"></a></dt>
@@ -99,7 +101,9 @@ when benchmarking <code>"spmv"</code> and <code>"spmm"</code>.</p></dd>
 
 <dt id="arg-n-reps">n_reps<a class="anchor" aria-label="anchor" href="#arg-n-reps"></a></dt>
 <dd><p>Positive integer. Number of timed repetitions per
-benchmark cell, after 2 warm-up repetitions.</p></dd>
+benchmark cell, after 2 warm-up repetitions. Very short operations are
+timed in groups. Repetitions of slow ones stop after about a second, once
+there are three.</p></dd>
 
 
 <dt id="arg-margin">margin<a class="anchor" aria-label="anchor" href="#arg-margin"></a></dt>
@@ -124,8 +128,17 @@ ask for it.</p></dd>
     <h2 id="value">Value<a class="anchor" aria-label="anchor" href="#value"></a></h2>
     <p>Invisibly, a list with elements <code>version</code>,
   <code>calibrated_at</code> (POSIXct), <code>thresholds</code> (nested list
-  keyed by backend then op), and <code>results</code> (data.frame of all
+  keyed by backend then op), <code>tested</code> (the largest workload measured,
+  in the same form), and <code>results</code> (data.frame of all
   benchmark measurements).</p>
+    </div>
+    <div class="section level2">
+    <h2 id="details">Details<a class="anchor" aria-label="anchor" href="#details"></a></h2>
+    <p>A threshold applies only to what was measured. The built-in size
+  rules still decide for operations without a measurement, and for inputs
+  larger than any tested if the GPU didn't win at the largest size. All test matrices are
+  square or twice as tall as wide, so a threshold can be wrong for very
+  narrow ones.</p>
     </div>
     <div class="section level2">
     <h2 id="see-also">See also<a class="anchor" aria-label="anchor" href="#see-also"></a></h2>
@@ -141,7 +154,7 @@ ask for it.</p></dd>
 <span class="r-in"><span>                         n_reps <span class="op">=</span> <span class="fl">3L</span>, quiet <span class="op">=</span> <span class="cn">TRUE</span><span class="op">)</span></span></span>
 <span class="r-in"><span><span class="fu"><a href="https://rdrr.io/r/base/names.html" class="external-link">names</a></span><span class="op">(</span><span class="va">cal</span><span class="op">)</span></span></span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> [1] "version"       "calibrated_at" "sys_hash"      "thresholds"   </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> [5] "results"      </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> [5] "tested"        "results"      </span>
 <span class="r-in"><span></span></span>
 </code></pre></div>
     </div>
