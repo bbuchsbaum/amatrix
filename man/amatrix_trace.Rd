@@ -15,7 +15,7 @@ A list with the expression's \code{value} and an \code{events}
 }
 \description{
 Records core matrix products, arithmetic, margins, solves, Cholesky
-and generic backend dispatch. Covariance, pairwise distances, kernels,
+and generic backend dispatch. Randomized SVD, covariance, pairwise distances, kernels,
 segment and scatter reductions, row and column argmax, Sinkhorn scaling
 and resident handle updates are also recorded. A CPU step can be planned
 in a mixed calculation. Its \code{reason} says why the planner chose

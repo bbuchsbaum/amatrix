@@ -11,6 +11,18 @@
   article has current timings and no longer recommends `amatrix_calibrate()` for
   everyone, because its default settings can turn the GPU off for products that
   it speeds up.
+* `am_rsvd()` is faster with MLX. On an M3 Max, 10 singular vectors of an 8192 by
+  4096 matrix took about a third of the CPU's time. Another call with the same
+  wrapped matrix is faster still, because the matrix stays on the GPU. Small
+  problems now stay on the CPU. The option `amatrix.mlx.rsvd_min_work` sets the
+  limit. The option `amatrix.mlx.rsvd.engine` is gone. Its `"native"` setting
+  returned inaccurate vectors.
+* `am_rsvd()` and `am_svd_factor()` now run on the CPU in a strict block and for
+  a matrix with `policy = "cpu"`. They could run on the GPU in single precision,
+  and a strict block could return a factor saved by an earlier GPU call.
+  `amatrix_trace()` now records randomized SVDs.
+* `am_rsvd()` with `k = 1` always returns `u` and `v` as matrices, and it checks
+  `n_oversamples` and `n_iter`.
 
 # amatrix 0.2.0
 

@@ -116,8 +116,14 @@ setMethod("show", "amSVD", function(object) {
   capability %in% backend$capabilities()
 }
 
+# Strict blocks and CPU matrices keep every approximate method on the host.
+.amatrix_svd_factor_host_only <- function(X) {
+  identical(X@policy, "cpu") || isTRUE(.amatrix_state$strict_scope)
+}
+
 .amatrix_svd_factor_rsvd_backend <- function(X) {
-  if (!inherits(X, "adgeMatrix") || !identical(X@precision, "fast")) {
+  if (!inherits(X, "adgeMatrix") || !identical(X@precision, "fast") ||
+      .amatrix_svd_factor_host_only(X)) {
     return(NULL)
   }
 
@@ -140,7 +146,7 @@ setMethod("show", "amSVD", function(object) {
 }
 
 .amatrix_svd_factor_subspace_backend <- function(X) {
-  if (!inherits(X, "aMatrix")) {
+  if (!inherits(X, "aMatrix") || .amatrix_svd_factor_host_only(X)) {
     return(NULL)
   }
 
@@ -248,7 +254,8 @@ setMethod("show", "amSVD", function(object) {
 }
 
 .amatrix_subspace_compile_operator <- function(work_x, op, target_backend = NULL) {
-  backend_name <- if (is.null(target_backend) || !nzchar(target_backend)) "auto" else target_backend
+  backend_name <- if (.amatrix_svd_factor_host_only(work_x)) "cpu" else
+    if (is.null(target_backend) || !nzchar(target_backend)) "auto" else target_backend
   tryCatch(
     amatrix_compile_product(
       work_x,
@@ -338,11 +345,8 @@ setMethod("show", "amSVD", function(object) {
   if (inherits(work_x, "adgeMatrix") && !is.null(target_backend)) {
     backend <- tryCatch(.amatrix_get_backend(target_backend), error = function(e) NULL)
     if (!is.null(backend) && .amatrix_backend_available_safe(backend) && is.function(backend$rsvd)) {
-      fast_res <- backend$rsvd(
-        work_x,
-        k = as.integer(k),
-        n_oversamples = as.integer(n_oversamples),
-        n_iter = as.integer(n_iter)
+      fast_res <- .amatrix_backend_rsvd(
+        target_backend, work_x, as.integer(k), as.integer(n_oversamples), as.integer(n_iter)
       )
       return(list(
         u = fast_res$u,
@@ -461,12 +465,13 @@ setMethod("show", "amSVD", function(object) {
     }
   }
 
-  factor_backend <- X@preferred_backend
-  if (identical(method, "rsvd") && !is.null(rsvd_backend)) {
-    factor_backend <- rsvd_backend
-  } else if (identical(method, "subspace") && !is.null(subspace_backend)) {
-    factor_backend <- subspace_backend
-  }
+  # Part of the cache key, so it must tell a host factor from a device one.
+  factor_backend <- switch(
+    method,
+    rsvd = rsvd_backend %||% "cpu",
+    subspace = subspace_backend %||% "cpu",
+    X@preferred_backend
+  )
 
   list(
     method = method,
@@ -485,6 +490,7 @@ setMethod("show", "amSVD", function(object) {
     as.integer(k),
     plan$method,
     plan$factor_backend,
+    if (isTRUE(.amatrix_state$strict_scope)) "strict" else "",
     if (identical(plan$method, "exact")) "exact" else plan$n_oversamples,
     if (identical(plan$method, "exact")) "exact" else plan$n_iter,
     sep = ":"
@@ -607,7 +613,8 @@ am_svd_factor <- function(X,
 
   cache_key <- .amatrix_svd_cache_key(X, k, plan)
   cached <- .amatrix_cache_get(cache_key)
-  if (!is.null(cached)) {
+  # A "gpu-required" block needs the work itself to run there.
+  if (!is.null(cached) && !isTRUE(.amatrix_state$execution$enforce)) {
     return(cached)
   }
 
@@ -616,11 +623,13 @@ am_svd_factor <- function(X,
       X,
       target_backend = plan$rsvd_backend
     )
+    # The plan already chose the backend, by its own size rule.
     am_rsvd(
       work_x,
       k = k,
       n_oversamples = plan$n_oversamples,
-      n_iter = plan$n_iter
+      n_iter = plan$n_iter,
+      .any_size = TRUE
     )
   } else if (identical(plan$method, "subspace")) {
     .amatrix_subspace_svd(

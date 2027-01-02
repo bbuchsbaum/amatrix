@@ -4611,503 +4611,228 @@ SEXP amatrix_mlx_tsqr_build_bridge(SEXP x, SEXP block_rows, SEXP q_keys, SEXP to
 }
 
 /* -----------------------------------------------------------------------
- * GPU-native randomized SVD (Halko, Martinsson, Tropp 2011)
+ * Randomized SVD (Halko, Martinsson, Tropp 2011)
  *
- * All QR, matmul, and SVD ops stay on device. Single mlx_eval at the end.
- * Signature: am_rsvd_bridge(A, k, n_oversamples, n_iter)
- * Returns:   list(u = m×k, d = k, v = n×k)
+ * The products with A run on the GPU. Everything else works on blocks with
+ * k + n_oversamples columns, and runs on the CPU in double precision. The
+ * two share memory, so reading a block back costs little.
  * ----------------------------------------------------------------------- */
 
 #ifdef HAVE_MLXC
 
-/* cholesky_qr: orthonormalize columns of Y [rows × p] with minimal CPU.
- *
- * Algorithm:
- *   GPU: C = Y^T @ Y  [p,p]        — GPU GEMM, tiny output
- *   CPU: L = chol(C)  [p,p]        — O(p³), p≤60 → ~50 µs vs 10+ ms for HH-QR
- *   CPU: compute inv(L^T)          — back-substitution, O(p³)
- *   GPU: Q = Y @ inv(L^T) [rows,p] — GPU GEMM
- *
- * Falls back to Householder QR if Cholesky fails (near-rank-deficient Y).
- * Returns an array with null ctx on error. Caller owns Y; returned Q is a
- * fresh array the caller must free.
- */
-static mlx_array amatrix_mlx_cholesky_qr(
-    mlx_array Y, int rows, int p,
-    mlx_stream gpu_stream, mlx_stream cpu_stream)
-{
-  mlx_array Yt  = mlx_array_new();
-  mlx_array YtY = mlx_array_new();
-  mlx_array L   = mlx_array_new();
-  mlx_array Q   = mlx_array_new();
-  mlx_array Rf  = mlx_array_new();  /* fallback QR R */
-  (void)rows;  /* used by caller for clarity; not needed inside */
-
-  /* 1. Yt = Y^T  [p, rows] — lazy transpose */
-  if (mlx_transpose(&Yt, Y, gpu_stream) != 0) goto fallback;
-
-  /* 2. YtY = Yt @ Y  [p,p] — GPU GEMM, tiny output */
-  if (mlx_matmul(&YtY, Yt, Y, gpu_stream) != 0) {
-    amatrix_mlx_free_array_if_needed(Yt);
-    goto fallback;
-  }
-  amatrix_mlx_free_array_if_needed(Yt);
-
-  /* 3. Force YtY to host (p×p, tiny) */
-  if (mlx_array_eval(YtY) != 0) {
-    amatrix_mlx_free_array_if_needed(YtY);
-    goto fallback;
+/* Orthonormalize the columns of y (rows x p, row-major): y = q r, with r
+ * upper triangular (p x p, row-major) and q rounded to float. Cholesky of the
+ * Gram matrix squares the condition number. In double precision that is safe
+ * until a column lies within about 1e-4 of the span of those before it. Use
+ * Householder reflections then. work holds 3 p^2 doubles. Returns 0 on
+ * success. */
+static int rsvd_orthonormalize(const float *y, int rows, int p, float *q,
+                               double *r, double *work) {
+  const size_t pp = (size_t) p * p;
+  double *gram = work, *inv = work + pp, *row = work + 2 * pp;
+  memset(gram, 0, pp * sizeof(double));
+  for (int i = 0; i < rows; i++) {
+    const float *yi = y + (size_t) i * p;
+    for (int a = 0; a < p; a++) {
+      const double v = yi[a];
+      double *g = gram + (size_t) a * p;
+      for (int b = a; b < p; b++) g[b] += v * yi[b];
+    }
   }
 
-  /* 4. L = chol(YtY, lower) on CPU — O(p³), trivial for p≤60 */
-  if (mlx_linalg_cholesky(&L, YtY, /*upper=*/false, cpu_stream) != 0) {
-    amatrix_mlx_free_array_if_needed(YtY);
-    amatrix_mlx_free_array_if_needed(L);
-    goto fallback;
-  }
-  amatrix_mlx_free_array_if_needed(YtY);
-  if (mlx_synchronize(cpu_stream) != 0) {
-    amatrix_mlx_free_array_if_needed(L);
-    goto fallback;
-  }
-  if (mlx_array_eval(L) != 0) {
-    amatrix_mlx_free_array_if_needed(L);
-    goto fallback;
+  int ok = 1;
+  memset(r, 0, pp * sizeof(double));
+  for (int a = 0; a < p && ok; a++) {
+    double pivot = gram[(size_t) a * p + a];
+    const double norm = pivot;
+    for (int c = 0; c < a; c++) pivot -= r[(size_t) c * p + a] * r[(size_t) c * p + a];
+    /* Also false for a zero, infinite or missing column. */
+    if (!(pivot > 1e-8 * norm) || !isfinite(norm)) {
+      ok = 0;
+      break;
+    }
+    const double d = sqrt(pivot);
+    r[(size_t) a * p + a] = d;
+    for (int b = a + 1; b < p; b++) {
+      double s = gram[(size_t) a * p + b];
+      for (int c = 0; c < a; c++) s -= r[(size_t) c * p + a] * r[(size_t) c * p + b];
+      r[(size_t) a * p + b] = s / d;
+    }
   }
 
-  /* 5. Build inv(L^T) on CPU via forward substitution.
-   *    L is lower triangular, row-major: L[i,j] = l[i*p+j], j<=i.
-   *    We want inv_LT = (L^{-1})^T so that Y @ inv_LT = Q where Y = Q @ L^T.
-   *    Compute inv_L column-by-column (solving L @ x = e_j), then store
-   *    the transpose as a [p,p] MLX array. */
-  {
-    const float *l = mlx_array_data_float32(L);
-    int chol_ok = 1;
-
-    float *inv_l  = (float *)R_alloc(p * p, sizeof(float));
-    memset(inv_l, 0, p * p * sizeof(float));
-    for (int j = 0; j < p && chol_ok; j++) {
-      float diag = l[j * p + j];
-      if (diag == 0.0f) { chol_ok = 0; break; }
-      inv_l[j * p + j] = 1.0f / diag;
-      for (int i = j + 1; i < p; i++) {
-        float s = 0.0f;
-        for (int kk = j; kk < i; kk++)
-          s += l[i * p + kk] * inv_l[kk * p + j];
-        inv_l[i * p + j] = -s / l[i * p + i];
+  if (ok) {
+    memset(inv, 0, pp * sizeof(double));
+    for (int b = 0; b < p; b++) {
+      inv[(size_t) b * p + b] = 1 / r[(size_t) b * p + b];
+      for (int a = b - 1; a >= 0; a--) {
+        double s = 0;
+        for (int c = a + 1; c <= b; c++) s += r[(size_t) a * p + c] * inv[(size_t) c * p + b];
+        inv[(size_t) a * p + b] = -s / r[(size_t) a * p + a];
       }
     }
-    amatrix_mlx_free_array_if_needed(L);  /* done reading l */
-
-    if (!chol_ok) goto fallback;
-
-    /* Transpose inv_L → inv_L_T (upper triangular) */
-    float *inv_lt = (float *)R_alloc(p * p, sizeof(float));
-    for (int i = 0; i < p; i++)
-      for (int j = 0; j < p; j++)
-        inv_lt[i * p + j] = inv_l[j * p + i];
-
-    /* 6. Create [p,p] device array and compute Q = Y @ inv_LT — GPU GEMM.
-     *    Force eval immediately so the inv_lt stack buffer is no longer
-     *    referenced after we return (R_alloc memory is recycled across calls). */
-    int shape[2] = {p, p};
-    mlx_array inv_LT = mlx_array_new_data(inv_lt, shape, 2, MLX_FLOAT32);
-    if (mlx_matmul(&Q, Y, inv_LT, gpu_stream) != 0) {
-      amatrix_mlx_free_array_if_needed(inv_LT);
-      return mlx_array_new();
+    for (int i = 0; i < rows; i++) {
+      const float *yi = y + (size_t) i * p;
+      float *qi = q + (size_t) i * p;
+      memset(row, 0, p * sizeof(double));
+      for (int a = 0; a < p; a++) {
+        const double v = yi[a];
+        const double *w = inv + (size_t) a * p;
+        for (int b = a; b < p; b++) row[b] += v * w[b];
+      }
+      for (int b = 0; b < p; b++) qi[b] = (float) row[b];
     }
-    amatrix_mlx_free_array_if_needed(inv_LT);
-    if (mlx_array_eval(Q) != 0) {
-      amatrix_mlx_free_array_if_needed(Q);
-      return mlx_array_new();
-    }
-    return Q;
+    return 0;
   }
 
-fallback:
-  /* Near-rank-deficient Y: fall back to Householder QR on CPU stream */
-  if (mlx_linalg_qr(&Q, &Rf, Y, cpu_stream) != 0)
-    return mlx_array_new();
-  amatrix_mlx_free_array_if_needed(Rf);
-  if (mlx_synchronize(cpu_stream) != 0) {
-    amatrix_mlx_free_array_if_needed(Q);
-    return mlx_array_new();
+  int info = 0, query = -1;
+  double size1 = 0, size2 = 0;
+  double *col = malloc((size_t) rows * p * sizeof(double));
+  double *tau = malloc(p * sizeof(double));
+  if (!col || !tau) {
+    free(col); free(tau);
+    return 1;
   }
-  return Q;
+  for (int i = 0; i < rows; i++)
+    for (int b = 0; b < p; b++) col[i + (size_t) b * rows] = y[(size_t) i * p + b];
+  F77_CALL(dgeqrf)(&rows, &p, col, &rows, tau, &size1, &query, &info);
+  if (!info) F77_CALL(dorgqr)(&rows, &p, &p, col, &rows, tau, &size2, &query, &info);
+  int lwork = (int) fmax(fmax(size1, size2), p);
+  double *qr_work = info ? NULL : malloc((size_t) lwork * sizeof(double));
+  if (!qr_work) {
+    free(col); free(tau);
+    return 1;
+  }
+  F77_CALL(dgeqrf)(&rows, &p, col, &rows, tau, qr_work, &lwork, &info);
+  if (!info) {
+    memset(r, 0, pp * sizeof(double));
+    for (int b = 0; b < p; b++)
+      for (int a = 0; a <= b; a++) r[(size_t) a * p + b] = col[a + (size_t) b * rows];
+    F77_CALL(dorgqr)(&rows, &p, &p, col, &rows, tau, qr_work, &lwork, &info);
+  }
+  for (int i = 0; i < rows && !info; i++)
+    for (int b = 0; b < p; b++) q[(size_t) i * p + b] = (float) col[i + (size_t) b * rows];
+  free(qr_work); free(col); free(tau);
+  return info != 0;
 }
-static SEXP amatrix_mlx_rsvd_real(SEXP x_r, SEXP k_r, SEXP n_oversamples_r, SEXP n_iter_r) {
-  SEXP dim = getAttrib(x_r, R_DimSymbol);
-  int m = INTEGER(dim)[0];
-  int n = INTEGER(dim)[1];
-  int k = asInteger(k_r);
-  int n_oversamples = asInteger(n_oversamples_r);
-  int n_iter = asInteger(n_iter_r);
-  int p = k + n_oversamples;
 
-  /* clamp p so we don't exceed matrix dimensions */
-  if (p > m) p = m;
-  if (p > n) p = n;
-  if (k > p) k = p;
+/* y = a x on the GPU, with x and y row-major on the host. */
+static int rsvd_product(mlx_array a, const float *x, int inner, int p,
+                        float *y, int rows, mlx_stream stream) {
+  int shape[2] = {inner, p};
+  mlx_array ax = mlx_array_new_data(x, shape, 2, MLX_FLOAT32);
+  mlx_array out = mlx_array_new();
+  const float *data = NULL;
+  if (ax.ctx && mlx_matmul(&out, a, ax, stream) == 0 && mlx_array_eval(out) == 0)
+    data = mlx_array_data_float32(out);
+  if (data) {
+    /* The layout of a result is up to MLX. */
+    const size_t *strides = mlx_array_strides(out);
+    if (strides[1] == 1 && strides[0] == (size_t) p) {
+      memcpy(y, data, (size_t) rows * p * sizeof(float));
+    } else {
+      for (int i = 0; i < rows; i++)
+        for (int b = 0; b < p; b++) y[(size_t) i * p + b] = data[i * strides[0] + b * strides[1]];
+    }
+  }
+  amatrix_mlx_free_array_if_needed(out);
+  amatrix_mlx_free_array_if_needed(ax);
+  return data == NULL;
+}
 
-  /* all intermediate device arrays */
-  mlx_array A       = mlx_array_new();
-  mlx_array Omega   = mlx_array_new();
-  mlx_array Y       = mlx_array_new();
-  mlx_array Q       = mlx_array_new();
-  mlx_array At      = mlx_array_new();
-  mlx_array Z       = mlx_array_new();
-  mlx_array Qt      = mlx_array_new();
-  mlx_array B       = mlx_array_new();
-  mlx_array U_B_k    = mlx_array_new();
-  mlx_array S_k      = mlx_array_new();
-  mlx_array U_out    = mlx_array_new();
-  mlx_array V_out    = mlx_array_new();
-  mlx_stream gpu_stream;
-  mlx_stream cpu_stream;
-  SEXP result = R_NilValue;
+/* out = q w[, 1:k], with q row-major and w (p x p) and out column-major. */
+static void rsvd_rotate(double *out, const float *q, int rows, int p, const double *w, int k) {
+  for (int i = 0; i < rows; i++) {
+    const float *qi = q + (size_t) i * p;
+    for (int c = 0; c < k; c++) {
+      const double *wc = w + (size_t) c * p;
+      double s = 0;
+      for (int a = 0; a < p; a++) s += qi[a] * wc[a];
+      out[i + (size_t) c * rows] = s;
+    }
+  }
+}
+
+static SEXP amatrix_mlx_rsvd_real(SEXP x_key, SEXP k_r, SEXP omega, SEXP n_iter_r) {
+  mlx_array A = amatrix_mlx_array_from_resident_key(x_key);
+  if (mlx_array_ndim(A) != 2 || mlx_array_dtype(A) != MLX_FLOAT32)
+    error("rsvd: the stored matrix must be a float32 matrix");
+  const int m = mlx_array_dim(A, 0), n = mlx_array_dim(A, 1);
+  const int k = asInteger(k_r), n_iter = asInteger(n_iter_r);
+  if (!isReal(omega) || !isMatrix(omega) || nrows(omega) != n)
+    error("rsvd: omega must be a double matrix with %d rows", n);
+  int p = ncols(omega);
+  if (p < 1 || p > m || p > n || k == NA_INTEGER || k < 1 || k > p ||
+      n_iter == NA_INTEGER || n_iter < 0)
+    error("rsvd: invalid rank, sketch size or iteration count");
+
+  /* Allocate all R memory first. R errors must not skip the cleanup below. */
+  SEXP u = PROTECT(allocMatrix(REALSXP, m, k));
+  SEXP d = PROTECT(allocVector(REALSXP, k));
+  SEXP v = PROTECT(allocMatrix(REALSXP, n, k));
+  const int rows = m > n ? m : n;
+  const size_t pp = (size_t) p * p;
+  float *y = (float *) R_alloc((size_t) rows * p, sizeof(float));
+  float *qm = (float *) R_alloc((size_t) m * p, sizeof(float));
+  float *qn = (float *) R_alloc((size_t) n * p, sizeof(float));
+  double *r = (double *) R_alloc(pp, sizeof(double));
+  double *work = (double *) R_alloc(3 * pp, sizeof(double));
+  copy_r_to_row_major_float(qn, REAL(omega), n, p);
 
   amatrix_mlx_install_error_handler();
-
-  if (!amatrix_mlx_gpu_stream_ok(&gpu_stream)) {
-    error("rsvd: mlx GPU stream unavailable");
-  }
-  cpu_stream = amatrix_mlx_cpu_stream();
-  if (cpu_stream.ctx == NULL) {
-    mlx_stream_free(gpu_stream);
-    error("rsvd: mlx CPU stream unavailable");
-  }
-
-  /* --- Step 1: upload A to device --- */
-  A = amatrix_mlx_matrix_from_r(x_r);
-  /* amatrix_mlx_matrix_from_r uses an R_alloc-backed staging buffer. Force the
-   * upload now so later R_alloc calls in this routine cannot invalidate A. */
-  if (mlx_array_eval(A) != 0) {
-    mlx_stream_free(gpu_stream);
-    mlx_stream_free(cpu_stream);
-    amatrix_mlx_free_array_if_needed(A);
-    error("rsvd: eval A failed");
-  }
-  /* --- Step 2: Omega = randn(n, p) --- */
-  {
-    int shape[2] = {n, p};
-    mlx_array no_key = mlx_array_new();  /* null ctx → default RNG key */
-    if (mlx_random_normal(&Omega, shape, 2, MLX_FLOAT32, 0.0f, 1.0f, no_key, gpu_stream) != 0) {
-      mlx_stream_free(gpu_stream); mlx_stream_free(cpu_stream);
-      amatrix_mlx_free_array_if_needed(A);
-      error("rsvd: mlx_random_normal failed");
-    }
-    /* no_key has null ctx — nothing to free */
+  /* Each pass orthonormalizes A^T Q and then A Q. The last one ends with
+   * A^T Q = B^T = qn r, where B = Q^T A. */
+  for (int pass = 0; pass <= n_iter; pass++) {
+    /* This can leave the function, so no MLX object may be live here. */
+    R_CheckUserInterrupt();
+    mlx_stream stream;
+    if (!amatrix_mlx_gpu_stream_ok(&stream)) error("mlx GPU stream is unavailable");
+    mlx_array At = mlx_array_new();
+    const char *failure = NULL;
+    if (mlx_transpose(&At, A, stream) != 0) failure = "transpose";
+    else if (rsvd_product(A, qn, n, p, y, m, stream)) failure = "product";
+    else if (rsvd_orthonormalize(y, m, p, qm, r, work)) failure = "orthonormalization";
+    else if (rsvd_product(At, qm, m, p, y, n, stream)) failure = "product";
+    else if (rsvd_orthonormalize(y, n, p, qn, r, work)) failure = "orthonormalization";
+    amatrix_mlx_free_array_if_needed(At);
+    mlx_stream_free(stream);
+    if (failure) error("rsvd: the %s step failed", failure);
   }
 
-  /* --- Step 3: Y = A @ Omega  [m,n] @ [n,p] = [m,p] --- */
-  if (mlx_matmul(&Y, A, Omega, gpu_stream) != 0) {
-    mlx_stream_free(gpu_stream); mlx_stream_free(cpu_stream);
-    amatrix_mlx_free_array_if_needed(A); amatrix_mlx_free_array_if_needed(Omega);
-    error("rsvd: A @ Omega failed");
+  /* r = L S R^T gives B = R S (qn L)^T, so u = qm R and v = qn L. */
+  double *a = work, *left = work + pp, *right_t = work + 2 * pp;
+  for (size_t i = 0; i < pp; i++)
+    if (!R_FINITE(r[i])) error("infinite or missing values in 'x', or values too large for single precision");
+  for (int i = 0; i < p; i++)
+    for (int b = 0; b < p; b++) a[i + (size_t) b * p] = r[(size_t) i * p + b];
+  double *s = (double *) R_alloc(p, sizeof(double));
+  double *right = (double *) R_alloc(pp, sizeof(double));
+  int *iwork = (int *) R_alloc(8 * (size_t) p, sizeof(int));
+  int info = 0, lwork = -1;
+  double size = 0;
+  F77_CALL(dgesdd)("A", &p, &p, a, &p, s, left, &p, right_t, &p, &size, &lwork, iwork, &info FCONE);
+  if (!info) {
+    lwork = (int) size;
+    double *svd_work = (double *) R_alloc(lwork, sizeof(double));
+    F77_CALL(dgesdd)("A", &p, &p, a, &p, s, left, &p, right_t, &p, svd_work, &lwork, iwork, &info FCONE);
   }
-  amatrix_mlx_free_array_if_needed(Omega);
-  if (mlx_synchronize(gpu_stream) != 0) {
-    mlx_stream_free(gpu_stream); mlx_stream_free(cpu_stream);
-    amatrix_mlx_free_array_if_needed(A); amatrix_mlx_free_array_if_needed(Y);
-    error("rsvd: sync after A @ Omega failed");
-  }
+  if (info) error("rsvd: LAPACK routine dgesdd failed with code %d", info);
+  for (int i = 0; i < p; i++)
+    for (int b = 0; b < p; b++) right[b + (size_t) i * p] = right_t[i + (size_t) b * p];
+  rsvd_rotate(REAL(u), qm, m, p, right, k);
+  rsvd_rotate(REAL(v), qn, n, p, left, k);
+  memcpy(REAL(d), s, k * sizeof(double));
 
-  /* --- Step 4: Q = chol_qr(Y)  [m,p]
-   *   Cholesky QR keeps heavy work on GPU: only a p×p chol runs on CPU.
-   *   Fallback to Householder QR on near-rank-deficient Y. */
-  Q = amatrix_mlx_cholesky_qr(Y, m, p, gpu_stream, cpu_stream);
-  amatrix_mlx_free_array_if_needed(Y);
-  if (Q.ctx == NULL) {
-    mlx_stream_free(gpu_stream); mlx_stream_free(cpu_stream);
-    amatrix_mlx_free_array_if_needed(A);
-    error("rsvd: initial cholesky_qr(Y) failed");
-  }
-
-  /* --- Precompute At = A^T [n,m] once — lazy view, reused across power
-   *     iterations and in the final V = A^T @ U / sigma step. --- */
-  if (mlx_transpose(&At, A, gpu_stream) != 0) {
-    mlx_stream_free(gpu_stream); mlx_stream_free(cpu_stream);
-    amatrix_mlx_free_array_if_needed(A); amatrix_mlx_free_array_if_needed(Q);
-    error("rsvd: precompute A^T failed");
-  }
-
-  /* --- Power iteration (subspace refinement) ---
-   *   Each iteration: orth(A^T @ Q) → orth(A @ Q)
-   *   QR replaced by Cholesky QR: GPU Y^T@Y + CPU p×p chol + GPU Y@inv(L^T).
-   *   No explicit GPU sync between steps — mlx_array_eval inside cholesky_qr
-   *   drives the dependency chain. */
-  for (int iter = 0; iter < n_iter; ++iter) {
-
-    /* Z = A^T @ Q  [n,m] @ [m,p] = [n,p] */
-    if (mlx_matmul(&Z, At, Q, gpu_stream) != 0) {
-      mlx_stream_free(gpu_stream); mlx_stream_free(cpu_stream);
-      amatrix_mlx_free_array_if_needed(A); amatrix_mlx_free_array_if_needed(At);
-      amatrix_mlx_free_array_if_needed(Q);
-      error("rsvd: A^T @ Q failed in power iter %d", iter);
-    }
-
-    amatrix_mlx_free_array_if_needed(Q);
-
-    /* Q = chol_qr(Z)  [n,p] */
-
-    Q = amatrix_mlx_cholesky_qr(Z, n, p, gpu_stream, cpu_stream);
-
-    amatrix_mlx_free_array_if_needed(Z); Z = mlx_array_new();
-    if (Q.ctx == NULL) {
-      mlx_stream_free(gpu_stream); mlx_stream_free(cpu_stream);
-      amatrix_mlx_free_array_if_needed(A); amatrix_mlx_free_array_if_needed(At);
-      error("rsvd: cholesky_qr(A^T Q) failed in iter %d", iter);
-    }
-
-
-    /* Z = A @ Q  [m,n] @ [n,p] = [m,p] */
-    if (mlx_matmul(&Z, A, Q, gpu_stream) != 0) {
-      mlx_stream_free(gpu_stream); mlx_stream_free(cpu_stream);
-      amatrix_mlx_free_array_if_needed(A); amatrix_mlx_free_array_if_needed(At);
-      amatrix_mlx_free_array_if_needed(Q);
-      error("rsvd: A @ Q failed in power iter %d", iter);
-    }
-    amatrix_mlx_free_array_if_needed(Q);
-
-    /* Q = chol_qr(Z)  [m,p] */
-    Q = amatrix_mlx_cholesky_qr(Z, m, p, gpu_stream, cpu_stream);
-    amatrix_mlx_free_array_if_needed(Z); Z = mlx_array_new();
-    if (Q.ctx == NULL) {
-      mlx_stream_free(gpu_stream); mlx_stream_free(cpu_stream);
-      amatrix_mlx_free_array_if_needed(A); amatrix_mlx_free_array_if_needed(At);
-      error("rsvd: cholesky_qr(A Q) failed in iter %d", iter);
-    }
-  }
-
-  /* --- Step 5: B = Q^T @ A  [p,m] @ [m,n] = [p,n] --- */
-  if (mlx_transpose(&Qt, Q, gpu_stream) != 0) {
-    mlx_stream_free(gpu_stream); mlx_stream_free(cpu_stream);
-    amatrix_mlx_free_array_if_needed(A); amatrix_mlx_free_array_if_needed(Q);
-    error("rsvd: transpose Q failed");
-  }
-  if (mlx_matmul(&B, Qt, A, gpu_stream) != 0) {
-    mlx_stream_free(gpu_stream); mlx_stream_free(cpu_stream);
-    amatrix_mlx_free_array_if_needed(A); amatrix_mlx_free_array_if_needed(Q);
-    amatrix_mlx_free_array_if_needed(Qt);
-    error("rsvd: Q^T @ A failed");
-  }
-  amatrix_mlx_free_array_if_needed(Qt);
-  if (mlx_synchronize(gpu_stream) != 0) {
-    mlx_stream_free(gpu_stream); mlx_stream_free(cpu_stream);
-    amatrix_mlx_free_array_if_needed(A); amatrix_mlx_free_array_if_needed(Q);
-    amatrix_mlx_free_array_if_needed(B);
-    error("rsvd: sync after Q^T @ A failed");
-  }
-
-  /* --- Steps 6-7: eigh(B @ B^T) replaces SVD(B) ---
-   * B=[p,n]; B@B^T=[p,p] tiny GEMM; eigh gives eigenvalues (ascending) +
-   * eigenvectors as columns.  eigenvalue[j] = sigma[j]^2, eigenvec[:,j] = u_j.
-   * Avoids computing the unused n×n Vt that mlx_linalg_svd always returns.
-   *
-   * V is computed as V = B^T @ U_B_k / S_k (NOT A^T @ U_out / S_k).
-   * Using B^T directly guarantees V^T@V = I in float32 because both sides
-   * of the identity V^T@V = inv(S)@U_B^T@BBt@U_B@inv(S) = I use the SAME
-   * evaluated B matrix.  The alternative (A^T @ Q @ U_B / S) introduces
-   * a second float32 matmul path that diverges from B due to rounding.
-   */
-  {
-    mlx_array Bt_loc       = mlx_array_new();
-    mlx_array BBt_loc      = mlx_array_new();
-    mlx_array eig_vals     = mlx_array_new();
-    mlx_array eig_vecs     = mlx_array_new();
-    mlx_array V_unnorm_loc = mlx_array_new();
-
-    /* Force eval of B — materialise before forming BBt. */
-    if (mlx_array_eval(B) != 0) {
-      mlx_stream_free(gpu_stream); mlx_stream_free(cpu_stream);
-      amatrix_mlx_free_array_if_needed(A); amatrix_mlx_free_array_if_needed(Q);
-      amatrix_mlx_free_array_if_needed(B);
-      error("rsvd: eval B failed");
-    }
-
-    /* Bt = B^T  [n,p] */
-    if (mlx_transpose(&Bt_loc, B, gpu_stream) != 0) {
-      mlx_stream_free(gpu_stream); mlx_stream_free(cpu_stream);
-      amatrix_mlx_free_array_if_needed(A); amatrix_mlx_free_array_if_needed(Q);
-      amatrix_mlx_free_array_if_needed(B);
-      error("rsvd: transpose B for BBt failed");
-    }
-    /* BBt = B @ Bt  [p,p] — tiny GEMM */
-    if (mlx_matmul(&BBt_loc, B, Bt_loc, gpu_stream) != 0) {
-      mlx_stream_free(gpu_stream); mlx_stream_free(cpu_stream);
-      amatrix_mlx_free_array_if_needed(A); amatrix_mlx_free_array_if_needed(Q);
-      amatrix_mlx_free_array_if_needed(B); amatrix_mlx_free_array_if_needed(Bt_loc);
-      error("rsvd: B @ B^T failed");
-    }
-
-    /* Force eval of BBt before calling eigh */
-    if (mlx_array_eval(BBt_loc) != 0) {
-      mlx_stream_free(gpu_stream); mlx_stream_free(cpu_stream);
-      amatrix_mlx_free_array_if_needed(A); amatrix_mlx_free_array_if_needed(Q);
-      amatrix_mlx_free_array_if_needed(B); amatrix_mlx_free_array_if_needed(Bt_loc);
-      amatrix_mlx_free_array_if_needed(BBt_loc);
-      error("rsvd: eval BBt failed");
-    }
-
-    /* eigh(BBt) → eigenvalues [p] ascending, eigenvectors [p,p] */
-    if (mlx_linalg_eigh(&eig_vals, &eig_vecs, BBt_loc, "L", cpu_stream) != 0) {
-      mlx_stream_free(gpu_stream); mlx_stream_free(cpu_stream);
-      amatrix_mlx_free_array_if_needed(A); amatrix_mlx_free_array_if_needed(Q);
-      amatrix_mlx_free_array_if_needed(B); amatrix_mlx_free_array_if_needed(Bt_loc);
-      amatrix_mlx_free_array_if_needed(BBt_loc);
-      error("rsvd: eigh(B @ B^T) failed");
-    }
-    amatrix_mlx_free_array_if_needed(BBt_loc); BBt_loc = mlx_array_new();
-
-    if (mlx_array_eval(eig_vals) != 0 || mlx_array_eval(eig_vecs) != 0) {
-      mlx_stream_free(gpu_stream); mlx_stream_free(cpu_stream);
-      amatrix_mlx_free_array_if_needed(A); amatrix_mlx_free_array_if_needed(Q);
-      amatrix_mlx_free_array_if_needed(B); amatrix_mlx_free_array_if_needed(Bt_loc);
-      amatrix_mlx_free_array_if_needed(eig_vals); amatrix_mlx_free_array_if_needed(eig_vecs);
-      error("rsvd: eval eigh(B @ B^T) failed");
-    }
-
-    /* Read CPU data: eigenvalues [p] ascending, eigenvectors [p,p] col=eigvec */
-    const float *ev   = mlx_array_data_float32(eig_vals);
-    const float *evec = mlx_array_data_float32(eig_vecs);
-
-    /* Build S_k [k] and U_B_k [p,k] from top-k eigens (reversed, descending) */
-    {
-      float *s_arr   = (float *)R_alloc(k, sizeof(float));
-      float *ubk_arr = (float *)R_alloc(p * k, sizeof(float));
-      for (int j = 0; j < k; j++) {
-        /* Eigenvalues ascending; top-k at [p-k..p-1]. Reverse to descending. */
-        float lambda = ev[p - 1 - j];
-        float sigma  = (lambda > 0.0f) ? sqrtf(lambda) : 0.0f;
-        s_arr[j] = sigma;
-        /* U_B_k[:,j] = eig_vecs[:, p-1-j]  (row-major: evec[i*p + col]) */
-        for (int i = 0; i < p; i++)
-          ubk_arr[i * k + j] = evec[i * p + (p - 1 - j)];
-      }
-      int s_shape[1]   = {k};
-      int ubk_shape[2] = {p, k};
-      S_k   = mlx_array_new_data(s_arr,   s_shape,   1, MLX_FLOAT32);
-      U_B_k = mlx_array_new_data(ubk_arr, ubk_shape, 2, MLX_FLOAT32);
-      /* These arrays also wrap R_alloc-backed memory. Materialize them before
-       * we leave this block so downstream lazy matmuls do not dereference a
-       * recycled host buffer. */
-      if (mlx_array_eval(S_k) != 0 || mlx_array_eval(U_B_k) != 0) {
-        mlx_stream_free(gpu_stream); mlx_stream_free(cpu_stream);
-        amatrix_mlx_free_array_if_needed(A); amatrix_mlx_free_array_if_needed(Q);
-        amatrix_mlx_free_array_if_needed(B); amatrix_mlx_free_array_if_needed(Bt_loc);
-        amatrix_mlx_free_array_if_needed(eig_vals); amatrix_mlx_free_array_if_needed(eig_vecs);
-        amatrix_mlx_free_array_if_needed(S_k); amatrix_mlx_free_array_if_needed(U_B_k);
-        error("rsvd: eval eigensystem slices failed");
-      }
-    }
-    amatrix_mlx_free_array_if_needed(eig_vals);
-    amatrix_mlx_free_array_if_needed(eig_vecs);
-
-    /* V_unnorm = B^T @ U_B_k  [n,k] — unscaled right singular vectors */
-    if (mlx_matmul(&V_unnorm_loc, Bt_loc, U_B_k, gpu_stream) != 0) {
-      mlx_stream_free(gpu_stream); mlx_stream_free(cpu_stream);
-      amatrix_mlx_free_array_if_needed(A); amatrix_mlx_free_array_if_needed(Q);
-      amatrix_mlx_free_array_if_needed(B); amatrix_mlx_free_array_if_needed(Bt_loc);
-      amatrix_mlx_free_array_if_needed(S_k); amatrix_mlx_free_array_if_needed(U_B_k);
-      error("rsvd: B^T @ U_B_k (for V) failed");
-    }
-    amatrix_mlx_free_array_if_needed(Bt_loc); Bt_loc = mlx_array_new();
-    amatrix_mlx_free_array_if_needed(B); B = mlx_array_new();
-
-    /* V_out = chol_qr(V_unnorm)  [n,k] — orthogonalize stably.
-     * Dividing by S_k would amplify eigh eigenvector errors by sigma_max/sigma_min
-     * (up to ~45x for structured matrices).  chol_qr avoids any division by
-     * small singular values: Gram = V_unnorm^T @ V_unnorm ≈ diag(S_k^2),
-     * chol(Gram) = diag(S_k), Q = V_unnorm @ inv(diag(S_k)) = V_B  exactly. */
-    V_out = amatrix_mlx_cholesky_qr(V_unnorm_loc, n, k, gpu_stream, cpu_stream);
-    amatrix_mlx_free_array_if_needed(V_unnorm_loc);
-    if (V_out.ctx == NULL) {
-      mlx_stream_free(gpu_stream); mlx_stream_free(cpu_stream);
-      amatrix_mlx_free_array_if_needed(A); amatrix_mlx_free_array_if_needed(Q);
-      amatrix_mlx_free_array_if_needed(S_k); amatrix_mlx_free_array_if_needed(U_B_k);
-      error("rsvd: chol_qr(V_unnorm) failed");
-    }
-    /* V_out is already evaluated inside chol_qr */
-  }
-
-  /* --- Step 8: U_out = Q @ U_B_k  [m,p] @ [p,k] = [m,k] --- */
-  if (mlx_matmul(&U_out, Q, U_B_k, gpu_stream) != 0) {
-    mlx_stream_free(gpu_stream); mlx_stream_free(cpu_stream);
-    amatrix_mlx_free_array_if_needed(A); amatrix_mlx_free_array_if_needed(Q);
-    amatrix_mlx_free_array_if_needed(U_B_k); amatrix_mlx_free_array_if_needed(S_k);
-    error("rsvd: Q @ U_B_k failed");
-  }
-  /* Evaluate U_out before freeing Q and U_B_k — lazy graph holds refs to both */
-  if (mlx_array_eval(U_out) != 0) {
-    mlx_stream_free(gpu_stream); mlx_stream_free(cpu_stream);
-    amatrix_mlx_free_array_if_needed(Q); amatrix_mlx_free_array_if_needed(U_B_k);
-    amatrix_mlx_free_array_if_needed(At); amatrix_mlx_free_array_if_needed(A);
-    amatrix_mlx_free_array_if_needed(U_out);
-    amatrix_mlx_free_array_if_needed(S_k); amatrix_mlx_free_array_if_needed(V_out);
-    error("rsvd: eval U_out failed");
-  }
-  amatrix_mlx_free_array_if_needed(Q);
-  amatrix_mlx_free_array_if_needed(U_B_k);
-  /* V_out was evaluated inside the eigh block (B^T @ U_B_k / S_k); free remaining inputs */
-  amatrix_mlx_free_array_if_needed(At);
-  amatrix_mlx_free_array_if_needed(A);
-
-  /* --- Materialize to R: U [m×k], d [k], V [n×k] --- */
-  {
-    /* U_out and V_out are already evaluated; result_to_r_matrix re-evals (no-op) */
-    SEXP u_r = PROTECT(amatrix_mlx_result_to_r_matrix(U_out));
-
-    /* S_k is 1-D [k]: already evaluated in step 9a; eval is a no-op */
-    if (mlx_array_eval(S_k) != 0) {
-      UNPROTECT(1);
-      mlx_stream_free(gpu_stream); mlx_stream_free(cpu_stream);
-      amatrix_mlx_free_array_if_needed(U_out);
-      amatrix_mlx_free_array_if_needed(S_k); amatrix_mlx_free_array_if_needed(V_out);
-      error("rsvd: eval S_k failed");
-    }
-    SEXP d_r = PROTECT(make_r_numeric_vector_from_float(
-        mlx_array_data_float32(S_k), (int)mlx_array_size(S_k)));
-
-    SEXP v_r = PROTECT(amatrix_mlx_result_to_r_matrix(V_out));
-
-    result = amatrix_named_list3("u", u_r, "d", d_r, "v", v_r);
-    UNPROTECT(3);
-  }
-
-  mlx_stream_free(gpu_stream);
-  mlx_stream_free(cpu_stream);
-  /* A freed in step 9c; At freed in step 9d */
-  amatrix_mlx_free_array_if_needed(U_out);
-  amatrix_mlx_free_array_if_needed(S_k);
-  amatrix_mlx_free_array_if_needed(V_out);
+  SEXP result = PROTECT(amatrix_named_list3("u", u, "d", d, "v", v));
+  UNPROTECT(4);
   return result;
 }
-#endif /* HAVE_MLXC (rsvd_real) */
+#endif
 
-SEXP amatrix_mlx_rsvd_bridge(SEXP x_r, SEXP k_r, SEXP n_oversamples_r, SEXP n_iter_r) {
-  if (!isReal(x_r) || !isMatrix(x_r)) {
-    error("am_rsvd: x must be a numeric matrix");
-  }
-  SEXP dim = getAttrib(x_r, R_DimSymbol);
-  int m = INTEGER(dim)[0];
-  int n = INTEGER(dim)[1];
-  if (!isInteger(k_r) || XLENGTH(k_r) != 1 || asInteger(k_r) < 1) {
-    error("am_rsvd: k must be a positive integer");
-  }
-  if (asInteger(k_r) > m || asInteger(k_r) > n) {
-    error("am_rsvd: k (%d) exceeds matrix dimension (%d x %d)", asInteger(k_r), m, n);
-  }
-  if (!isInteger(n_oversamples_r) || XLENGTH(n_oversamples_r) != 1 || asInteger(n_oversamples_r) < 0) {
-    error("am_rsvd: n_oversamples must be a non-negative integer");
-  }
-  if (!isInteger(n_iter_r) || XLENGTH(n_iter_r) != 1 || asInteger(n_iter_r) < 0) {
-    error("am_rsvd: n_iter must be a non-negative integer");
-  }
+SEXP amatrix_mlx_rsvd_bridge(SEXP x_key, SEXP k, SEXP omega, SEXP n_iter) {
 #ifdef HAVE_MLXC
-  return amatrix_mlx_rsvd_real(x_r, k_r, n_oversamples_r, n_iter_r);
+  return amatrix_mlx_rsvd_real(x_key, k, omega, n_iter);
 #else
-  error("am_rsvd requires mlx-c (HAVE_MLXC not defined)");
-  return R_NilValue;
+  error("mlx rsvd requires mlx-c");
 #endif
 }
 

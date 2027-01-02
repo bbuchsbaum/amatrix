@@ -45,7 +45,7 @@ extern SEXP amatrix_mlx_scatter_mean_bridge(SEXP lhs_key, SEXP labels, SEXP K);
 extern SEXP amatrix_mlx_segment_sum_bridge(SEXP x_key, SEXP labels, SEXP K, SEXP out_key);
 extern SEXP amatrix_mlx_segment_mean_bridge(SEXP x_key, SEXP labels, SEXP K, SEXP out_key);
 extern SEXP amatrix_mlx_addmm_bridge(SEXP a_key, SEXP b_r, SEXP c_r, SEXP alpha_r, SEXP beta_r, SEXP out_key);
-extern SEXP amatrix_mlx_rsvd_bridge(SEXP x_r, SEXP k_r, SEXP n_oversamples_r, SEXP n_iter_r);
+extern SEXP amatrix_mlx_rsvd_bridge(SEXP x_key, SEXP k, SEXP omega, SEXP n_iter);
 extern SEXP amatrix_mlx_resident_dim_bridge(SEXP key);
 extern SEXP amatrix_mlx_wide_solve_bridge(SEXP a, SEXP b_key, SEXP out_key);
 extern SEXP amatrix_mlx_chol_factor_bridge(SEXP X_r);

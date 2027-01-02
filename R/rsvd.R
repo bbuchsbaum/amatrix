@@ -1,9 +1,19 @@
-#' GPU-native randomized SVD (Halko et al. 2011)
+#' Randomized truncated SVD (Halko et al. 2011)
 #'
-#' Computes a truncated SVD via randomized projection entirely on the GPU.
-#' All QR, matmul, and SVD steps stay on device; a single \code{mlx_eval}
-#' materializes the results.  Falls back to \code{irlba::svdr} on CPU if no
-#' GPU backend with rsvd support is active.
+#' Computes the leading singular values and vectors by random projection. An
+#' \code{adgeMatrix} in \code{"fast"} precision can use a GPU backend, except in
+#' a strict block or with \code{policy = "cpu"}. All other input uses
+#' \code{irlba::svdr()}, or \code{svd()} if 'irlba' isn't installed. For a
+#' sparse or transposed matrix, \code{svdr()} calls this package's products,
+#' which follow their own rules.
+#'
+#' With the MLX backend, the products with \code{x} run on the GPU in single
+#' precision. The smaller steps between them run on the CPU in double precision.
+#' \code{x} stays on the GPU afterwards, so another call with the same matrix
+#' doesn't copy it again. Small problems are faster on the CPU and stay there:
+#' those where \code{nrow(x) * ncol(x) * (k + n_oversamples)} is below
+#' \code{getOption("amatrix.mlx.rsvd_min_work", 5e6)}. Set that option to 0 to
+#' always use MLX. Inside a \code{"gpu-required"} block the limit is ignored.
 #'
 #' @param x   An \code{adgeMatrix} or plain numeric matrix.
 #' @param k   Number of singular values/vectors to compute.
@@ -36,21 +46,51 @@ am_rsvd <- function(x, k, n_oversamples = 10L, n_iter = 2L, ...) {
     stop(sprintf("k must be a single integer between 1 and min(dim(x)) = %d", min(dim(x))), call. = FALSE)
   }
 
-  if (is(x, "adgeMatrix")) {
-    bk_name <- tryCatch(.amatrix_svd_factor_rsvd_backend(x), error = function(e) NULL)
-    if (!is.null(bk_name)) {
-      bk <- tryCatch(.amatrix_get_backend(bk_name), error = function(e) NULL)
-      if (!is.null(bk) && is.function(bk$rsvd)) {
-        return(bk$rsvd(x, k = k, n_oversamples = n_oversamples, n_iter = n_iter))
-      }
+  for (arg in c("n_oversamples", "n_iter")) {
+    value <- get(arg)
+    if (length(value) != 1L || is.na(value) || value < 0L) {
+      stop(sprintf("%s must be a non-negative integer", arg), call. = FALSE)
     }
   }
+  # The sketch is never wider than x. This keeps k + n_oversamples an integer.
+  n_oversamples <- min(n_oversamples, max(dim(x)))
 
-  # CPU fallback: use irlba::svdr if available
+  if (is(x, "adgeMatrix")) {
+    bk_name <- tryCatch(.amatrix_svd_factor_rsvd_backend(x), error = function(e) NULL)
+    # am_svd_factor() has its own size rule and passes .any_size.
+    if (!is.null(bk_name) && is.function(.amatrix_get_backend(bk_name)$rsvd) &&
+        (isTRUE(list(...)$.any_size) ||
+         .amatrix_rsvd_worthwhile(bk_name, x, k + n_oversamples))) {
+      return(.amatrix_backend_rsvd(bk_name, x, k, n_oversamples, n_iter))
+    }
+  }
+  .amatrix_host_rsvd(x, k, n_oversamples, n_iter)
+}
+
+# A backend can decline problems that are too small to gain from it.
+.amatrix_rsvd_worthwhile <- function(name, x, width) {
+  check <- .amatrix_get_backend(name)$rsvd_worthwhile
+  isTRUE(.amatrix_state$execution$enforce) || !is.function(check) ||
+    isTRUE(check(x, min(width, dim(x))))
+}
+
+.amatrix_backend_rsvd <- function(name, x, k, n_oversamples, n_iter) {
+  .amatrix_device_call("rsvd", name, x@precision, .amatrix_get_backend(name)$rsvd(
+    x, k = k, n_oversamples = n_oversamples, n_iter = n_iter
+  ))
+}
+
+.amatrix_host_rsvd <- function(x, k, n_oversamples, n_iter) {
+  reason <- if (is(x, "adgeMatrix")) .amatrix_cpu_reason(x) else NA_character_
+  on.exit(if (!is.null(returnValue()))
+    .amatrix_execution_event("rsvd", "cpu", "cold", "strict", reason), add = TRUE)
+
   mat <- if (is(x, "adgeMatrix")) as.matrix(x) else x
   if (requireNamespace("irlba", quietly = TRUE)) {
     res <- irlba::svdr(mat, k = k, extra = n_oversamples, it = n_iter)
-    return(list(u = res$u, d = res$d, v = res$v))
+    # svdr() returns plain vectors when k is 1.
+    column <- function(v) if (is.null(dim(v))) matrix(v, ncol = 1L) else v
+    return(list(u = column(res$u), d = res$d, v = column(res$v)))
   }
 
   # Last resort: base svd (full decomposition — only for small matrices)
