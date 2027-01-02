@@ -420,8 +420,7 @@ amatrix_benchmark_report <- function(baseline_path = file.path("tools", "baselin
     Sys.info()[["machine"]], "|",
     R.version$platform, "|",
     R.version$major, ".", R.version$minor, "|",
-    .amatrix_cpu_model(), "|",
-    .amatrix_host_blas_class(),
+    .amatrix_cpu_model(),
     # Thresholds measured before large products used Accelerate are too low.
     if (.amatrix_direct_accelerate()) "|accelerate"
   )
